@@ -37,6 +37,26 @@ const _session = <String, List<String>>{
   ],
   'routineAudio': ['Ansagen für die Übungen', 'Spoken exercise cues'],
   'listen': ['Hörprobe', 'Play sample'],
+  'checkVoice': ['Offline-Stimme prüfen', 'Check offline voice'],
+  'checkingVoice': ['Prüfe Stimme …', 'Checking voice…'],
+  'voiceReady': [
+    'Deutsche Offline-Stimme verfügbar',
+    'English offline voice available',
+  ],
+  'voiceSetup': [
+    'Für Ansagen wähle in Android eine deutsche Offline-Stimme.',
+    'For spoken cues, select an English offline voice in Android.',
+  ],
+  'voiceManual': [
+    'Suche in den Android-Einstellungen nach „Sprachausgabe“ und installiere die deutschen Sprachdaten.',
+    'Search Android settings for “Text-to-speech” and install English voice data.',
+  ],
+  'silentStart': [
+    'Du kannst auch ohne Ansagen starten.',
+    'You can also start without spoken cues.',
+  ],
+  'installVoice': ['Stimme installieren', 'Install voice'],
+  'recheckVoice': ['Erneut prüfen', 'Check again'],
   'gpsStart': ['Auf GPS warten', 'Wait for GPS'],
   'gpsHint': [
     'Der Countdown beginnt, sobald GPS bereit ist.',

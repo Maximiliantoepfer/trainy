@@ -1,12 +1,14 @@
 package com.example.trainy
 
 import android.Manifest
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.location.LocationManager
 import android.os.Build
 import android.provider.Settings
+import android.speech.tts.TextToSpeech
 import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -27,6 +29,10 @@ class MainActivity : FlutterFragmentActivity(), CardioHostApi {
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "trainy/cardio_preview")
             .setMethodCallHandler { call, result ->
                 when (call.method) {
+                    "voiceReady" -> checkVoice(call.argument<String>("locale").orEmpty()) {
+                        result.success(it)
+                    }
+                    "installVoice" -> result.success(openVoiceInstaller())
                     "speak" -> {
                         stopPreview()
                         val text = call.argument<String>("text").orEmpty()
@@ -46,6 +52,18 @@ class MainActivity : FlutterFragmentActivity(), CardioHostApi {
                 }
             }
     }
+    private fun openVoiceInstaller(): Boolean {
+        return try {
+            val engine = Settings.Secure.getString(contentResolver, Settings.Secure.TTS_DEFAULT_SYNTH)
+            startActivity(Intent(TextToSpeech.Engine.ACTION_INSTALL_TTS_DATA).setPackage(engine))
+            true
+        } catch (_: ActivityNotFoundException) {
+            false
+        } catch (_: SecurityException) {
+            false
+        }
+    }
+
     private fun stopPreview() {
         preview?.close()
         preview = null
@@ -88,11 +106,17 @@ class MainActivity : FlutterFragmentActivity(), CardioHostApi {
             callback(Result.success("ready"))
             return
         }
-        val probe = CardioSpeech(this)
-        probe.prepare(requestedLocale) { ready ->
+        checkVoice(requestedLocale) { ready ->
             preparing = false
-            probe.close()
             callback(Result.success(if (ready) "ready" else "ready_silent"))
+        }
+    }
+    // Voice setup must never prompt for location or physical activity permissions.
+    private fun checkVoice(locale: String, callback: (Boolean) -> Unit) {
+        val probe = CardioSpeech(this)
+        probe.prepare(locale) { ready ->
+            probe.close()
+            callback(ready)
         }
     }
     override fun start(snapshotJson: String) {

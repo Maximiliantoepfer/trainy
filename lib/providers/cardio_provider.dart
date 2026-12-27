@@ -372,14 +372,18 @@ class CardioProvider extends ChangeNotifier {
 
   static const _preview = MethodChannel('trainy/cardio_preview');
 
-  Future<bool> previewSpeech(String text, String locale) async {
+  Future<bool> previewSpeech(String text, String locale) =>
+      _voiceAction('speak', {'text': text, 'locale': locale});
+
+  Future<bool> offlineVoiceReady(String locale) =>
+      _voiceAction('voiceReady', {'locale': locale});
+
+  Future<bool> openVoiceInstaller() => _voiceAction('installVoice');
+
+  Future<bool> _voiceAction(String method, [Map<String, String>? args]) async {
     if (active || profile.planning.audio == false) return false;
     try {
-      return await _preview.invokeMethod<bool>('speak', {
-            'text': text,
-            'locale': locale,
-          }) ??
-          false;
+      return await _preview.invokeMethod<bool>(method, args) ?? false;
     } on PlatformException {
       return false;
     } on MissingPluginException {

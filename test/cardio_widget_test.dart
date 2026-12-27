@@ -13,6 +13,7 @@ import 'package:trainy/widgets/hold_to_finish_button.dart';
 import 'package:trainy/screens/cardio_screen.dart';
 import 'package:trainy/screens/cardio_editor_screen.dart';
 import 'package:trainy/screens/cardio_session_screen.dart';
+import 'package:trainy/screens/user_training_profile_screen.dart';
 import 'package:trainy/themes/app_theme.dart';
 
 Future<void> mount(
@@ -323,6 +324,104 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+  for (final installed in [true, false]) {
+    testWidgets(
+      'Android checks the offline voice after ${installed ? "installation" : "cancellation"} before starting',
+      (tester) async {
+        final provider = _SessionProvider()..permission = 'ready_silent';
+        final actions = <String>[];
+        tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          const MethodChannel('trainy/cardio_preview'),
+          (call) async {
+            actions.add(call.method);
+            if (call.method == 'installVoice') return true;
+            expect(call.arguments, {'locale': 'de'});
+            return installed;
+          },
+        );
+        await mount(
+          tester,
+          Scaffold(
+            body: Builder(
+              builder:
+                  (ctx) => FilledButton(
+                    onPressed:
+                        () => startCardioWorkout(
+                          ctx,
+                          CardioWorkout(name: 'Lauf', steps: [CardioStep()]),
+                        ),
+                    child: const Text('Los'),
+                  ),
+            ),
+          ),
+          provider: provider,
+        );
+        await tester.tap(find.text('Los'));
+        await tester.pumpAndSettle();
+        expect(actions, isEmpty);
+        expect(find.textContaining('ohne Ansagen starten'), findsOneWidget);
+        await tester.ensureVisible(find.text('Stimme installieren'));
+        await tester.tap(find.text('Stimme installieren'));
+        await tester.pumpAndSettle();
+        expect(actions, ['installVoice']);
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.inactive,
+        );
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        await tester.pumpAndSettle();
+        expect(actions, ['installVoice', 'voiceReady']);
+        expect(provider.sound, isNull);
+        expect(
+          find.text('Hörprobe'),
+          installed ? findsOneWidget : findsNothing,
+        );
+        await tester.tap(find.text('Auf GPS warten'));
+        await tester.pumpAndSettle();
+        expect(provider.sound, installed);
+        expect(provider.wait, isTrue);
+        expect(tester.takeException(), isNull);
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.android),
+    );
+  }
+  testWidgets(
+    'profile checks English on demand and handles a missing Android installer',
+    (tester) async {
+      final actions = <String>[];
+      var installed = false;
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        const MethodChannel('trainy/cardio_preview'),
+        (call) async {
+          actions.add(call.method);
+          if (call.method == 'installVoice') return false;
+          expect(call.arguments, {'locale': 'en'});
+          return installed;
+        },
+      );
+      await mount(
+        tester,
+        Scaffold(body: ListView(children: const [TrainingConnectionsCard()])),
+        provider: _SessionProvider(),
+        locale: 'en',
+      );
+      expect(actions, isEmpty);
+      await tester.tap(find.text('Check offline voice'));
+      await tester.pumpAndSettle();
+      expect(actions, ['voiceReady']);
+      await tester.tap(find.text('Install voice'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Search Android settings'), findsOneWidget);
+      installed = true;
+      await tester.tap(find.text('Check again'));
+      await tester.pumpAndSettle();
+      expect(actions, ['voiceReady', 'installVoice', 'voiceReady']);
+      expect(find.text('English offline voice available'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.android),
+  );
   testWidgets('muted sessions do not ask for a missing voice', (tester) async {
     final provider =
         _SessionProvider()
@@ -351,6 +450,7 @@ void main() {
     await tester.tap(find.text('Los'));
     await tester.pumpAndSettle();
     expect(find.textContaining('Offline-Stimme'), findsNothing);
+    expect(find.text('Stimme installieren'), findsNothing);
     expect(find.text('Hörprobe'), findsNothing);
     await tester.tap(find.text('Sofort nach Zeit starten'));
     await tester.pumpAndSettle();

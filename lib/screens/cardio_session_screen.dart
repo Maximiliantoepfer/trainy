@@ -1,5 +1,6 @@
 import 'dart:async';
 import '../widgets/hold_to_finish_button.dart';
+import '../widgets/offline_voice_setup.dart';
 import '../models/cardio_recording.dart';
 import '../repositories/cardio_recordings.dart';
 import '../services/cardio_training.dart';
@@ -257,7 +258,13 @@ Future<_StartChoice?> _prepareStart(
                         )
                       else if (enabled) ...[
                         const SizedBox(height: 12),
-                        Text(ctx.cardio('audioUnavailable')),
+                        if (OfflineVoiceSetup.supported)
+                          OfflineVoiceSetup(
+                            provider: provider,
+                            onReady: () => update(() => speechAvailable = true),
+                          )
+                        else
+                          Text(ctx.cardio('audioUnavailable')),
                       ],
                     ],
                   ),

@@ -11,6 +11,7 @@ import '../widgets/plan_controls.dart';
 import 'cardio_profile_screen.dart';
 import 'cardio_health_screen.dart';
 import '../widgets/health_connection_status.dart';
+import '../widgets/offline_voice_setup.dart';
 import 'strength_profile_screen.dart';
 import 'training_plan_screen.dart';
 import 'running_replan_screen.dart';
@@ -319,6 +320,16 @@ class _TrainingConnectionsCardState extends State<TrainingConnectionsCard> {
                       }
                     },
           ),
+          if (OfflineVoiceSetup.supported &&
+              p.profile.planning.audio != false &&
+              !p.active)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              child: OfflineVoiceSetup(
+                key: ValueKey(Localizations.localeOf(context)),
+                provider: p,
+              ),
+            ),
           SwitchListTile(
             title: Text(context.plan('sensorBackup')),
             subtitle: Text(context.plan('sensorHint')),
