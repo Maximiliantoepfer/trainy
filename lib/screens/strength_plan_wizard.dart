@@ -752,6 +752,7 @@ class _StrengthPlanWizardState extends State<StrengthPlanWizard> {
       Localizations.localeOf(context).toString(),
     ).format(DateTime(2024, 1, s.weekday));
     return Card(
+      margin: const EdgeInsets.only(bottom: 12),
       child: Padding(
         padding: const EdgeInsets.all(16),
         child: Column(

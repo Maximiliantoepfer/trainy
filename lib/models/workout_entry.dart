@@ -11,6 +11,8 @@ class WorkoutEntry {
   /// Session-Timer-Dauer in Sekunden (nullable für ältere Einträge).
   final int? durationSeconds;
   final int? sessionId;
+  final String? nameSnapshot;
+  final bool partial;
 
   const WorkoutEntry({
     required this.id,
@@ -19,6 +21,8 @@ class WorkoutEntry {
     required this.results,
     this.durationSeconds,
     this.sessionId,
+    this.nameSnapshot,
+    this.partial = false,
   });
 
   @override

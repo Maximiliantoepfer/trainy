@@ -34,7 +34,7 @@ class _OnboardingGateState extends State<OnboardingGate> {
       await Future.wait([
         plans.load(),
         active.restorePersistedWorkout(),
-        cardio.initialize(),
+        cardio.initialize(deferHistory: true),
       ]);
       if (!mounted) return;
       bool needsWelcome() =>

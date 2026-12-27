@@ -19,6 +19,24 @@ class TapScale extends StatefulWidget {
     this.curve = Curves.easeOut,
   });
 
+  /// Reuse Material's pressed state for keyboard and pointer input. Only the
+  /// icon scales. The full button keeps its original hit area.
+  static Widget iconFeedback(
+    BuildContext context,
+    Set<WidgetState> states,
+    Widget? child,
+  ) {
+    if (MediaQuery.disableAnimationsOf(context)) {
+      return child ?? const SizedBox.shrink();
+    }
+    return AnimatedScale(
+      scale: states.contains(WidgetState.pressed) ? .96 : 1,
+      curve: Curves.easeOut,
+      duration: const Duration(milliseconds: 120),
+      child: child,
+    );
+  }
+
   @override
   State<TapScale> createState() => _TapScaleState();
 }
@@ -28,6 +46,7 @@ class _TapScaleState extends State<TapScale> {
 
   @override
   Widget build(BuildContext context) {
+    if (MediaQuery.disableAnimationsOf(context)) return widget.child;
     return Listener(
       behavior: HitTestBehavior.translucent,
       onPointerDown: (_) {

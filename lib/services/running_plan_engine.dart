@@ -376,6 +376,7 @@ class AdaptiveRunningPlanEngine {
                 walking
                     ? [
                       CardioStep(
+                        role: CardioStepRole.work,
                         amount: math.min(
                           duration,
                           (planning.walkMinutes ?? 15) * 60.0,
@@ -387,6 +388,7 @@ class AdaptiveRunningPlanEngine {
                     ]
                     : [
                       CardioStep(
+                        role: CardioStepRole.work,
                         amount: math.min(work, duration - 60),
                         repeat: count,
                         recoverySeconds: rest,
@@ -395,6 +397,7 @@ class AdaptiveRunningPlanEngine {
                       ),
                       CardioStep(
                         amount: 60,
+                        role: CardioStepRole.cooldown,
                         movement: 'walk',
                         primaryTarget: 'effort',
                         targetSource: 'effort',
@@ -414,20 +417,23 @@ class AdaptiveRunningPlanEngine {
                   ? 'longRun'
                   : 'easySession';
           final steps = <CardioStep>[];
-          CardioStep prescribe(double amount, CardioIntensity intensity) =>
-              CardioTraining.prescribe(
-                p,
-                intensity,
-                amount: amount,
-                now: start,
-              );
+          CardioStep prescribe(
+            double amount,
+            CardioIntensity intensity, {
+            CardioStepRole role = CardioStepRole.work,
+          }) => CardioTraining.prescribe(
+            p,
+            intensity,
+            amount: amount,
+            now: start,
+          ).copyWith(role: role);
           if (!quality && !secondQuality) {
             steps.add(prescribe(duration, CardioIntensity.easy));
           } else if (code == 'progression') {
             final easyTarget = prescribe(duration * .5, CardioIntensity.easy);
             final normal = prescribe(duration * .2, CardioIntensity.steady);
             steps.addAll([
-              easyTarget,
+              easyTarget.copyWith(role: CardioStepRole.warmup),
               CardioTraining.progressionMid(
                 normal.copyWith(
                   id: UuidV4.generate(),
@@ -437,7 +443,11 @@ class AdaptiveRunningPlanEngine {
                 easyTarget.maxSpeed,
               ),
               normal,
-              prescribe(duration * .15, CardioIntensity.easy),
+              prescribe(
+                duration * .15,
+                CardioIntensity.easy,
+                role: CardioStepRole.cooldown,
+              ),
             ]);
           } else {
             final warm = duration * .35,
@@ -486,9 +496,17 @@ class AdaptiveRunningPlanEngine {
               );
             }
             steps.addAll([
-              prescribe(warm + remainder, CardioIntensity.easy),
+              prescribe(
+                warm + remainder,
+                CardioIntensity.easy,
+                role: CardioStepRole.warmup,
+              ),
               stimulus,
-              prescribe(cool, CardioIntensity.easy),
+              prescribe(
+                cool,
+                CardioIntensity.easy,
+                role: CardioStepRole.cooldown,
+              ),
             ]);
           }
           FavoriteRunningRoute? route;

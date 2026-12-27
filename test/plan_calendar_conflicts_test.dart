@@ -72,6 +72,58 @@ void main() {
 
   final first = PlanCalendarConflicts.first;
 
+  test('20 or 40 min strength plus a 30 min run warns in both orders', () {
+    StrengthVariantDraft variant(String id, int minutes) =>
+        StrengthVariantDraft(
+          profileId: id,
+          name: id,
+          warmupSeconds: 0,
+          exercises: [
+            StrengthExerciseDraft(
+              catalogId: 'timed',
+              prescription: StrengthPrescription(
+                sets: 1,
+                durationSeconds: minutes * 60 - 45,
+              ),
+            ),
+          ],
+        );
+    final home = variant('Home', 20), gym = variant('Gym', 40);
+    for (final variants in [
+      [home, gym],
+      [gym, home],
+    ]) {
+      final proposal = StrengthPlanProposal(
+        workouts: [
+          StrengthWorkoutDraft(
+            id: 'w',
+            slotId: 's',
+            name: 'Upper',
+            variants: variants,
+          ),
+        ],
+      );
+      final conflict = first(plan(proposal: proposal), [lift(), run()]);
+      expect(conflict, isNotNull);
+      expect(conflict!.minutes, 70);
+      expect(conflict.minimumMinutes, 50);
+      expect(conflict.durationLabel, '50–70');
+      expect(conflict.fitsAtSomeLocations, isTrue);
+      expect(conflict.shortestLocations, ['Home']);
+      expect(
+        first(plan(proposal: proposal, limit: 49), [
+          lift(),
+          run(),
+        ])!.fitsAtSomeLocations,
+        isFalse,
+      );
+      expect(
+        first(plan(proposal: proposal, limit: 70), [lift(), run()]),
+        isNull,
+      );
+    }
+  });
+
   test('incomplete older drafts and runs without a pace use plan budgets', () {
     final old = plan().copyWith(
       strengthSettings: {

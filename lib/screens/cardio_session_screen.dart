@@ -1,9 +1,12 @@
 import 'dart:async';
 import '../widgets/hold_to_finish_button.dart';
+import '../widgets/session_assignment.dart';
 import '../widgets/offline_voice_setup.dart';
 import '../models/cardio_recording.dart';
 import '../repositories/cardio_recordings.dart';
 import '../services/cardio_training.dart';
+import '../services/training_completion.dart';
+import 'package:intl/intl.dart' show NumberFormat;
 import '../services/cardio_speech.dart';
 import '../themes/app_theme.dart';
 import 'dart:convert';
@@ -757,33 +760,6 @@ class _SessionState extends State<CardioSessionScreen> {
         child: ListView(
           padding: const EdgeInsets.all(16),
           children: [
-            Wrap(
-              spacing: 18,
-              runSpacing: 8,
-              children: [
-                if (!countingDown || paused)
-                  _RunStatus(
-                    paused
-                        ? Icons.pause_circle_filled_rounded
-                        : Icons.fiber_manual_record,
-                    paused && r['autoPaused'] == true
-                        ? context.session('autoPaused')
-                        : context.cardio(paused ? 'paused' : 'active'),
-                    Theme.of(context).colorScheme.primary,
-                  ),
-                if (r['indoor'] != true)
-                  _RunStatus(
-                    gps == 'gpsReady'
-                        ? Icons.gps_fixed_rounded
-                        : Icons.gps_not_fixed_rounded,
-                    context.cardio(gps),
-                    gps == 'gpsReady'
-                        ? AppTheme.success(context)
-                        : Theme.of(context).colorScheme.error,
-                  ),
-                if (r['recovered'] == true) Text(context.cardio('recovered')),
-              ],
-            ),
             if (r['audioEnabled'] != false && r['audioUnavailable'] == true)
               Text(
                 context.cardio('audioUnavailable'),
@@ -808,6 +784,35 @@ class _SessionState extends State<CardioSessionScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
+                    Wrap(
+                      spacing: 18,
+                      runSpacing: 8,
+                      children: [
+                        if (!countingDown || paused)
+                          _RunStatus(
+                            paused
+                                ? Icons.pause_circle_filled_rounded
+                                : Icons.fiber_manual_record,
+                            paused && r['autoPaused'] == true
+                                ? context.session('autoPaused')
+                                : context.cardio(paused ? 'paused' : 'active'),
+                            Theme.of(context).colorScheme.primary,
+                          ),
+                        if (r['indoor'] != true)
+                          _RunStatus(
+                            gps == 'gpsReady'
+                                ? Icons.gps_fixed_rounded
+                                : Icons.gps_not_fixed_rounded,
+                            context.cardio(gps),
+                            gps == 'gpsReady'
+                                ? AppTheme.success(context)
+                                : Theme.of(context).colorScheme.error,
+                          ),
+                        if (r['recovered'] == true)
+                          Text(context.cardio('recovered')),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
                     if (continuing || steps.length > 1)
                       Text(
                         continuing
@@ -840,6 +845,75 @@ class _SessionState extends State<CardioSessionScreen> {
                       ),
                     ],
                     const SizedBox(height: 16),
+                    if (r['indoor'] != true) ...[
+                      Text(
+                        r['sport'] == 'cycling'
+                            ? context.cardio('speed')
+                            : context.recording('currentPace'),
+                      ),
+                      FittedBox(
+                        fit: BoxFit.scaleDown,
+                        alignment: Alignment.centerLeft,
+                        child: Text(
+                          r['sport'] == 'cycling'
+                              ? CardioUnits.speed(
+                                gps == 'gpsReady' && !paused
+                                    ? (r['speed'] as num?)?.toDouble()
+                                    : null,
+                                units,
+                              )
+                              : CardioUnits.pace(
+                                gps == 'gpsReady' && !paused
+                                    ? (r['speed'] as num?)?.toDouble()
+                                    : null,
+                                units,
+                              ),
+                          style: Theme.of(context).textTheme.displaySmall,
+                        ),
+                      ),
+                      if (r['paceQuality'] == 'uncertain' &&
+                          r['gps'] == 'gpsReady')
+                        Text(context.recording('paceUncertain')),
+                    ],
+                    if (!continuing) ...[
+                      const SizedBox(height: 8),
+                      Text(
+                        '${step.hasPace && r['sport'] != 'cycling' ? context.recording('targetPace') : context.cardio('target')} · ${CardioTraining.targetDescription(step, units, context.cardio, cycling: r['sport'] == 'cycling')}',
+                        style: Theme.of(context).textTheme.titleLarge,
+                      ),
+                      if (step.minHeartRate != null &&
+                          step.maxHeartRate != null)
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                '${context.recording('orientation')}: ${zoneTwo ? 'Zone 2 · ' : ''}${step.minHeartRate}–${step.maxHeartRate} bpm',
+                              ),
+                            ),
+                            IconButton(
+                              icon: const Icon(Icons.info_outline),
+                              tooltip: context.recording('orientation'),
+                              onPressed:
+                                  () => showDialog<void>(
+                                    context: context,
+                                    builder:
+                                        (c) => AlertDialog(
+                                          content: Text(
+                                            c.recording('zoneHint'),
+                                          ),
+                                          actions: [
+                                            TextButton(
+                                              onPressed: () => Navigator.pop(c),
+                                              child: const Text('OK'),
+                                            ),
+                                          ],
+                                        ),
+                                  ),
+                            ),
+                          ],
+                        ),
+                    ],
+                    const Divider(height: 24),
                     Wrap(
                       alignment: WrapAlignment.spaceBetween,
                       spacing: 14,
@@ -877,66 +951,6 @@ class _SessionState extends State<CardioSessionScreen> {
               ),
             ),
             const SizedBox(height: 16),
-            if (r['indoor'] != true) ...[
-              Text(
-                r['sport'] == 'cycling'
-                    ? context.cardio('speed')
-                    : context.recording('currentPace'),
-              ),
-              FittedBox(
-                fit: BoxFit.scaleDown,
-                alignment: Alignment.centerLeft,
-                child: Text(
-                  r['sport'] == 'cycling'
-                      ? CardioUnits.speed(
-                        (r['speed'] as num?)?.toDouble(),
-                        units,
-                      )
-                      : CardioUnits.pace(
-                        (r['speed'] as num?)?.toDouble(),
-                        units,
-                      ),
-                  style: Theme.of(context).textTheme.displayLarge,
-                ),
-              ),
-              if (r['paceQuality'] == 'uncertain' && r['gps'] == 'gpsReady')
-                Text(context.recording('paceUncertain')),
-            ],
-            if (!continuing) ...[
-              const SizedBox(height: 8),
-              Text(
-                '${step.hasPace && r['sport'] != 'cycling' ? context.recording('targetPace') : context.cardio('target')} · ${CardioTraining.targetDescription(step, units, context.cardio, cycling: r['sport'] == 'cycling')}',
-                style: Theme.of(context).textTheme.titleLarge,
-              ),
-              if (step.minHeartRate != null && step.maxHeartRate != null)
-                Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        '${context.recording('orientation')}: ${zoneTwo ? 'Zone 2 · ' : ''}${step.minHeartRate}–${step.maxHeartRate} bpm',
-                      ),
-                    ),
-                    IconButton(
-                      icon: const Icon(Icons.info_outline),
-                      tooltip: context.recording('orientation'),
-                      onPressed:
-                          () => showDialog<void>(
-                            context: context,
-                            builder:
-                                (c) => AlertDialog(
-                                  content: Text(c.recording('zoneHint')),
-                                  actions: [
-                                    TextButton(
-                                      onPressed: () => Navigator.pop(c),
-                                      child: const Text('OK'),
-                                    ),
-                                  ],
-                                ),
-                          ),
-                    ),
-                  ],
-                ),
-            ],
             const SizedBox(height: 16),
             if (i + 1 < steps.length)
               Card(
@@ -1150,27 +1164,78 @@ class _SummaryState extends State<CardioSummaryScreen> {
         children: [
           Text(question, style: Theme.of(context).textTheme.titleSmall),
           const SizedBox(height: 4),
-          Wrap(
-            spacing: 8,
-            children: [
-              for (final option in options.entries)
-                ChoiceChip(
-                  label: Text(option.value),
-                  selected: value == option.key,
-                  onSelected:
-                      _saving
-                          ? null
-                          : (selected) {
-                            if (!selected) return;
-                            setState(() {
-                              update(option.key);
-                              _changed = true;
-                              _saved = false;
-                            });
-                          },
-                ),
-            ],
-          ),
+          if (options.length == 10)
+            LayoutBuilder(
+              builder: (context, bounds) {
+                final minWidth =
+                    48.0 +
+                    (MediaQuery.textScalerOf(context).scale(14) - 14).clamp(
+                      0,
+                      20,
+                    );
+                final columns = bounds.maxWidth >= 5 * minWidth ? 5 : 2;
+                return Wrap(
+                  runSpacing: 6,
+                  children: [
+                    for (final option in options.entries)
+                      SizedBox(
+                        width: bounds.maxWidth / columns,
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 2),
+                          child: OutlinedButton(
+                            style: OutlinedButton.styleFrom(
+                              minimumSize: const Size(0, 48),
+                              padding: EdgeInsets.zero,
+                              foregroundColor:
+                                  value == option.key
+                                      ? Theme.of(context).colorScheme.onPrimary
+                                      : null,
+                              backgroundColor:
+                                  value == option.key
+                                      ? Theme.of(context).colorScheme.primary
+                                      : null,
+                            ),
+                            onPressed:
+                                _saving
+                                    ? null
+                                    : () => setState(() {
+                                      update(option.key);
+                                      _changed = true;
+                                      _saved = false;
+                                    }),
+                            child: Semantics(
+                              selected: value == option.key,
+                              child: Text(option.value),
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
+                );
+              },
+            )
+          else
+            Wrap(
+              spacing: 8,
+              children: [
+                for (final option in options.entries)
+                  ChoiceChip(
+                    label: Text(option.value),
+                    selected: value == option.key,
+                    onSelected:
+                        _saving
+                            ? null
+                            : (selected) {
+                              if (!selected) return;
+                              setState(() {
+                                update(option.key);
+                                _changed = true;
+                                _saved = false;
+                              });
+                            },
+                  ),
+              ],
+            ),
         ],
       ),
     );
@@ -1232,9 +1297,32 @@ class _SummaryState extends State<CardioSummaryScreen> {
         .where((s) => s['continuation'] != true)
         .fold<double>(0, (n, s) => n + (s['seconds'] as num? ?? 0));
     final covered = plan['plannedGpsCoveredSeconds'] as num?;
+    final savedWorkout = _snapshot['workout'];
+    final assigned = _snapshot['assignedTarget'];
+    final workout =
+        savedWorkout is Map<String, dynamic>
+            ? CardioWorkout.fromJson(savedWorkout)
+            : null;
+    final fraction =
+        workout == null
+            ? null
+            : TrainingCompletion.running(
+              workout,
+              plan,
+              target:
+                  assigned is Map<String, dynamic>
+                      ? CardioWorkout.fromJson(assigned)
+                      : null,
+            );
     final partial =
-        plan['finishedEarly'] == true ||
-        results.any((s) => s['partial'] == true);
+        _snapshot['assignedPartial'] == true ||
+        TrainingCompletion.interrupted(plan) ||
+        (fraction != null && fraction < 0.999999);
+    final unreliableDistance =
+        workout != null &&
+        fraction == null &&
+        workout.steps.any((s) => s.goal == StepGoal.distance) &&
+        TrainingCompletion.unreliableDistance(plan);
     final yesNo = {true: context.running('yes'), false: context.running('no')};
     final pulseSource =
         r['averageHeartRate'] != null
@@ -1267,10 +1355,38 @@ class _SummaryState extends State<CardioSummaryScreen> {
           ),
           const SizedBox(height: 8),
           Text(context.cardio('saved')),
+          if (widget.snapshot == null && widget.runtime['sessionId'] is String)
+            SessionAssignment(
+              key: ValueKey(widget.runtime['sessionId']),
+              sessionId: widget.runtime['sessionId'] as String,
+            ),
           if (partial || plan['goalReached'] == true)
-            Text(
-              context.session(partial ? 'partial' : 'goalMet'),
-              style: Theme.of(context).textTheme.titleMedium,
+            Card(
+              margin: const EdgeInsets.only(top: 12),
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Text(
+                      context.session(partial ? 'partial' : 'goalMet'),
+                      style: Theme.of(context).textTheme.titleMedium,
+                    ),
+                    if (fraction != null) ...[
+                      const SizedBox(height: 8),
+                      Text(
+                        '${context.session("work")} · ${NumberFormat.percentPattern(Localizations.localeOf(context).toString()).format(fraction)}',
+                      ),
+                      const SizedBox(height: 8),
+                      LinearProgressIndicator(
+                        value: fraction,
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                    ] else if (unreliableDistance)
+                      Text(context.session('uncertainDistance')),
+                  ],
+                ),
+              ),
             ),
           const SizedBox(height: 16),
           if (_sources.length > 1) ...[

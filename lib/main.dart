@@ -170,9 +170,15 @@ class _DataProviders extends StatelessWidget {
         ChangeNotifierProvider(
           create: (_) => WorkoutProvider()..loadWorkouts(),
         ),
-        ChangeNotifierProvider(create: (_) => ProgressProvider()),
         ChangeNotifierProvider(create: (_) => TrainingProgramProvider()),
         ChangeNotifierProvider(create: (_) => CardioProvider(), lazy: false),
+        ChangeNotifierProvider(
+          create:
+              (context) => ProgressProvider(
+                cardio: context.read<CardioProvider>(),
+                programs: context.read<TrainingProgramProvider>(),
+              ),
+        ),
         ChangeNotifierProvider(create: (_) => CloudSyncProvider()),
         ChangeNotifierProvider(create: (_) => ActiveWorkoutProvider()),
       ],

@@ -45,7 +45,7 @@ class WeeklyActivityChart extends StatelessWidget {
     for (final e in entries) {
       final d = DateTime(e.date.year, e.date.month, e.date.day);
       if (d.isBefore(startOfWeek) || d.isAfter(days.last)) continue;
-      final idx = d.difference(startOfWeek).inDays;
+      final idx = d.weekday - 1;
       if (idx >= 0 && idx < 7) durations[idx] += _effectiveDurationMinutes(e);
     }
     final maxValue =
@@ -79,39 +79,37 @@ class WeeklyActivityChart extends StatelessWidget {
         borderRadius: BorderRadius.circular(16),
       ),
       padding: const EdgeInsets.all(12),
-      height: height,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           if (title != null || subtitle != null)
             Padding(
               padding: const EdgeInsets.only(bottom: 8),
-              child: Row(
+              child: Wrap(
+                alignment: WrapAlignment.spaceBetween,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: 10,
                 children: [
                   if (title != null)
-                    Expanded(
-                      child: Text(
-                        title!,
-                        style: textTheme.titleMedium?.copyWith(
-                          fontWeight: FontWeight.w700,
-                        ),
-                        overflow: TextOverflow.ellipsis,
+                    Text(
+                      title!,
+                      style: textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w700,
                       ),
                     ),
                   if (subtitle != null)
                     Text(
                       subtitle!,
                       style: textTheme.bodySmall?.copyWith(
-                        color: textTheme.bodySmall?.color?.withValues(
-                          alpha: 0.7,
-                        ),
+                        color: scheme.onSurfaceVariant,
                       ),
                     ),
                 ],
               ),
             ),
-          // Chartbereich
-          Expanded(
+          // Let the header wrap without taking height from the plot.
+          SizedBox(
+            height: (height - 56).clamp(96.0, double.infinity),
             child: LayoutBuilder(
               builder: (context, constraints) {
                 // Verfügbare Breite gleichmäßig auf 7 Slots verteilen.

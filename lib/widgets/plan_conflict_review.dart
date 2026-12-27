@@ -67,7 +67,7 @@ Future<void> reviewCalendarConflict(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 Text(
-                  '${format.format(conflict.date)} · ${conflict.minutes} / ${conflict.limit} min',
+                  '${format.format(conflict.date)} · ${conflict.durationLabel} / ${conflict.limit} min',
                   style: Theme.of(c).textTheme.titleLarge,
                 ),
                 Text(
@@ -75,8 +75,20 @@ Future<void> reviewCalendarConflict(
                 ),
                 const SizedBox(height: 12),
                 if (conflict.heavyLegs) Text(c.planning('mixHeavy')),
-                if (conflict.minutes > conflict.limit)
+                if (conflict.fitsAtSomeLocations)
+                  Text(c.planning('mixByLocation'))
+                else if (conflict.minimumMinutes > conflict.limit)
                   Text(c.planning('mixTooLong')),
+                if (conflict.fitsAtSomeLocations)
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: const Icon(Icons.schedule_outlined),
+                    title: Text(c.planning('keepShortOption')),
+                    subtitle: Text(
+                      '${conflict.shortestLocations.join(' · ')} · ${conflict.minimumMinutes} min',
+                    ),
+                    onTap: () => Navigator.pop(c, onKeepFixed),
+                  ),
                 if (movable.isNotEmpty) Text(c.planning('resolveMix')),
                 for (final entry in movable) ...[
                   if (_alternative(plan, entry, start, neighbors)
@@ -102,7 +114,7 @@ Future<void> reviewCalendarConflict(
                   onPressed: () => Navigator.pop(c, onEdit),
                   child: Text(c.planning('reviewChoices')),
                 ),
-                if (movable.isEmpty)
+                if (movable.isEmpty && !conflict.fitsAtSomeLocations)
                   TextButton(
                     onPressed: () => Navigator.pop(c, onKeepFixed),
                     child: Text(c.planning('keepBothFixed')),

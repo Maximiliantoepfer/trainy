@@ -37,7 +37,9 @@ Future<ProgramEntry?> chooseMoveTarget(
       mix?.minutes ??
       together.fold<int>(0, (sum, e) => sum + (minutes(e) ?? 0));
   final limit = mix?.limit ?? program.strengthSettings['dailyLimit'] as int?;
-  final fits = mix?.heavyLegs != true && (limit == null || total <= limit);
+  final fits =
+      mix?.heavyLegs != true &&
+      (limit == null || total <= limit || mix?.fitsAtSomeLocations == true);
   final swapConflicts = {
     for (final other in occupied)
       other.id: PlanCalendarConflicts.first(
@@ -83,9 +85,7 @@ Future<ProgramEntry?> chooseMoveTarget(
                         '${planLabel(c, other.name)} → ${format.format(entry.date)}',
                         if (swapConflicts[other.id]
                             case final CalendarConflict conflict)
-                          c.planning(
-                            conflict.heavyLegs ? 'mixHeavy' : 'mixTooLong',
-                          ),
+                          c.planning(conflict.warningKey),
                         if (planPlacementWarning(
                               program,
                               other,
@@ -110,7 +110,10 @@ Future<ProgramEntry?> chooseMoveTarget(
                   subtitle: Text(
                     [
                       for (final e in occupied) planLabel(c, e.name),
-                      if (total > 0 && limit != null) '$total / $limit min',
+                      if (total > 0 && limit != null)
+                        '${mix?.durationLabel ?? total} / $limit min',
+                      if (mix != null && mix.fitsAtSomeLocations)
+                        '${c.planning('mixByLocation')} ${mix.shortestLocations.join(' · ')} · ${mix.minimumMinutes} min',
                       if (mix?.heavyLegs == true) c.planning('mixHeavy'),
                     ].join(' · '),
                   ),
@@ -213,10 +216,8 @@ Future<bool> confirmSeriesMove(
                       if (collisions > 0)
                         '$collisions× · ${c.planning('moveConflict')}',
                       if (conflict != null) ...[
-                        '${format.format(conflict.date)} · ${conflict.minutes} / ${conflict.limit} min',
-                        c.planning(
-                          conflict.heavyLegs ? 'mixHeavy' : 'mixTooLong',
-                        ),
+                        '${format.format(conflict.date)} · ${conflict.durationLabel} / ${conflict.limit} min',
+                        c.planning(conflict.warningKey),
                         c.planning('noSeries'),
                       ],
                     ].join('\n'),

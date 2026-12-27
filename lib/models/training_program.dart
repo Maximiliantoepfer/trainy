@@ -299,6 +299,7 @@ int datedPlanStreak(List<ProgramEntry> entries, DateTime now) {
   final days = <String, List<ProgramEntry>>{};
   final today = dateKey(now);
   for (final entry in entries) {
+    if (entry.isFree) continue;
     final day = dateKey(entry.date);
     if (day.compareTo(today) <= 0) days.putIfAbsent(day, () => []).add(entry);
   }
@@ -335,6 +336,11 @@ class ProgramEntry {
     this.completed = false,
     this.sessionId,
     this.splitSourceId,
+    this.partial = false,
+    this.progress,
+    this.isFree = false,
+    this.strengthSessionId,
+    this.strengthTimestamp,
   });
   final String id, planId, name, kind;
   final String? workoutId, slotId;
@@ -342,8 +348,12 @@ class ProgramEntry {
   final DateTime date;
   final DateTime? originalDate;
   final ScheduledCardioWorkout? cardio;
-  final bool completed;
-  bool get needsWorkout => cardio == null && workoutId == null;
+  final bool completed, partial, isFree;
+  final int? strengthSessionId, strengthTimestamp;
+
+  /// Measured work only. A manual confirmation does not change this value.
+  final double? progress;
+  bool get needsWorkout => !isFree && cardio == null && workoutId == null;
 }
 
 /// Checks placements without silently changing the user's chosen dates.

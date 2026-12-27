@@ -69,7 +69,12 @@ class RunningPaceCard extends StatelessWidget {
     final details = [
       ...runningResultLines(context, p),
       if (p.benchmarkSeconds != null && !benchmark)
-        context.paceCopy('outdated'),
+        context.paceCopy('outdated')
+      else if (p.conflictingTimes(
+        start,
+        maximumAgeDays: RunningRules.bundled.integer('benchmarkDays'),
+      ))
+        context.paceCopy('compare'),
       if (starter)
         context.paceCopy('byEffort')
       else if (easy.maxSpeed != null)

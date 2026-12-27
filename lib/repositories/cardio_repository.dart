@@ -1,4 +1,5 @@
 import 'dart:convert';
+import '../services/training_completion.dart';
 import 'package:crypto/crypto.dart';
 import '../services/running_fitness.dart';
 import '../services/running_forecast.dart';
@@ -1073,13 +1074,7 @@ class CardioRepository {
           jsonDecode(details.single['snapshot_json'] as String)
               as Map<String, dynamic>;
       if (snapshot['occurrenceId'] != null) {
-        final incomplete =
-            runtime['finishedEarly'] == true ||
-            runtime['goalReached'] == false ||
-            (runtime['activeSeconds'] as num? ?? 0) <= 0 ||
-            (runtime['results'] as List? ?? const []).any(
-              (r) => r['partial'] == true && r['continuation'] != true,
-            );
+        final incomplete = TrainingCompletion.interrupted(runtime);
         await txn.update(
           'cardio_occurrences',
           {'status': incomplete ? 'skipped' : 'completed', 'session_id': id},

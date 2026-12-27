@@ -12,13 +12,65 @@ import '../utils/exercise_localization.dart';
 import '../utils/goal_utils.dart';
 import '../utils/utils.dart';
 import '../l10n/l10n.dart';
+import '../l10n/planning_l10n.dart';
 import 'chart_data_builder.dart';
 import 'tap_scale.dart';
 
-/// Zeigt den Verlauf (Reps/Gewicht/Dauer/Sätze/Volumen/Geschwindigkeit)
-/// für eine ausgewählte Übung als Line-Chart mit Min/Max/Avg.
+typedef ExerciseChartChoice = ({int exerciseId, String metric, String range});
+
+List<String> chartMetrics(Exercise ex) => [
+  if (ex.trackDuration && ex.trackDistance) 'speed',
+  if (ex.trackSets && ex.trackReps && ex.trackWeight) 'volume',
+  if (ex.trackReps) 'reps',
+  if (ex.trackWeight) 'weight',
+  if (ex.trackDistance) 'distance',
+  if (ex.trackDuration) 'duration',
+  if (ex.trackSets) 'sets',
+];
+
+/// Keep the latest compatible selection across exercise changes and rebuilds.
+ExerciseChartChoice? exerciseChartChoice(
+  List<Exercise> exercises,
+  List<WorkoutEntry> entries,
+  ExerciseChartChoice? preferred,
+) {
+  final available = {for (final ex in exercises) ex.id: ex};
+  Exercise? recent;
+  for (final entry in entries) {
+    for (final id in entry.results.keys) {
+      recent ??= available[id];
+      if (preferred?.exerciseId == id && available.containsKey(id)) {
+        return choiceForExercise(available[id]!, preferred);
+      }
+    }
+    if (recent != null && preferred == null) break;
+  }
+  return recent == null ? null : choiceForExercise(recent, preferred);
+}
+
+ExerciseChartChoice choiceForExercise(
+  Exercise ex,
+  ExerciseChartChoice? previous,
+) {
+  final metrics = chartMetrics(ex);
+  return (
+    exerciseId: ex.id,
+    metric:
+        metrics.contains(previous?.metric)
+            ? previous!.metric
+            : metrics.firstOrNull ?? 'reps',
+    range: previous?.range ?? 'all',
+  );
+}
+
 class FilteredExerciseProgressChart extends StatefulWidget {
-  const FilteredExerciseProgressChart({super.key});
+  const FilteredExerciseProgressChart({
+    super.key,
+    this.initial,
+    this.onChanged,
+  });
+  final ExerciseChartChoice? initial;
+  final ValueChanged<ExerciseChartChoice>? onChanged;
 
   @override
   State<FilteredExerciseProgressChart> createState() =>
@@ -27,11 +79,19 @@ class FilteredExerciseProgressChart extends StatefulWidget {
 
 class _FilteredExerciseProgressChartState
     extends State<FilteredExerciseProgressChart> {
-  int? _selectedExerciseId;
-  String _metric = 'reps';
-  String _timeRange = 'all';
+  late ExerciseChartChoice? _choice = widget.initial;
+  int? get _selectedExerciseId => _choice?.exerciseId;
+  String get _metric => _choice!.metric;
+  String get _timeRange => _choice!.range;
   int? _highlightedIndex;
-  bool _didPickDefault = false;
+
+  void _select(ExerciseChartChoice choice) {
+    setState(() {
+      _choice = choice;
+      _highlightedIndex = null;
+    });
+    widget.onChanged?.call(choice);
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -71,26 +131,7 @@ class _FilteredExerciseProgressChartState
       );
     }
 
-    // Auswahl zurücksetzen falls gewählte Übung keine Daten mehr hat
-    if (_selectedExerciseId != null &&
-        !exerciseIdsWithData.contains(_selectedExerciseId)) {
-      _selectedExerciseId = null;
-      _didPickDefault = false;
-    }
-
-    // Smart default: zuletzt trainierte Übung
-    if (_selectedExerciseId == null || !_didPickDefault) {
-      _selectedExerciseId = _pickDefaultExerciseId(exercises, entries);
-      final ex = exercises.firstWhere((e) => e.id == _selectedExerciseId);
-      _metric = defaultMetricForExercise(
-        trackSets: ex.trackSets,
-        trackReps: ex.trackReps,
-        trackWeight: ex.trackWeight,
-        trackDuration: ex.trackDuration,
-        trackDistance: ex.trackDistance,
-      );
-      _didPickDefault = true;
-    }
+    _choice = exerciseChartChoice(exercises, entries, _choice);
 
     final chartSeries = buildChartSeries(
       entries,
@@ -113,29 +154,23 @@ class _FilteredExerciseProgressChartState
     return _section(
       context,
       title: context.l10n.exerciseProgress,
-      trailing: TapScale(
-        child: GestureDetector(
-          onTap: () {
-            if (isPinned) {
-              final pc = provider.pinnedCharts.firstWhere(
-                (p) =>
-                    p.exerciseId == _selectedExerciseId && p.metric == _metric,
-              );
-              provider.unpinChart(pc.id);
-            } else {
-              provider.pinChart(_selectedExerciseId!, _metric);
-            }
-          },
-          child: AnimatedSwitcher(
-            duration: const Duration(milliseconds: 200),
-            child: Icon(
-              isPinned ? Icons.push_pin : Icons.push_pin_outlined,
-              key: ValueKey(isPinned),
-              size: 20,
-              color: isPinned ? scheme.primary : scheme.onSurfaceVariant,
-            ),
-          ),
+      trailing: IconButton(
+        tooltip: context.planning(isPinned ? 'unpinGraph' : 'pinGraph'),
+        icon: Icon(
+          isPinned ? Icons.push_pin : Icons.push_pin_outlined,
+          size: 20,
+          color: isPinned ? scheme.primary : scheme.onSurfaceVariant,
         ),
+        onPressed: () {
+          if (isPinned) {
+            final pc = provider.pinnedCharts.firstWhere(
+              (p) => p.exerciseId == _selectedExerciseId && p.metric == _metric,
+            );
+            provider.unpinChart(pc.id);
+          } else {
+            provider.pinChart(_selectedExerciseId!, _metric);
+          }
+        },
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -209,99 +244,39 @@ class _FilteredExerciseProgressChartState
             ),
           ),
           const SizedBox(height: 18),
-          // --- Metric Selector (Kombimetriken zuerst) ---
-          Builder(
-            builder: (context) {
-              final isCardio = isCardioExercise(
-                trackDistance: selectedExercise.trackDistance,
-                trackDuration: selectedExercise.trackDuration,
-              );
-              final isStrength = isStrengthExercise(
-                trackSets: selectedExercise.trackSets,
-                trackReps: selectedExercise.trackReps,
-                trackWeight: selectedExercise.trackWeight,
-              );
-
-              final availableMetrics = <({String key, String label})>[
-                // Kombimetriken zuerst
-                if (isCardio) (key: 'speed', label: context.l10n.speed),
-                if (isStrength) (key: 'volume', label: context.l10n.volume),
-                // Einzelmetriken
-                if (selectedExercise.trackReps)
-                  (key: 'reps', label: context.l10n.repetitions),
-                if (selectedExercise.trackWeight)
-                  (key: 'weight', label: context.l10n.weight),
-                if (selectedExercise.trackDistance)
-                  (key: 'distance', label: context.l10n.distance),
-                if (selectedExercise.trackDuration)
-                  (key: 'duration', label: context.l10n.duration),
-                if (selectedExercise.trackSets)
-                  (key: 'sets', label: context.l10n.sets),
-              ];
-
-              if (availableMetrics.isNotEmpty &&
-                  !availableMetrics.any((m) => m.key == _metric)) {
-                WidgetsBinding.instance.addPostFrameCallback((_) {
-                  if (mounted) {
-                    setState(() => _metric = availableMetrics.first.key);
-                  }
-                });
-              }
-
-              if (availableMetrics.isEmpty) {
-                return Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 24),
-                  child: Text(
-                    context.l10n.noTrackingFields,
-                    style: textTheme.bodyLarge?.copyWith(
-                      color: scheme.onSurfaceVariant,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                );
-              }
-
-              return Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  for (final m in availableMetrics)
-                    _MetricButton(
-                      label: m.label,
-                      active: _metric == m.key,
-                      onTap:
-                          () => setState(() {
-                            _metric = m.key;
-                            _highlightedIndex = null;
-                          }),
-                    ),
-                ],
-              );
-            },
-          ),
+          if (chartMetrics(selectedExercise).isNotEmpty)
+            _FilterGrid(
+              values: chartMetrics(selectedExercise),
+              selected: _metric,
+              label: (metric) => metricDisplayLabel(context, metric),
+              onChanged:
+                  (metric) => _select((
+                    exerciseId: _selectedExerciseId!,
+                    metric: metric,
+                    range: _timeRange,
+                  )),
+            )
+          else
+            Text(context.l10n.noTrackingFields),
           const SizedBox(height: 12),
-          // --- Zeitbereich-Filter ---
-          Row(
-            children: [
-              for (final range in const ['1M', '3M', '6M', '1Y', 'all']) ...[
-                if (range != '1M') const SizedBox(width: 6),
-                _RangeButton(
-                  label: switch (range) {
-                    '1M' => context.l10n.month1,
-                    '3M' => context.l10n.month3,
-                    '6M' => context.l10n.month6,
-                    '1Y' => context.l10n.year1,
-                    _ => context.l10n.allTime,
-                  },
-                  active: _timeRange == range,
-                  onTap:
-                      () => setState(() {
-                        _timeRange = range;
-                        _highlightedIndex = null;
-                      }),
-                ),
-              ],
-            ],
+          _FilterGrid(
+            compact: true,
+            values: const ['1M', '3M', '6M', '1Y', 'all'],
+            selected: _timeRange,
+            label:
+                (range) => switch (range) {
+                  '1M' => context.l10n.month1,
+                  '3M' => context.l10n.month3,
+                  '6M' => context.l10n.month6,
+                  '1Y' => context.l10n.year1,
+                  _ => context.l10n.allTime,
+                },
+            onChanged:
+                (range) => _select((
+                  exerciseId: _selectedExerciseId!,
+                  metric: _metric,
+                  range: range,
+                )),
           ),
           const SizedBox(height: 20),
           // --- Chart ---
@@ -418,27 +393,6 @@ class _FilteredExerciseProgressChartState
         );
       },
     );
-  }
-
-  int _pickDefaultExerciseId(
-    List<Exercise> exercises,
-    List<WorkoutEntry> entries,
-  ) {
-    // Zuletzt trainierte Übung bevorzugen
-    DateTime? latestDate;
-    int? latestExId;
-    for (final entry in entries) {
-      for (final exId in entry.results.keys) {
-        if (latestDate == null || entry.date.isAfter(latestDate)) {
-          latestDate = entry.date;
-          latestExId = exId;
-        }
-      }
-    }
-    if (latestExId != null && exercises.any((e) => e.id == latestExId)) {
-      return latestExId;
-    }
-    return exercises.first.id;
   }
 
   Future<void> _openExercisePicker(
@@ -766,17 +720,7 @@ class _FilteredExerciseProgressChartState
     if (selectedId != null && selectedId != _selectedExerciseId) {
       if (!context.mounted) return;
       final ex = exercises.firstWhere((e) => e.id == selectedId);
-      setState(() {
-        _selectedExerciseId = selectedId;
-        _metric = defaultMetricForExercise(
-          trackSets: ex.trackSets,
-          trackReps: ex.trackReps,
-          trackWeight: ex.trackWeight,
-          trackDuration: ex.trackDuration,
-          trackDistance: ex.trackDistance,
-        );
-        _highlightedIndex = null;
-      });
+      _select(choiceForExercise(ex, _choice));
     }
   }
 
@@ -882,127 +826,93 @@ int? findNearestIndex(
   return bestIdx;
 }
 
-// ── UI: Metrik-Button ────────────────────────────────────────────────────────
-
-class _MetricButton extends StatelessWidget {
-  final String label;
-  final bool active;
-  final VoidCallback onTap;
-
-  const _MetricButton({
+class _FilterGrid extends StatelessWidget {
+  const _FilterGrid({
+    required this.values,
+    required this.selected,
     required this.label,
-    required this.active,
-    required this.onTap,
+    required this.onChanged,
+    this.compact = false,
   });
+  final List<String> values;
+  final String selected;
+  final String Function(String) label;
+  final ValueChanged<String> onChanged;
+  final bool compact;
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    final baseStyle =
-        Theme.of(context).textTheme.titleSmall ??
-        Theme.of(context).textTheme.bodyMedium;
-
-    return TapScale(
-      child: Material(
-        color: Colors.transparent,
-        child: InkWell(
-          borderRadius: BorderRadius.circular(14),
-          onTap: onTap,
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 180),
-            curve: Curves.easeInOut,
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(14),
-              color:
-                  active
-                      ? scheme.primary.withValues(alpha: 0.14)
-                      : scheme.surfaceContainerHigh.withValues(alpha: 0.6),
-              border: Border.all(
-                color: active ? scheme.primary : Colors.transparent,
-                width: active ? 1.4 : 1.0,
-              ),
-              boxShadow:
-                  active
-                      ? [
-                        BoxShadow(
-                          color: scheme.primary.withValues(alpha: 0.18),
-                          blurRadius: 12,
-                          offset: const Offset(0, 4),
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final scale = MediaQuery.textScalerOf(context).scale(14) / 14;
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        const gap = 6.0;
+        final width = constraints.maxWidth;
+        final count =
+            compact
+                ? (width >= 5 * 48 + 4 * gap && scale <= 1.2 ? 5 : 3)
+                : (width >= 235 && scale <= 1.3 ? 2 : 1);
+        return Wrap(
+          spacing: gap,
+          runSpacing: gap,
+          alignment: WrapAlignment.center,
+          children: [
+            for (final key in values)
+              SizedBox(
+                width: (width - (count - 1) * gap) / count,
+                child: Semantics(
+                  selected: key == selected,
+                  button: true,
+                  child: Material(
+                    color:
+                        key == selected
+                            ? scheme.primary.withValues(alpha: .14)
+                            : scheme.surfaceContainerHigh,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14),
+                      side: BorderSide(
+                        color:
+                            key == selected
+                                ? scheme.primary
+                                : Colors.transparent,
+                      ),
+                    ),
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(14),
+                      onTap: () => onChanged(key),
+                      child: Container(
+                        constraints: const BoxConstraints(minHeight: 48),
+                        alignment: Alignment.center,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 4,
+                          vertical: 6,
                         ),
-                      ]
-                      : const [],
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (active)
-                  Container(
-                    width: 6,
-                    height: 6,
-                    margin: const EdgeInsets.only(right: 8),
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      color: scheme.primary,
+                        child: Text(
+                          label(key),
+                          textAlign: TextAlign.center,
+                          style: (compact
+                                  ? theme.textTheme.labelMedium
+                                  : theme.textTheme.labelLarge)
+                              ?.copyWith(
+                                fontWeight:
+                                    key == selected
+                                        ? FontWeight.w700
+                                        : FontWeight.w500,
+                                color:
+                                    key == selected
+                                        ? scheme.primary
+                                        : scheme.onSurfaceVariant,
+                              ),
+                        ),
+                      ),
                     ),
                   ),
-                Text(
-                  label,
-                  style: baseStyle?.copyWith(
-                    fontWeight: FontWeight.w700,
-                    color: active ? scheme.primary : scheme.onSurfaceVariant,
-                    letterSpacing: 0.2,
-                  ),
                 ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-// ── UI: Zeitbereich-Button ───────────────────────────────────────────────────
-
-class _RangeButton extends StatelessWidget {
-  final String label;
-  final bool active;
-  final VoidCallback onTap;
-
-  const _RangeButton({
-    required this.label,
-    required this.active,
-    required this.onTap,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return GestureDetector(
-      onTap: onTap,
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 180),
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(10),
-          color:
-              active
-                  ? scheme.primary.withValues(alpha: 0.14)
-                  : scheme.surfaceContainerHigh.withValues(alpha: 0.4),
-          border: Border.all(
-            color: active ? scheme.primary : Colors.transparent,
-            width: 1.0,
-          ),
-        ),
-        child: Text(
-          label,
-          style: Theme.of(context).textTheme.labelSmall?.copyWith(
-            fontWeight: active ? FontWeight.w700 : FontWeight.w500,
-            color: active ? scheme.primary : scheme.onSurfaceVariant,
-          ),
-        ),
-      ),
+              ),
+          ],
+        );
+      },
     );
   }
 }

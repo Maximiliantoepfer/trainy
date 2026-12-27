@@ -45,33 +45,40 @@ class _Exercises extends ExerciseProvider {
   ];
 }
 
-Widget _app({String locale = 'de', bool cardio = false, double scale = 1}) =>
-    MultiProvider(
-      providers: [
-        ChangeNotifierProvider<WorkoutProvider>(create: (_) => _Workouts()),
-        ChangeNotifierProvider<ExerciseProvider>(create: (_) => _Exercises()),
-        ChangeNotifierProvider(create: (_) => CardioProvider()),
-        ChangeNotifierProvider(create: (_) => ActiveWorkoutProvider()),
-        ChangeNotifierProvider(create: (_) => TrainingProfileProvider()),
-      ],
-      child: MaterialApp(
-        locale: Locale(locale),
-        theme: AppTheme.dark(const Color(0xFFFF5B20)),
-        supportedLocales: AppLocalizations.supportedLocales,
-        localizationsDelegates: AppLocalizations.localizationsDelegates,
-        builder:
-            (context, child) => MediaQuery(
-              data: MediaQuery.of(
-                context,
-              ).copyWith(textScaler: TextScaler.linear(scale)),
-              child: child!,
-            ),
-        home:
-            cardio
-                ? const CardioTemplatePicker(sport: 'running')
-                : const TrainingLibraryScreen(),
-      ),
-    );
+Widget _app({
+  String locale = 'de',
+  bool cardio = false,
+  double scale = 1,
+  bool dark = true,
+}) => MultiProvider(
+  providers: [
+    ChangeNotifierProvider<WorkoutProvider>(create: (_) => _Workouts()),
+    ChangeNotifierProvider<ExerciseProvider>(create: (_) => _Exercises()),
+    ChangeNotifierProvider(create: (_) => CardioProvider()),
+    ChangeNotifierProvider(create: (_) => ActiveWorkoutProvider()),
+    ChangeNotifierProvider(create: (_) => TrainingProfileProvider()),
+  ],
+  child: MaterialApp(
+    locale: Locale(locale),
+    theme:
+        dark
+            ? AppTheme.dark(const Color(0xFFFF5B20))
+            : AppTheme.light(const Color(0xFFFF5B20)),
+    supportedLocales: AppLocalizations.supportedLocales,
+    localizationsDelegates: AppLocalizations.localizationsDelegates,
+    builder:
+        (context, child) => MediaQuery(
+          data: MediaQuery.of(
+            context,
+          ).copyWith(textScaler: TextScaler.linear(scale)),
+          child: child!,
+        ),
+    home:
+        cardio
+            ? const CardioTemplatePicker(sport: 'running')
+            : const TrainingLibraryScreen(),
+  ),
+);
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -112,25 +119,28 @@ void main() {
     },
   );
 
-  testWidgets(
-    'one heading and one help button across both tabs, text remains usable on a small screen',
-    (t) async {
-      t.view.devicePixelRatio = 1;
-      t.view.physicalSize = const Size(320, 800);
-      addTearDown(t.view.resetPhysicalSize);
-      addTearDown(t.view.resetDevicePixelRatio);
-      await t.pumpWidget(_app(scale: 1.5));
-      await t.pumpAndSettle();
-      expect(find.byType(PageHeading), findsOneWidget);
-      await t.tap(find.text('Übungen'));
-      await t.pumpAndSettle();
-      expect(find.byType(AppBar), findsOneWidget);
-      expect(find.byIcon(Icons.info_outline_rounded), findsOneWidget);
-      await t.tap(find.byIcon(Icons.info_outline_rounded));
-      await t.pumpAndSettle();
-      expect(find.byType(AlertDialog), findsOneWidget);
-    },
-  );
+  for (final dark in [false, true]) {
+    testWidgets(
+      'one heading with accessible help on a small screen at 200%, dark=$dark',
+      (t) async {
+        t.view.devicePixelRatio = 1;
+        t.view.physicalSize = const Size(320, 800);
+        addTearDown(t.view.resetPhysicalSize);
+        addTearDown(t.view.resetDevicePixelRatio);
+        await t.pumpWidget(_app(scale: 2, dark: dark));
+        await t.pumpAndSettle();
+        expect(find.byType(PageHeading), findsOneWidget);
+        await t.tap(find.text('Übungen'));
+        await t.pumpAndSettle();
+        expect(find.byType(AppBar), findsOneWidget);
+        expect(find.byIcon(Icons.info_outline_rounded), findsOneWidget);
+        await t.tap(find.byIcon(Icons.info_outline_rounded));
+        await t.pumpAndSettle();
+        expect(find.byType(AlertDialog), findsOneWidget);
+        expect(t.takeException(), isNull);
+      },
+    );
+  }
 
   testWidgets(
     'the separate running template list supports English search and clear',

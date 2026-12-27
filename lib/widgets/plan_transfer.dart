@@ -5,6 +5,7 @@ import 'package:sqflite/sqflite.dart' show DatabaseExecutor;
 
 import '../l10n/cardio_l10n.dart';
 import '../l10n/plan_l10n.dart';
+import '../l10n/planning_l10n.dart';
 import '../models/cardio.dart';
 import '../models/run_transfer.dart';
 import '../models/training_program.dart';
@@ -13,6 +14,7 @@ import '../providers/training_program_provider.dart';
 import '../providers/workout_provider.dart';
 import '../repositories/training_program_repository.dart';
 import '../services/cardio_training.dart';
+import '../services/plan_calendar_conflicts.dart';
 import 'plan_controls.dart';
 
 typedef _Choice<T> = ({String id, DateTime date, String change, T entry});
@@ -79,6 +81,7 @@ Future<bool> applyStrengthChange(
   ProgramEntry original,
   String workoutId, {
   String? changeLabel,
+  int? editedSeconds,
   Future<String> Function(DatabaseExecutor txn)? createReplacement,
 }) async {
   if (workoutId == original.workoutId && createReplacement == null) {
@@ -93,6 +96,8 @@ Future<bool> applyStrengthChange(
           .firstOrNull
           ?.name;
   final next = replacement ?? context.plan('replace');
+  String? revision;
+  final warnings = <String, String>{};
   _Choice<ProgramEntry> choice(ProgramEntry entry) => (
     id: entry.id,
     date: entry.date,
@@ -106,8 +111,42 @@ Future<bool> applyStrengthChange(
     original: choice(original),
     weeks: TrainingProgramRepository.transferWeeks,
     confirmSingle: createReplacement != null,
+    warning: (entry) => warnings[entry.id],
     load: () async {
+      if (editedSeconds != null) revision = await repository.revision(plan.id);
       final matches = await repository.matchingStrengthOccurrences(original);
+      if (editedSeconds != null) {
+        warnings.clear();
+        final current = (await repository.plans()).firstWhere(
+          (p) => p.id == plan.id,
+        );
+        final last = matches.fold(
+          original.date,
+          (date, e) => e.date.isAfter(date) ? e.date : date,
+        );
+        final entries = await repository.entries(
+          current,
+          original.date,
+          DateTime(last.year, last.month, last.day + 1),
+        );
+        if (!context.mounted) return [];
+        for (final entry in [original, ...matches]) {
+          final day = PlanCalendarConflicts.editedDay(
+            current,
+            entries,
+            entry,
+            editedSeconds,
+          );
+          if (day == null || (!day.heavyLegs && day.minutes <= day.limit)) {
+            continue;
+          }
+          warnings[entry.id] = [
+            '${day.durationLabel} / ${day.limit} min',
+            context.planning(day.warningKey),
+            if (day.fitsAtSomeLocations) day.shortestLocations.join(', '),
+          ].join(' · ');
+        }
+      }
       if (!context.mounted) return [];
       return matches.map(choice).toList();
     },
@@ -117,7 +156,19 @@ Future<bool> applyStrengthChange(
           original,
           workoutId,
           also: selected,
-          createReplacement: createReplacement,
+          createReplacement:
+              createReplacement == null
+                  ? null
+                  : (txn) async {
+                    if (revision != null) {
+                      await TrainingProgramRepository.requireCurrentCalendar(
+                        txn,
+                        plan.id,
+                        revision!,
+                      );
+                    }
+                    return createReplacement(txn);
+                  },
         ),
   );
 }
@@ -129,6 +180,7 @@ Future<bool> _apply<T>(
   required Future<void> Function(List<T>) save,
   int? weeks,
   bool confirmSingle = false,
+  String? Function(T)? warning,
 }) async {
   // Keep a choice on refresh only if the same date and change are still offered.
   (String, DateTime, String) key(_Choice<T> o) => (o.id, o.date, o.change);
@@ -139,6 +191,7 @@ Future<bool> _apply<T>(
     if (!context.mounted) return false;
     if (options.isNotEmpty || refresh || confirmSingle) {
       selected.retainAll(options.map(key));
+      var closed = false;
       final confirmed = await showModalBottomSheet<bool>(
         context: context,
         showDragHandle: true,
@@ -151,6 +204,30 @@ Future<bool> _apply<T>(
                 final de = locale.languageCode == 'de';
                 final date = DateFormat.yMMMEd(locale.toString()).format;
                 final count = selected.length + 1;
+                void close(bool approved) {
+                  if (closed) return;
+                  closed = true;
+                  Navigator.pop(context, approved);
+                }
+
+                Widget subtitle(_Choice<T> choice) {
+                  final message = warning?.call(choice.entry);
+                  if (message == null) return Text(choice.change);
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(choice.change),
+                      const SizedBox(height: 6),
+                      Text(
+                        message,
+                        style: TextStyle(
+                          color: Theme.of(context).colorScheme.error,
+                        ),
+                      ),
+                    ],
+                  );
+                }
+
                 return SafeArea(
                   minimum: const EdgeInsets.fromLTRB(20, 0, 20, 16),
                   child: Column(
@@ -178,7 +255,7 @@ Future<bool> _apply<T>(
                               ListTile(
                                 contentPadding: EdgeInsets.zero,
                                 title: Text(date(original.date)),
-                                subtitle: Text(original.change),
+                                subtitle: subtitle(original),
                               ),
                               if (options.isNotEmpty) ...[
                                 const Divider(),
@@ -206,7 +283,7 @@ Future<bool> _apply<T>(
                                           }
                                         }),
                                     title: Text(date(option.date)),
-                                    subtitle: Text(option.change),
+                                    subtitle: subtitle(option),
                                   ),
                               ],
                             ],
@@ -215,7 +292,7 @@ Future<bool> _apply<T>(
                       ),
                       const SizedBox(height: 8),
                       FilledButton(
-                        onPressed: () => Navigator.pop(context, true),
+                        onPressed: () => close(true),
                         child: Text(
                           count == 1
                               ? context.plan('onlyThis')
@@ -225,7 +302,7 @@ Future<bool> _apply<T>(
                         ),
                       ),
                       TextButton(
-                        onPressed: () => Navigator.pop(context, false),
+                        onPressed: () => close(false),
                         child: Text(context.plan('cancel')),
                       ),
                     ],

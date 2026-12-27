@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+import '../widgets/tap_scale.dart';
+import '../widgets/trainy_icon.dart';
 
 /// AppTheme – Modern & Minimalistic
 ///
@@ -19,6 +21,17 @@ class AppTheme {
   static const double kRadiusLg = 20;
   static const double kRadiusSm = 12;
   static const double kRadiusPill = 999;
+
+  static WidgetStateProperty<Color?> _iconOverlay(ColorScheme scheme) =>
+      WidgetStateProperty.resolveWith((states) {
+        if (states.contains(WidgetState.focused)) {
+          return scheme.onSurface.withValues(alpha: .18);
+        }
+        if (states.contains(WidgetState.hovered)) {
+          return scheme.onSurface.withValues(alpha: .07);
+        }
+        return Colors.transparent;
+      });
 
   static ThemeData light(Color accent) {
     final scheme = _schemeLight(accent);
@@ -137,9 +150,24 @@ class AppTheme {
 
       // Icons: subtil, nicht alles in Akzentfarbe
       iconTheme: IconThemeData(color: scheme.onSurfaceVariant, size: 22),
+      actionIconTheme: ActionIconThemeData(
+        backButtonIconBuilder:
+            (_) => const TrainyIcon(TrainySymbol.back, size: 26),
+      ),
       iconButtonTheme: IconButtonThemeData(
         style: ButtonStyle(
-          foregroundColor: WidgetStatePropertyAll(scheme.onSurfaceVariant),
+          foregroundColor: WidgetStateProperty.resolveWith(
+            (states) =>
+                states.contains(WidgetState.disabled)
+                    ? scheme.onSurface.withValues(alpha: .38)
+                    : scheme.onSurfaceVariant,
+          ),
+          minimumSize: const WidgetStatePropertyAll(
+            Size.square(kMinInteractiveDimension),
+          ),
+          splashFactory: NoSplash.splashFactory,
+          overlayColor: _iconOverlay(scheme),
+          foregroundBuilder: TapScale.iconFeedback,
         ),
       ),
 
@@ -442,6 +470,7 @@ class AppTheme {
     }
     return NavigationBarThemeData(
       backgroundColor: bg,
+      overlayColor: _iconOverlay(scheme),
       elevation: 0,
       surfaceTintColor: Colors.transparent,
       indicatorColor: Colors.transparent,

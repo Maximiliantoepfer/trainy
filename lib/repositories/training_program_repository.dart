@@ -7,8 +7,11 @@ import '../models/plan_profile_changes.dart';
 import '../models/run_transfer.dart';
 import '../models/training_profile.dart';
 import '../models/strength_plan.dart';
+import '../models/workout_planning.dart';
 import '../services/catalog_repository.dart';
 import 'workout_planning_repository.dart';
+import 'session_work.dart';
+import '../services/training_completion.dart';
 import '../models/cardio.dart';
 import '../models/training_program.dart';
 import '../services/cardio_training.dart';
@@ -1447,10 +1450,10 @@ class TrainingProgramRepository {
     if (local.isEmpty) return {};
     final result = <String, Map<String, Object?>>{};
     for (final row in await txn.rawQuery('''
-      SELECT c.plan_id, c.id AS occurrence_id, c.session_id AS id, c.status
-      FROM cardio_occurrences c WHERE c.status='completed'
+      SELECT c.plan_id, c.id AS occurrence_id, c.session_id AS id, c.status, NULL AS selection_snapshot
+      FROM cardio_occurrences c WHERE c.status='completed' OR (c.status='skipped' AND c.session_id IS NOT NULL)
       UNION ALL
-      SELECT l.plan_id, l.occurrence_id, s.id, s.status
+      SELECT l.plan_id, l.occurrence_id, s.id, s.status, s.selection_snapshot
       FROM strength_session_links l JOIN activity_sessions s ON s.id=l.session_id
       WHERE s.status='completed'
     ''')) {
@@ -1491,6 +1494,8 @@ class TrainingProgramRepository {
     final sessions = await db.query(
       'activity_sessions',
       where: """status='completed' AND started_at_utc>=? AND started_at_utc<?
+          AND workout_id IS NOT NULL
+          AND (selection_snapshot IS NULL OR selection_snapshot NOT LIKE '%"explicitLink":true%')
           AND NOT EXISTS (SELECT 1 FROM strength_session_links l
           WHERE l.session_id=activity_sessions.id)""",
       whereArgs: [from.millisecondsSinceEpoch, to.millisecondsSinceEpoch],
@@ -1552,6 +1557,9 @@ class TrainingProgramRepository {
               ? candidates.single
               : null);
       if (match != null) consumedSessions.add(match['id']);
+      final work = SessionWork.strength(match);
+      final confirmed =
+          SessionWork.decode(match?['selection_snapshot'])['confirmed'] == true;
       return ProgramEntry(
         id: id,
         planId: p.id,
@@ -1567,7 +1575,12 @@ class TrainingProgramRepository {
             match != null || names.containsKey(slot.workoutId)
                 ? slot.workoutId
                 : null,
-        completed: match?['status'] == 'completed',
+        completed:
+            match?['status'] == 'completed' && (!work.partial || confirmed),
+        partial: work.partial,
+        progress: work.fraction,
+        strengthSessionId: work.legacyId,
+        strengthTimestamp: work.timestamp,
         sessionId: match?['id'] as String?,
         splitSourceId: splitSourceId,
       );
@@ -1660,12 +1673,19 @@ class TrainingProgramRepository {
       }
     }
     final activeRuns = await _activeRuns(db);
-    for (final r in await db.query(
+    final runs = await db.query(
       'cardio_occurrences',
       where: 'plan_id=? AND local_date>=? AND local_date<?',
       whereArgs: [p.id, dateKey(from), dateKey(to)],
       orderBy: 'local_date,id',
-    )) {
+    );
+    final runWork = await SessionWork.runs(
+      db,
+      runs
+          .map((r) => r['session_id'] ?? fulfilled[r['id']]?['id'])
+          .whereType<String>(),
+    );
+    for (final r in runs) {
       final o = ScheduledCardioWorkout(
         id: r['id'] as String,
         planId: p.id,
@@ -1694,6 +1714,10 @@ class TrainingProgramRepository {
           kind: 'running',
           cardio: o,
           completed: o.status == 'completed',
+          partial:
+              o.sessionId != null &&
+              (o.status == 'skipped' || runWork[o.sessionId]?.partial == true),
+          progress: runWork[o.sessionId]?.fraction,
           sessionId: o.sessionId,
         ),
       );
@@ -1842,6 +1866,16 @@ class TrainingProgramRepository {
               dateKey(e.date).compareTo(today) >= 0,
         )
         .toList();
+  }
+
+  static Future<void> requireCurrentCalendar(
+    DatabaseExecutor txn,
+    String planId,
+    String expectedRevision,
+  ) async {
+    if (await _revision(txn, planId) != expectedRevision) {
+      throw StateError('stale_proposal');
+    }
   }
 
   Future<void> replaceStrengthOccurrence(
@@ -2211,8 +2245,7 @@ class TrainingProgramRepository {
     Map<String, Object?> setup,
     Set<String> slotIds,
     int? part, {
-    ({String slotId, String exerciseId, String? family, bool keepPrescription})?
-    replacement,
+    Map<String, List<WorkoutSetupSlot>>? editedGroups,
   }) async {
     final original =
         (await txn.query(
@@ -2254,22 +2287,38 @@ class TrainingProgramRepository {
       'is_default': 1,
       'sort_order': 0,
     });
-    final selections = await txn.query(
-      'workout_variant_group_selections_v2',
-      where: 'workout_variant_id=?',
-      whereArgs: [setup['id']],
+    final selections = await txn.rawQuery(
+      '''
+      SELECT x.* FROM workout_variant_group_selections_v2 x
+      JOIN workout_groups_v2 g ON g.id=x.workout_group_id
+      WHERE x.workout_variant_id=?
+      ORDER BY CASE g.group_kind WHEN 'warmup' THEN 0 WHEN 'cooldown' THEN 2 ELSE 1 END,
+        g.sort_order, g.id
+    ''',
+      [setup['id']],
     );
     var order = 0;
     for (final selection in selections) {
-      final sourceSlots = await txn.query(
-        'workout_slots_v2',
-        where: 'group_variant_id=?',
-        whereArgs: [selection['group_variant_id']],
-        orderBy: 'sort_order,id',
-      );
+      final edits = editedGroups?[selection['workout_group_id']];
       final selected =
-          sourceSlots.where((s) => slotIds.contains(s['id'])).toList();
-      if (selected.isEmpty) continue;
+          edits == null
+              ? (await txn.query(
+                'workout_slots_v2',
+                where: 'group_variant_id=?',
+                whereArgs: [selection['group_variant_id']],
+                orderBy: 'sort_order,id',
+              )).where((s) => slotIds.contains(s['id'])).toList()
+              : [
+                for (final s in edits)
+                  <String, Object?>{
+                    'id': s.id,
+                    'exercise_id': s.exerciseId,
+                    'slot_kind': s.isOptional ? 'optional' : 'core',
+                    'movement_family_id': s.movementFamilyId,
+                    'sort_order': s.sortOrder,
+                  },
+              ];
+      if (selected.isEmpty && edits == null) continue;
       final group =
           (await txn.query(
             'workout_groups_v2',
@@ -2299,33 +2348,45 @@ class TrainingProgramRepository {
         'workout_group_id': groupId,
         'group_variant_id': variantId,
       });
-      for (final slot in selected) {
+      for (final (index, slot) in selected.indexed) {
         final slotId = UuidV4.generate();
-        final swap = replacement?.slotId == slot['id'] ? replacement : null;
         await txn.insert('workout_slots_v2', {
           ...slot,
           'id': slotId,
           'group_variant_id': variantId,
-          if (swap != null) 'exercise_id': swap.exerciseId,
-          if (swap != null) 'movement_family_id': swap.family,
         });
-        for (final p in await txn.query(
-          'workout_slot_prescriptions',
-          where: 'slot_id=?',
-          whereArgs: [slot['id']],
-        )) {
-          if (swap != null && !swap.keepPrescription) continue;
-          await txn.insert('workout_slot_prescriptions', {
-            ...p,
-            'slot_id': slotId,
-          });
+        if (edits != null) {
+          final p = edits[index].prescription;
+          if (p != null) {
+            p.validate();
+            await txn.insert('workout_slot_prescriptions', {
+              'slot_id': slotId,
+              'sets': p.sets,
+              'min_reps': p.minReps,
+              'max_reps': p.maxReps,
+              'rest_seconds': p.restSeconds,
+              'duration_seconds': p.durationSeconds,
+              'source': p.source,
+            });
+          }
+        } else {
+          for (final p in await txn.query(
+            'workout_slot_prescriptions',
+            where: 'slot_id=?',
+            whereArgs: [slot['id']],
+          )) {
+            await txn.insert('workout_slot_prescriptions', {
+              ...p,
+              'slot_id': slotId,
+            });
+          }
         }
         for (final alt in await txn.query(
           'workout_slot_alternatives_v2',
           where: 'workout_slot_id=?',
           whereArgs: [slot['id']],
         )) {
-          if (alt['exercise_id'] == swap?.exerciseId) continue;
+          if (alt['exercise_id'] == slot['exercise_id']) continue;
           await txn.insert('workout_slot_alternatives_v2', {
             ...alt,
             'id': UuidV4.generate(),
@@ -2336,7 +2397,7 @@ class TrainingProgramRepository {
             (await txn.query(
               'exercise_items',
               where: 'id=?',
-              whereArgs: [swap?.exerciseId ?? slot['exercise_id']],
+              whereArgs: [slot['exercise_id']],
             )).single;
         await txn.insert('exercises_in_workouts', {
           'id': localId + ++order,
@@ -2398,24 +2459,233 @@ class TrainingProgramRepository {
     await txn.delete('workout_templates', where: 'id=?', whereArgs: [id]);
   }
 
+  /// Only propose an open appointment on the recording's local start day.
+  /// The same checks run again inside the write transaction.
+  static Future<List<ProgramEntry>> _matches(
+    DatabaseExecutor txn,
+    String sessionId,
+  ) async {
+    final sessions = await txn.rawQuery(
+      """
+      SELECT a.*, d.snapshot_json,d.runtime_json FROM activity_sessions a
+      LEFT JOIN cardio_session_details d ON d.session_id=a.id
+      WHERE a.id=? AND a.status='completed' AND a.source='manual'
+        AND NOT EXISTS (SELECT 1 FROM strength_session_links WHERE session_id=a.id)
+        AND NOT EXISTS (SELECT 1 FROM cardio_occurrences WHERE session_id=a.id)
+    """,
+      [sessionId],
+    );
+    if (sessions.isEmpty) return [];
+    final row = sessions.single;
+    final active = await txn.rawQuery("""
+      SELECT program_json FROM training_programs p JOIN active_training_plan a
+        ON a.plan_id=p.id
+    """);
+    if (active.isEmpty) return [];
+    final plan = TrainingProgram.fromJson(_json(active.single['program_json']));
+    final start = DateTime.fromMillisecondsSinceEpoch(
+      row['started_at_utc'] as int,
+      isUtc: true,
+    ).add(Duration(minutes: row['timezone_offset_minutes'] as int));
+    final day = DateTime(start.year, start.month, start.day);
+    final entries = await _entries(
+      txn,
+      plan,
+      day,
+      DateTime(day.year, day.month, day.day + 1),
+    );
+    if (entries.any((e) => e.sessionId == sessionId)) return [];
+    final run = row['activity_type'] == 'running';
+    final snapshot = SessionWork.decode(row['snapshot_json']);
+    final runtime = SessionWork.decode(row['runtime_json']);
+    final selection = SessionWork.decode(row['selection_snapshot']);
+    if (run &&
+        (snapshot['occurrenceId'] != null ||
+            snapshot['workout'] == null ||
+            (runtime['activeSeconds'] as num? ?? 0) <= 0)) {
+      return [];
+    }
+    if (!run &&
+        (row['workout_id'] == null ||
+            selection['explicitLink'] != true ||
+            selection['recordedSets'] == 0)) {
+      return [];
+    }
+    final source = run ? CardioWorkout.fromJson(snapshot['workout']) : null;
+    return entries.where((e) {
+      if (e.completed || e.sessionId != null || e.partial) return false;
+      if (source == null) {
+        return e.workoutId == row['workout_id'] &&
+            e.kind == row['activity_type'];
+      }
+      if (e.cardio?.status != 'planned') return false;
+      final target = e.cardio!.workout;
+      if (target.sport != source.sport) return false;
+      // Edited and beginner variants may retain the same template code with
+      // different targets, e.g. 20 minutes instead of 5 kilometres.
+      final a = TrainingCompletion.workSteps(source),
+          b = TrainingCompletion.workSteps(target);
+      if (a == null || b == null || a.length != b.length) return false;
+      for (var i = 0; i < a.length; i++) {
+        if (a[i].goal != b[i].goal ||
+            a[i].needsPerformanceTest != b[i].needsPerformanceTest) {
+          return false;
+        }
+      }
+      return true;
+    }).toList();
+  }
+
+  Future<List<ProgramEntry>> matchingAppointments(String sessionId) =>
+      db.transaction((txn) => _matches(txn, sessionId));
+
+  Future<void> assignSession(
+    String sessionId,
+    ProgramEntry choice,
+  ) => db.transaction((txn) async {
+    final options = await _matches(txn, sessionId);
+    final current =
+        options
+            .where(
+              (e) =>
+                  e.id == choice.id &&
+                  e.planId == choice.planId &&
+                  dateKey(e.date) == dateKey(choice.date) &&
+                  e.workoutId == choice.workoutId &&
+                  jsonEncode(e.cardio?.workout.toJson()) ==
+                      jsonEncode(choice.cardio?.workout.toJson()),
+            )
+            .firstOrNull;
+    if (current == null) throw StateError('stale_appointment');
+    final target = current.cardio?.workout;
+    if (target == null) {
+      await txn.delete(
+        'strength_session_links',
+        where:
+            "occurrence_id=? AND session_id IN (SELECT id FROM activity_sessions WHERE status='discarded')",
+        whereArgs: [current.id],
+      );
+      await txn.insert('strength_session_links', {
+        'occurrence_id': current.id,
+        'plan_id': current.planId,
+        'session_id': sessionId,
+      });
+      return;
+    }
+    final row =
+        (await txn.query(
+          'cardio_session_details',
+          where: 'session_id=?',
+          whereArgs: [sessionId],
+        )).single;
+    final snapshot = _json(row['snapshot_json']),
+        runtime = _json(row['runtime_json']);
+    final source = CardioWorkout.fromJson(snapshot['workout']);
+    final fraction = TrainingCompletion.running(
+      source,
+      runtime,
+      target: target,
+    );
+    final partial =
+        TrainingCompletion.interrupted(runtime) ||
+        fraction == null ||
+        fraction < 0.999999;
+    final updated = await txn.update(
+      'cardio_occurrences',
+      {'status': partial ? 'skipped' : 'completed', 'session_id': sessionId},
+      where: "id=? AND plan_id=? AND status='planned' AND session_id IS NULL",
+      whereArgs: [current.id, current.planId],
+    );
+    if (updated != 1) throw StateError('stale_appointment');
+    await txn.update(
+      'cardio_session_details',
+      {
+        'snapshot_json': jsonEncode({
+          ...snapshot,
+          'occurrenceId': current.id,
+          'assignedTarget': target.toJson(),
+          // Finishing the original free run need not fulfil this appointment.
+          // Plan confirmation must never rewrite the recorded performance.
+          'assignedPartial': partial,
+        }),
+      },
+      where: 'session_id=?',
+      whereArgs: [sessionId],
+    );
+  });
+
+  Future<void> confirmPartial(ProgramEntry entry) => db.transaction((
+    txn,
+  ) async {
+    if (entry.isFree ||
+        !entry.partial ||
+        entry.completed ||
+        entry.sessionId == null) {
+      throw StateError('not_partial');
+    }
+    final id = entry.sessionId!;
+    if (entry.kind == 'running') {
+      final count = await txn.update(
+        'cardio_occurrences',
+        {'status': 'completed'},
+        where: "session_id=? AND status='skipped'",
+        whereArgs: [id],
+      );
+      if (count != 1) throw StateError('stale_appointment');
+    } else {
+      final row =
+          (await txn.rawQuery(
+            """
+        SELECT s.selection_snapshot FROM activity_sessions s JOIN strength_session_links l
+          ON l.session_id=s.id WHERE s.id=? AND s.status='completed'
+      """,
+            [id],
+          )).single;
+      final selection = _json(row['selection_snapshot']);
+      if (selection['partial'] != true) throw StateError('stale_appointment');
+      await txn.update(
+        'activity_sessions',
+        {
+          'selection_snapshot': jsonEncode({...selection, 'confirmed': true}),
+        },
+        where: 'id=?',
+        whereArgs: [id],
+      );
+    }
+  });
+
   Future<List<ProgramEntry>> weekEntries(
     TrainingProgram? p,
     DateTime from,
     DateTime to,
-  ) async {
-    final result = p == null ? <ProgramEntry>[] : await entries(p, from, to);
-    final rows = await db.query(
+  ) => db.transaction((txn) async {
+    final result =
+        p == null ? <ProgramEntry>[] : await _entries(txn, p, from, to);
+    final rows = await txn.query(
       'activity_sessions',
       where: "status='completed' AND started_at_utc>=? AND started_at_utc<?",
       whereArgs: [from.millisecondsSinceEpoch, to.millisecondsSinceEpoch],
     );
-    for (final row in rows) {
-      if (result.any((e) => e.sessionId == row['id'])) continue;
+    final linked = result.map((e) => e.sessionId).toSet();
+    final extras = rows.where((r) => !linked.contains(r['id']));
+    final runs = await SessionWork.runs(
+      txn,
+      extras
+          .where((r) => r['workout_id'] == null)
+          .map((r) => r['id'] as String),
+    );
+    for (final row in extras) {
+      final work = runs[row['id']] ?? SessionWork.strength(row);
       result.add(
         ProgramEntry(
           id: row['id'] as String,
           sessionId: row['id'] as String,
-          planId: p?.id ?? '',
+          planId: '',
+          isFree: true,
+          partial: work.partial,
+          progress: work.fraction,
+          strengthTimestamp: work.timestamp,
+          strengthSessionId: work.legacyId,
           date: DateTime.fromMillisecondsSinceEpoch(
             row['started_at_utc'] as int,
           ),
@@ -2427,23 +2697,33 @@ class TrainingProgramRepository {
                   ? 'mobility'
                   : 'running',
           workoutId: row['workout_id'] as String?,
-          completed: true,
+          completed: !work.partial,
         ),
       );
     }
     return result;
-  }
+  });
 
   Future<AthleteRunningProfile> withRecentLoad(
     AthleteRunningProfile p,
     DateTime now,
   ) async {
     final from = DateTime(now.year, now.month, now.day - 28);
-    final rows = await db.rawQuery(
+    final history = await db.rawQuery(
       '''SELECT s.started_at_utc,s.ended_at_utc,d.snapshot_json,d.runtime_json FROM activity_sessions s
       JOIN cardio_session_details d ON d.session_id=s.id WHERE s.status='completed' AND s.activity_type='running' AND s.started_at_utc>=? AND s.started_at_utc<=?''',
       [from.millisecondsSinceEpoch, now.millisecondsSinceEpoch],
     );
+    // Profile estimates may become new training targets. Use only completed
+    // work here, even when the calendar was subsequently marked complete.
+    final rows =
+        history.where((r) {
+          final snapshot = SessionWork.decode(r['snapshot_json']);
+          final runtime = SessionWork.decode(r['runtime_json']);
+          return snapshot['assignedPartial'] != true &&
+              runtime['recovered'] != true &&
+              !TrainingCompletion.interrupted(runtime);
+        }).toList();
     if (rows.isEmpty) return p;
     final weeks =
         rows

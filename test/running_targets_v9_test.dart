@@ -26,6 +26,39 @@ void main() {
   CardioWorkout template(AthleteRunningProfile p, String code) =>
       CardioTraining.template(code, p, (s) => s, now: start);
 
+  test('a slower projected 5 km test cannot guide hard efforts', () {
+    AthleteRunningProfile runner(int seconds) =>
+        AthleteRunningProfile.fromJson({
+          ...both.toJson(),
+          'referenceSeconds': 1800,
+          'bestMeters': 10000,
+          'bestSeconds': seconds,
+        });
+    final old = runner(4200);
+    for (final intensity in [
+      CardioIntensity.steady,
+      CardioIntensity.threshold,
+      CardioIntensity.interval,
+    ]) {
+      final step = CardioTraining.prescribe(old, intensity, now: start);
+      expect(step.hasPace, isFalse);
+      expect(step.primaryTarget, 'effort');
+    }
+    expect(
+      CardioTraining.prescribe(old, CardioIntensity.easy, now: start).maxSpeed,
+      closeTo(5000 / 1800, .00001),
+    );
+    final valid = runner(3000);
+    expect(
+      CardioTraining.prescribe(
+        valid,
+        CardioIntensity.interval,
+        now: start,
+      ).maxSpeed,
+      closeTo(5000 / valid.equivalentSeconds(5000), .00001),
+    );
+  });
+
   test(
     '35:00 relaxed, 25:00 test gives separate valid targets, even in a progression',
     () {

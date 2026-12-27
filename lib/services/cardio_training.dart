@@ -11,6 +11,35 @@ import '../models/training_program.dart' show dateKey;
 typedef CardioTranslate = String Function(String key);
 
 abstract final class CardioTraining {
+  static Map<String, String> recordingMessages(
+    CardioWorkout workout,
+    CardioTranslate t,
+    String locale,
+  ) => {
+    for (final key in [
+      'half',
+      'nearEnd',
+      'slower',
+      'faster',
+      'gpsLost',
+      'paused',
+      'continueEasy',
+    ])
+      key: t(key),
+    'resume': locale.startsWith('de') ? 'Weiter geht’s.' : 'Resuming.',
+    'goalReached': [
+      t('goalReached'),
+      if (workout.cooldown.isNotEmpty)
+        locale.startsWith('de')
+            ? 'Beende die Aufzeichnung, wenn du zum Cool-down wechseln möchtest.'
+            : 'Finish the recording when you are ready for your cool-down.',
+    ].join(' '),
+    'completed':
+        locale.startsWith('de')
+            ? 'Aufzeichnung beendet.'
+            : 'Recording stopped.',
+  };
+
   /// Route length is known up front. The final step's actual remaining
   /// distance is computed from the phone's measurements at the transition.
   static List<Map<String, dynamic>> recordingSteps(
@@ -149,7 +178,13 @@ abstract final class CardioTraining {
             : 20;
     final steps =
         code == 'easy5k'
-            ? [prescribe(profile, CardioIntensity.easy, amount: minutes * 60.0)]
+            ? [
+              prescribe(
+                profile,
+                CardioIntensity.easy,
+                amount: minutes * 60.0,
+              ).copyWith(role: CardioStepRole.work),
+            ]
             : [
               for (final s in base.steps)
                 if (beginner && code == 'progression')
@@ -477,8 +512,14 @@ abstract final class CardioTraining {
       recovery: recovery,
       now: now,
       sport: sport,
+    ).copyWith(
+      role:
+          intensity == CardioIntensity.recovery
+              ? CardioStepRole.recovery
+              : CardioStepRole.work,
     );
-    final easyStart = step(600), easyEnd = step(300);
+    final easyStart = step(600).copyWith(role: CardioStepRole.warmup),
+        easyEnd = step(300).copyWith(role: CardioStepRole.cooldown);
     final List<CardioStep> steps;
     if (sport != CardioSport.running) {
       steps =
@@ -503,9 +544,9 @@ abstract final class CardioTraining {
               : step(1800),
         ],
         'runWalk' => [
-          step(300).copyWith(movement: 'walk'),
+          step(300).copyWith(movement: 'walk', role: CardioStepRole.warmup),
           step(60, repeat: 8, recovery: 90),
-          step(300).copyWith(movement: 'walk'),
+          step(300).copyWith(movement: 'walk', role: CardioStepRole.cooldown),
         ],
         'progression' => [
           easyStart,

@@ -315,11 +315,15 @@ class _WorkoutEntryDetailScreenState extends State<WorkoutEntryDetailScreen> {
       appBar: AppBar(
         title: Text(context.l10n.workoutDetails),
         bottom: PreferredSize(
-          preferredSize: const Size.fromHeight(24),
+          preferredSize: Size.fromHeight(
+            MediaQuery.textScalerOf(context).scale(20) + 10,
+          ),
           child: Padding(
             padding: const EdgeInsets.only(bottom: 10),
             child: Text(
               _formatDate(widget.entry.date),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
               style: Theme.of(context).textTheme.labelLarge,
             ),
           ),
@@ -351,16 +355,24 @@ class _WorkoutEntryDetailScreenState extends State<WorkoutEntryDetailScreen> {
                           color: scheme.onSurfaceVariant,
                         ),
                         const SizedBox(width: 10),
-                        Text(
-                          context.l10n.workoutDuration,
-                          style: Theme.of(context).textTheme.bodyMedium
-                              ?.copyWith(color: scheme.onSurfaceVariant),
-                        ),
-                        const Spacer(),
-                        Text(
-                          localizedDuration(context, _durationSeconds!),
-                          style: Theme.of(context).textTheme.bodyMedium
-                              ?.copyWith(fontWeight: FontWeight.w700),
+                        Expanded(
+                          child: Wrap(
+                            alignment: WrapAlignment.spaceBetween,
+                            spacing: 8,
+                            runSpacing: 4,
+                            children: [
+                              Text(
+                                context.l10n.workoutDuration,
+                                style: Theme.of(context).textTheme.bodyMedium
+                                    ?.copyWith(color: scheme.onSurfaceVariant),
+                              ),
+                              Text(
+                                localizedDuration(context, _durationSeconds!),
+                                style: Theme.of(context).textTheme.bodyMedium
+                                    ?.copyWith(fontWeight: FontWeight.w700),
+                              ),
+                            ],
+                          ),
                         ),
                         const SizedBox(width: 4),
                         Icon(
@@ -632,7 +644,10 @@ class _EditableSetRow extends StatelessWidget {
                 if (exercise.trackWeight)
                   _TappableValue(
                     label: 'kg',
-                    value: _formatWeight(_asDouble(setData['weight'])),
+                    value: _formatMeasure(
+                      context,
+                      _asDouble(setData['weight']),
+                    ),
                     onTap:
                         () =>
                             onEditValue('weight', _asDouble(setData['weight'])),
@@ -640,7 +655,10 @@ class _EditableSetRow extends StatelessWidget {
                 if (exercise.trackDistance)
                   _TappableValue(
                     label: 'km',
-                    value: _formatWeight(_asDouble(setData['distance'])),
+                    value: _formatMeasure(
+                      context,
+                      _asDouble(setData['distance']),
+                    ),
                     onTap:
                         () => onEditValue(
                           'distance',
@@ -697,14 +715,14 @@ class _EditableSetRow extends StatelessWidget {
     if (v is String) return double.tryParse(v);
     return null;
   }
-
-  static String? _formatWeight(double? w) {
-    if (w == null) return null;
-    return w.truncateToDouble() == w
-        ? w.toStringAsFixed(0)
-        : w.toStringAsFixed(1);
-  }
 }
+
+String? _formatMeasure(BuildContext context, double? value) =>
+    value == null
+        ? null
+        : NumberFormat.decimalPattern(
+          Localizations.localeOf(context).toString(),
+        ).format(value);
 
 // ---------------------------------------------------------------------------
 // Tappbarer Einzelwert innerhalb einer Satzzeile
@@ -830,7 +848,8 @@ class _SingleExerciseCard extends StatelessWidget {
             color: scheme.onSecondaryContainer,
           ),
           label: context.l10n.weight,
-          value: weight == null ? null : _formatWeight(weight),
+          value:
+              weight == null ? null : '${_formatMeasure(context, weight)} kg',
           onTap:
               () => onEdit(
                 exerciseId: exerciseId,
@@ -850,7 +869,10 @@ class _SingleExerciseCard extends StatelessWidget {
             color: scheme.onSecondaryContainer,
           ),
           label: context.l10n.distance,
-          value: distance == null ? null : '${_formatWeight(distance)} km',
+          value:
+              distance == null
+                  ? null
+                  : '${_formatMeasure(context, distance)} km',
           onTap:
               () => onEdit(
                 exerciseId: exerciseId,
@@ -927,9 +949,6 @@ class _SingleExerciseCard extends StatelessWidget {
       ),
     );
   }
-
-  static String _formatWeight(double w) =>
-      w.truncateToDouble() == w ? w.toStringAsFixed(0) : w.toStringAsFixed(1);
 
   static int? _asInt(dynamic v) {
     if (v == null) return null;

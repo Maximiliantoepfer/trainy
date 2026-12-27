@@ -324,7 +324,7 @@ class _CardioEditorState extends State<CardioEditorScreen> {
               child: ListTile(
                 onTap: () => _step(i),
                 title: Text(
-                  '${s.repeat > 1 ? '${s.repeat} × ' : ''}${s.name.isEmpty ? context.cardio(s.intensity.name) : s.name}',
+                  '${s.repeat > 1 ? '${s.repeat} × ' : ''}${cardioStepLabel(context, s)}',
                 ),
                 subtitle: Text(cardioStepDescription(s, widget.units, context)),
                 trailing: PopupMenuButton<String>(
@@ -393,6 +393,56 @@ class _CardioEditorState extends State<CardioEditorScreen> {
       ],
     ),
   );
+}
+
+Widget cardioRoutinePreview(
+  BuildContext context,
+  String title,
+  List<RoutineStep> steps,
+  IconData icon,
+) => Card(
+  child: Padding(
+    padding: const EdgeInsets.all(16),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Icon(icon),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                '${context.cardio(title)} · ${context.session("extraRoutine")}',
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
+            ),
+            Text(
+              CardioUnits.clock(steps.fold<int>(0, (n, s) => n + s.seconds)),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        for (final step in steps)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 4),
+            child: Text(
+              '${step.customName.isEmpty ? context.cardio(step.exercise) : step.customName} · ${CardioUnits.clock(step.seconds)}',
+            ),
+          ),
+      ],
+    ),
+  ),
+);
+
+String cardioStepLabel(BuildContext context, CardioStep step) {
+  final name = step.name.trim();
+  if (step.role == CardioStepRole.warmup ||
+      step.role == CardioStepRole.cooldown ||
+      step.role == CardioStepRole.recovery) {
+    final phase = context.cardio(step.role!.name);
+    return name.isEmpty ? phase : '$phase · $name';
+  }
+  return name.isEmpty ? context.cardio(step.intensity.name) : name;
 }
 
 String cardioStepDescription(
@@ -497,6 +547,12 @@ class CardioStepScreen extends StatefulWidget {
 class _CardioStepState extends State<CardioStepScreen> {
   late final _name = TextEditingController(text: widget.step.name);
   late StepGoal _goal = widget.step.goal;
+  late CardioStepRole _role =
+      widget.step.role ??
+      (widget.step.intensity == CardioIntensity.recovery ||
+              widget.step.movement == 'rest'
+          ? CardioStepRole.recovery
+          : CardioStepRole.work);
   late CardioIntensity _intensity = widget.step.intensity;
   late String _movement = widget.step.movement;
   late String _target = _mode(widget.step);
@@ -632,6 +688,7 @@ class _CardioStepState extends State<CardioStepScreen> {
       final rest = double.parse(_rest.text.replaceAll(',', '.'));
       final step = widget.step.copyWith(
         name: _name.text.trim(),
+        role: widget.paceOnly ? widget.step.role : _role,
         goal: _goal,
         amount: amount,
         clearRoute:
@@ -816,6 +873,43 @@ class _CardioStepState extends State<CardioStepScreen> {
       children: [
         if (!widget.paceOnly) ...[
           _field(_name, context.cardio('name'), numeric: false),
+          if (_running) ...[
+            DropdownButtonFormField<CardioStepRole>(
+              key: const ValueKey('step-role'),
+              isExpanded: true,
+              value: _role,
+              decoration: InputDecoration(labelText: context.session('phase')),
+              items: [
+                for (final role in CardioStepRole.values)
+                  DropdownMenuItem(
+                    value: role,
+                    child: Text(
+                      role == CardioStepRole.work
+                          ? context.session('work')
+                          : context.cardio(role.name),
+                    ),
+                  ),
+              ],
+              onChanged:
+                  (role) => setState(() {
+                    _role = role!;
+                    _cue = null;
+                    if (_role != CardioStepRole.work ||
+                        _intensity == CardioIntensity.recovery) {
+                      _intensity =
+                          _role == CardioStepRole.recovery
+                              ? CardioIntensity.recovery
+                              : CardioIntensity.easy;
+                      if (_movement == 'rest' &&
+                          _role != CardioStepRole.recovery) {
+                        _movement = 'run';
+                      }
+                      _suggest();
+                    }
+                  }),
+            ),
+            const SizedBox(height: 12),
+          ],
           SegmentedButton<StepGoal>(
             segments: [
               for (final g in StepGoal.values)
@@ -855,6 +949,12 @@ class _CardioStepState extends State<CardioStepScreen> {
             onChanged:
                 (v) => setState(() {
                   _intensity = v!;
+                  if (v == CardioIntensity.recovery) {
+                    _role = CardioStepRole.recovery;
+                  } else if (_role == CardioStepRole.recovery ||
+                      v != CardioIntensity.easy) {
+                    _role = CardioStepRole.work;
+                  }
                   _suggest();
                 }),
           ),
@@ -876,6 +976,7 @@ class _CardioStepState extends State<CardioStepScreen> {
             onChanged:
                 (v) => setState(() {
                   _movement = v!;
+                  if (v == 'rest') _role = CardioStepRole.recovery;
                   _cue = null;
                   if (_running && _movement != 'run') {
                     _target = 'effort';

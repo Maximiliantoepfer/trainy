@@ -2,9 +2,9 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
-enum TrainySymbol { home, plan, training, progress }
+enum TrainySymbol { home, plan, training, progress, back }
 
-/// Shared, rounded silhouettes for the four destinations and their shortcuts.
+/// Shared, rounded silhouettes for navigation and shortcuts.
 class TrainyIcon extends StatelessWidget {
   const TrainyIcon(this.symbol, {super.key, this.filled = false, this.size});
 
@@ -16,7 +16,7 @@ class TrainyIcon extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = IconTheme.of(context);
     final side = size ?? theme.size ?? 24;
-    return CustomPaint(
+    final icon = CustomPaint(
       size: Size.square(side),
       painter: _SymbolPainter(
         symbol,
@@ -24,6 +24,11 @@ class TrainyIcon extends StatelessWidget {
         filled,
       ),
     );
+    if (symbol == TrainySymbol.back &&
+        Directionality.of(context) == TextDirection.rtl) {
+      return Transform.flip(flipX: true, child: icon);
+    }
+    return icon;
   }
 }
 
@@ -54,6 +59,15 @@ class _SymbolPainter extends CustomPainter {
     }
 
     switch (symbol) {
+      case TrainySymbol.back:
+        canvas.drawPath(
+          Path()
+            ..moveTo(15.5, 4.5)
+            ..lineTo(9, 10.4)
+            ..quadraticBezierTo(7.3, 12, 9, 13.6)
+            ..lineTo(15.5, 19.5),
+          line..strokeWidth = 2.6,
+        );
       case TrainySymbol.home:
         final house =
             Path()

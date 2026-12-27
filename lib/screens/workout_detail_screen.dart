@@ -30,6 +30,7 @@ import '../utils/goal_utils.dart';
 import '../widgets/modal_form_dialogs.dart';
 import '../widgets/training_profile_settings_card.dart';
 import 'workout_run_screen.dart';
+import 'planned_session_editor.dart';
 import '../widgets/strength_prescription_editor.dart';
 
 /// Guided three-step workflow used for all newly created workouts.
@@ -853,7 +854,7 @@ class _WorkoutDetailScreenState extends State<WorkoutDetailScreen> {
     );
   }
 
-  Future<void> _swapPlannedExercise(WorkoutSetupSlot slot) async {
+  Future<void> _editPlannedSession([WorkoutSetupSlot? slot]) async {
     final entry = _entry;
     final setup = _currentSetup;
     if (_busy ||
@@ -870,23 +871,41 @@ class _WorkoutDetailScreenState extends State<WorkoutDetailScreen> {
     var committed = false;
     try {
       final plan = programs.plans.firstWhere((p) => p.id == entry.planId);
-      final choice = await pickPlannedExercise(context, setup, slot);
-      if (!mounted || choice == null) return;
-      committed = await applyStrengthChange(
-        context,
-        plan,
-        entry,
-        setup.workoutId,
-        changeLabel: choice.label,
-        createReplacement: choice.swap.createReplacement,
-      );
+      var refreshExercises = true;
+      if (slot == null) {
+        committed =
+            await Navigator.push<bool>(
+              context,
+              MaterialPageRoute(
+                builder:
+                    (_) => PlannedSessionEditor(
+                      setup: setup,
+                      plan: plan,
+                      entry: entry,
+                    ),
+              ),
+            ) ==
+            true;
+      } else {
+        final choice = await pickPlannedExercise(context, setup, slot);
+        if (!mounted || choice == null) return;
+        refreshExercises = choice.swap.catalog != null;
+        committed = await applyStrengthChange(
+          context,
+          plan,
+          entry,
+          setup.workoutId,
+          changeLabel: choice.label,
+          createReplacement: choice.swap.createReplacement,
+        );
+      }
       if (!committed) return;
       await workouts.loadWorkouts();
-      if (choice.swap.catalog != null) await exercises.loadExercises();
+      if (refreshExercises) await exercises.loadExercises();
       await programs.load();
       final date = entry.date;
       final fresh = (await programs.repository.entries(
-        plan,
+        programs.plans.firstWhere((p) => p.id == entry.planId),
         date,
         DateTime(date.year, date.month, date.day + 1),
       )).firstWhere((e) => e.id == entry.id);
@@ -900,7 +919,11 @@ class _WorkoutDetailScreenState extends State<WorkoutDetailScreen> {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text(de ? 'Übung ausgetauscht' : 'Exercise replaced'),
+            content: Text(
+              slot == null
+                  ? (de ? 'Einheit gespeichert' : 'Session saved')
+                  : (de ? 'Übung ausgetauscht' : 'Exercise replaced'),
+            ),
           ),
         );
       }
@@ -1173,38 +1196,57 @@ class _WorkoutDetailScreenState extends State<WorkoutDetailScreen> {
                   controller: _scroll,
                   padding: const EdgeInsets.fromLTRB(16, 8, 16, 20),
                   children: [
-                    if (actions != null)
-                      AbsorbPointer(absorbing: _busy, child: actions),
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 16),
-                      child: Row(
-                        children: [
-                          GoalIcon(
-                            workout.primaryGoalCode,
-                            color: scheme.primary,
-                          ),
-                          const SizedBox(width: 8),
-                          Text(
-                            goalLabel(context, workout.primaryGoalCode),
-                            style: Theme.of(context).textTheme.titleSmall,
-                          ),
-                          const Spacer(),
-                          if (_busy && ModalRoute.isCurrentOf(context) == true)
-                            const SizedBox.square(
-                              dimension: 18,
-                              child: CircularProgressIndicator(strokeWidth: 2),
-                            ),
-                        ],
+                    if (entry == null && actions != null)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 16),
+                        child: AbsorbPointer(absorbing: _busy, child: actions),
                       ),
-                    ),
+                    if (entry == null)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 16),
+                        child: Row(
+                          children: [
+                            GoalIcon(
+                              workout.primaryGoalCode,
+                              color: scheme.primary,
+                            ),
+                            const SizedBox(width: 8),
+                            Text(
+                              goalLabel(context, workout.primaryGoalCode),
+                              style: Theme.of(context).textTheme.titleSmall,
+                            ),
+                            const Spacer(),
+                            if (_busy &&
+                                ModalRoute.isCurrentOf(context) == true)
+                              const SizedBox.square(
+                                dimension: 18,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
                     Card(
                       margin: EdgeInsets.zero,
                       child: ListTile(
                         key: const ValueKey('workoutProfileChooser'),
-                        leading: const Icon(Icons.home_work_outlined),
+                        leading:
+                            entry == null
+                                ? const Icon(Icons.home_work_outlined)
+                                : GoalIcon(
+                                  workout.primaryGoalCode,
+                                  color: scheme.primary,
+                                ),
                         title: Text(
                           setup == null ? l10n.selectSetup : _setupLabel(setup),
                         ),
+                        subtitle:
+                            entry == null
+                                ? null
+                                : Text(
+                                  goalLabel(context, workout.primaryGoalCode),
+                                ),
                         trailing:
                             _inPlan && _setups.length < 2
                                 ? null
@@ -1215,11 +1257,38 @@ class _WorkoutDetailScreenState extends State<WorkoutDetailScreen> {
                                 : _addSetup,
                       ),
                     ),
+                    if (entry != null && (canSwap || actions != null)) ...[
+                      const SizedBox(height: 12),
+                      Row(
+                        children: [
+                          if (canSwap && setup != null)
+                            Expanded(
+                              child: OutlinedButton.icon(
+                                onPressed:
+                                    _busy ? null : () => _editPlannedSession(),
+                                icon: const Icon(Icons.edit_rounded),
+                                label: Text(
+                                  Localizations.localeOf(
+                                            context,
+                                          ).languageCode ==
+                                          'de'
+                                      ? 'Einheit bearbeiten'
+                                      : 'Edit session',
+                                ),
+                              ),
+                            ),
+                          if (actions != null) ...[
+                            const SizedBox(width: 8),
+                            AbsorbPointer(absorbing: _busy, child: actions),
+                          ],
+                        ],
+                      ),
+                    ],
                     const SizedBox(height: 16),
                     if (_inPlan && setup != null)
                       PlannedExerciseList(
                         setup: setup,
-                        onSwap: canSwap && !_busy ? _swapPlannedExercise : null,
+                        onSwap: canSwap && !_busy ? _editPlannedSession : null,
                       )
                     else if (setup != null)
                       WorkoutGroupEditor(

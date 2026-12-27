@@ -1,4 +1,5 @@
 import 'plan_drag_target.dart';
+import 'session_completion.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import '../l10n/planning_l10n.dart';
@@ -98,6 +99,14 @@ class PlanWeekBlock extends StatelessWidget {
                     entries
                         .where((e) => dateKey(e.date) == dateKey(day))
                         .toList();
+                // Before the plan starts, empty dates in its opening week
+                // are not rest days. Keep any earlier recordings visible.
+                if (week == 1 &&
+                    start != null &&
+                    items.isEmpty &&
+                    day.isBefore(DateUtils.dateOnly(start))) {
+                  return const SizedBox.shrink();
+                }
                 final isToday = dateKey(day) == dateKey(today);
                 return PlanDayDropTarget(
                   day: day,
@@ -274,8 +283,13 @@ class PlanWorkoutTile extends StatelessWidget {
         target.targetSource != 'manual' &&
         target.hasPace;
     final info = [
-      if (e.sessionId != null && e.cardio?.status == 'skipped')
-        context.planning('partialRun'),
+      if (e.isFree) context.completion('free'),
+      if (e.partial && !e.completed || e.isFree && e.partial)
+        context.completion('partial'),
+      if (e.partial && e.progress != null)
+        NumberFormat.percentPattern(
+          Localizations.localeOf(context).toString(),
+        ).format(e.progress),
       if (detail != null) detail!,
       if (e.needsWorkout && !e.completed) context.plan('assignWorkout'),
       if ((e.cardio?.workout.routeMeters ?? meters) > 0)
@@ -335,8 +349,14 @@ class PlanWorkoutTile extends StatelessWidget {
               ),
               if (onActions != null && !e.completed)
                 IconButton(
-                  icon: const Icon(Icons.more_vert),
-                  tooltip: context.planning('planActions'),
+                  icon:
+                      e.partial
+                          ? const Icon(Icons.task_alt_rounded)
+                          : const Icon(Icons.more_vert),
+                  tooltip:
+                      e.partial
+                          ? context.completion('confirm')
+                          : context.planning('planActions'),
                   onPressed: onActions,
                 )
               else if (e.completed)

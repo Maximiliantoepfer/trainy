@@ -27,6 +27,8 @@ Nach dem ersten lokalen Flutter-Android-Build unter Windows im Projektordner aus
 .\tool\test_android_integration.ps1 -DeviceId emulator-5554 -Test cardio_native_test
 ```
 
+Für den zusätzlichen Sprachtest im Emulator beide Offline-Stimmen installieren und den Flugmodus einschalten. Dann `.\tool\test_android_integration.ps1 -DeviceId emulator-5554 -Test offline_coach_test` starten. Bei `COACH_START de` und `COACH_START en` jeweils den Bildschirm sperren und nach `COACH_DONE` wieder entsperren. Einen Testemulator mit bekanntem Entsperrverfahren verwenden. Jeweils Warm-up, zwei Belastungen mit einer Gehpause und Cool-down anhören. Der automatische Test prüft die Phasen und die Verfügbarkeit der Stimmen. Die tatsächliche Wiedergabe muss zusätzlich am Gerät oder anhand des Emulator-Tons überprüft werden.
+
 Die manuelle Abnahme verwendet `build/app/outputs/acceptance/trainy-acceptance.apk` mit `com.example.trainy.acceptance`. Das Skript baut anschließend die normale Debug-APK erneut. Automatisierte Gerätetests verwenden `com.example.trainy.integration`. Beide isolierten Ziele behalten ihre Debug-Signatur.
 
 - Onboarding für Kraft, Laufen und beides prüfen. Änderungen bestätigen und nach einem Kaltstart die tatsächlich startbare Einheit mit der Vorschau vergleichen. Konflikte, Terminverschiebung, Abbruch und Neustart mit ausgewählten Terminen durchspielen.

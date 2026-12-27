@@ -1,4 +1,9 @@
+import 'dart:convert';
 import 'package:flutter/material.dart';
+import '../models/training_program.dart';
+import '../models/exercise.dart';
+import '../widgets/session_completion.dart';
+import 'strength_session_summary_screen.dart';
 import '../widgets/pill_tab_bar.dart';
 import '../widgets/cardio_history_card.dart';
 import 'package:intl/intl.dart';
@@ -15,8 +20,8 @@ import '../widgets/active_workout_banner.dart';
 import '../widgets/trainings_calendar.dart';
 import '../widgets/filtered_exercise_progress_chart.dart';
 import '../widgets/pinned_chart_card.dart';
-import '../widgets/chart_data_builder.dart';
-import '../widgets/tap_scale.dart';
+import '../widgets/history_card.dart';
+import '../l10n/planning_l10n.dart';
 import '../providers/exercise_provider.dart';
 import '../utils/duration_utils.dart';
 import '../providers/active_workout_provider.dart';
@@ -24,7 +29,6 @@ import '../widgets/page_heading.dart';
 
 import '../providers/cloud_sync_provider.dart';
 import '../l10n/l10n.dart';
-import '../utils/goal_utils.dart';
 import '../l10n/cardio_l10n.dart';
 import '../providers/cardio_provider.dart';
 import 'cardio_session_screen.dart';
@@ -46,6 +50,7 @@ class ProgressScreen extends StatefulWidget {
 class _ProgressScreenState extends State<ProgressScreen>
     with TickerProviderStateMixin, AutomaticKeepAliveClientMixin {
   bool _loadedOnce = false;
+  ExerciseChartChoice? _mainChart;
   late final TabController _tabController;
 
   @override
@@ -70,7 +75,6 @@ class _ProgressScreenState extends State<ProgressScreen>
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
         context.read<ProgressProvider>().loadData();
-        context.read<WorkoutProvider>().loadWorkouts();
       });
       _loadedOnce = true;
     }
@@ -79,9 +83,13 @@ class _ProgressScreenState extends State<ProgressScreen>
   @override
   Widget build(BuildContext context) {
     super.build(context);
-    final provider = context.watch<ProgressProvider>();
+    final loading = context.select<ProgressProvider, bool>((p) => p.isLoading);
+    context.select<ProgressProvider, int>((p) => p.revision);
+    final provider = context.read<ProgressProvider>();
     final entries = provider.entries;
-    final active = context.watch<ActiveWorkoutProvider>();
+    final isActive = context.select<ActiveWorkoutProvider, bool>(
+      (v) => v.isActive,
+    );
 
     return Scaffold(
       appBar: AppBar(
@@ -89,13 +97,27 @@ class _ProgressScreenState extends State<ProgressScreen>
           context.l10n.progress,
           help: context.l10n.progressDescription,
         ),
+        actions: [
+          if (provider.cardioSessions.isNotEmpty)
+            IconButton(
+              tooltip: context.cardio('history'),
+              icon: const Icon(Icons.directions_run_rounded),
+              onPressed:
+                  () => Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => const CardioHistoryScreen(),
+                    ),
+                  ),
+            ),
+        ],
         bottom: PreferredSize(
           preferredSize: Size.fromHeight(
-            PillTabBar.heightFor(context) + (active.isActive ? 56 : 0),
+            PillTabBar.heightFor(context) + (isActive ? 56 : 0),
           ),
           child: Column(
             children: [
-              if (active.isActive) const ActiveWorkoutBanner(),
+              if (isActive) const ActiveWorkoutBanner(),
               PillTabBar(
                 controller: _tabController,
                 height: PillTabBar.heightFor(context),
@@ -106,7 +128,7 @@ class _ProgressScreenState extends State<ProgressScreen>
         ),
       ),
       body:
-          provider.isLoading
+          loading
               ? const Center(child: CircularProgressIndicator())
               : NotificationListener<OverscrollNotification>(
                 onNotification: (notification) {
@@ -138,57 +160,74 @@ class _ProgressScreenState extends State<ProgressScreen>
     List<WorkoutEntry> entries,
     ProgressProvider provider,
   ) {
-    final history = <(DateTime, Widget)>[
-      for (final e in entries) (e.date, _EntryCard(entry: e)),
-      for (final r in provider.cardioSessions)
-        (
-          DateTime.fromMillisecondsSinceEpoch(r['started_at_utc'] as int),
-          CardioHistoryCard(key: ValueKey(r['id']), row: r),
-        ),
-    ]..sort((a, b) => b.$1.compareTo(a.$1));
-    return ListView(
+    final cardio = provider.cardioSessions;
+    if (entries.isEmpty && cardio.isEmpty) {
+      return ListView(
+        padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
+        children: const [_EmptyState()],
+      );
+    }
+
+    // Both database results are newest first. Merge the row references once,
+    // creating cards and starting route requests only for visible sessions.
+    final history = <Object>[];
+    int i = 0, j = 0;
+    while (i < entries.length || j < cardio.length) {
+      if (j == cardio.length ||
+          (i < entries.length &&
+              entries[i].date.millisecondsSinceEpoch >=
+                  (cardio[j]['started_at_utc'] as int))) {
+        history.add(entries[i++]);
+      } else {
+        history.add(cardio[j++]);
+      }
+    }
+    return ListView.builder(
       padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
-      children: [
-        if (history.isNotEmpty) ...[
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(12, 12, 12, 8),
-              child: WeeklyActivityChart(
-                entries: entries,
-                additionalDurations: provider.cardioDurations,
-                title: context.l10n.activity,
-                subtitle: context.l10n.minutesPerDay,
+      itemCount: history.length + 1,
+      itemBuilder: (context, index) {
+        if (index == 0) {
+          return Padding(
+            padding: const EdgeInsets.only(bottom: 12),
+            child: Card(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(12, 12, 12, 8),
+                child: WeeklyActivityChart(
+                  entries: entries,
+                  additionalDurations: provider.cardioDurations,
+                  title: context.l10n.activity,
+                  subtitle: context.l10n.minutesPerDay,
+                ),
               ),
             ),
-          ),
-          const SizedBox(height: 12),
-        ],
-        if (provider.cardioSessions.isNotEmpty)
-          ListTile(
-            contentPadding: EdgeInsets.zero,
-            title: Text(context.cardio('cardio')),
-            trailing: const Icon(Icons.chevron_right),
-            onTap:
-                () => Navigator.push(
-                  context,
-                  MaterialPageRoute(
-                    builder: (_) => const CardioHistoryScreen(),
-                  ),
-                ),
-          ),
-        if (history.isEmpty) const _EmptyState(),
-        for (final item in history)
-          Padding(padding: const EdgeInsets.only(bottom: 10), child: item.$2),
-      ],
+          );
+        }
+        final row = history[index - 1];
+        return Padding(
+          padding: const EdgeInsets.only(bottom: 10),
+          child: switch (row) {
+            WorkoutEntry entry => _EntryCard(entry: entry),
+            Map<String, Object?> run => CardioHistoryCard(
+              key: ValueKey(run['id']),
+              row: run,
+            ),
+            _ => throw StateError('Unknown history entry'),
+          },
+        );
+      },
     );
   }
 
   Widget _buildInsightsTab(List<WorkoutEntry> entries) {
-    final provider = context.watch<ProgressProvider>();
+    final provider = context.read<ProgressProvider>();
     final allExercises = context.watch<ExerciseProvider>().exercises;
     final workouts = context.watch<WorkoutProvider>().workouts;
-    final order = provider.effectiveInsightsOrder;
+    final order = context.select<ProgressProvider, List<String>>(
+      (p) => p.effectiveInsightsOrder,
+    );
     final rec = _findRecommendation(entries, allExercises);
+    _mainChart = exerciseChartChoice(allExercises, entries, _mainChart);
+    final choice = _mainChart;
 
     return ReorderableListView.builder(
       padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
@@ -226,6 +265,7 @@ class _ProgressScreenState extends State<ProgressScreen>
                 padding: const EdgeInsets.fromLTRB(12, 12, 12, 16),
                 child: TrainingsCalendar(
                   entries: entries,
+                  revision: provider.revision,
                   additionalCompleted:
                       provider.cardioDurations.map((e) => e.$1).toList(),
                   cardioOccurrences:
@@ -240,7 +280,9 @@ class _ProgressScreenState extends State<ProgressScreen>
         }
 
         if (item == 'recommendation') {
-          if (rec == null) {
+          if (rec == null ||
+              provider.isPinned(rec.$1, rec.$2) ||
+              (choice?.exerciseId == rec.$1 && choice?.metric == rec.$2)) {
             return SizedBox.shrink(key: const ValueKey('recommendation'));
           }
           return Padding(
@@ -258,21 +300,21 @@ class _ProgressScreenState extends State<ProgressScreen>
           return Padding(
             key: const ValueKey('main_chart'),
             padding: const EdgeInsets.only(bottom: 10),
-            child: const FilteredExerciseProgressChart(),
+            child: FilteredExerciseProgressChart(
+              initial: choice,
+              onChanged: (value) => setState(() => _mainChart = value),
+            ),
           );
         }
 
         // pinned:{id}
         if (item.startsWith('pinned:')) {
           final id = int.tryParse(item.substring(7));
-          final pc =
-              id != null
-                  ? provider.pinnedCharts.cast<dynamic>().firstWhere(
-                    (c) => c.id == id,
-                    orElse: () => null,
-                  )
-                  : null;
-          if (pc == null) {
+          final pc = provider.pinnedCharts.where((p) => p.id == id).firstOrNull;
+          if (pc == null ||
+              (choice?.exerciseId == pc.exerciseId &&
+                  choice?.metric == pc.metric &&
+                  choice?.range == '6M')) {
             return SizedBox.shrink(key: ValueKey(item));
           }
           return Padding(
@@ -293,188 +335,260 @@ class _ProgressScreenState extends State<ProgressScreen>
     List<WorkoutEntry> entries,
   ) async {
     final store = context.read<TrainingProgramProvider?>();
-    final shared =
-        store?.active == null
-            ? null
-            : await store!.repository.entries(
-              store.active!,
-              summary.date,
-              DateTime(
-                summary.date.year,
-                summary.date.month,
-                summary.date.day + 1,
-              ),
-            );
-    if (!mounted) return;
-    final planned =
-        (store == null ? summary.plannedWorkoutIds : <String>[])
-            .map((id) => workouts.where((workout) => workout.canonicalId == id))
-            .expand((items) => items)
-            .toList();
-    final completed =
-        entries
-            .where(
-              (entry) =>
-                  entry.date.year == summary.date.year &&
-                  entry.date.month == summary.date.month &&
-                  entry.date.day == summary.date.day,
-            )
-            .toList();
-    bool sameDay(DateTime d) =>
-        d.year == summary.date.year &&
-        d.month == summary.date.month &&
-        d.day == summary.date.day;
     final cardio = context.read<CardioProvider?>();
-    final cardioPlanned =
-        (store == null ? cardio?.occurrences : null)
-            ?.where((o) => o.status == 'planned' && sameDay(o.date))
-            .toList() ??
-        [];
-    final cardioDone =
-        context
-            .read<ProgressProvider>()
-            .cardioSessions
+    final provider = context.read<ProgressProvider>();
+    final date = summary.date;
+    final sessions =
+        await store?.repository.weekEntries(
+          store.active,
+          date,
+          DateTime(date.year, date.month, date.day + 1),
+        ) ??
+        const <ProgramEntry>[];
+    if (!mounted) return;
+    final pending =
+        sessions.where((e) => !e.isFree && !e.completed && !e.partial).toList();
+    final planned =
+        store == null
+            ? workouts
+                .where((w) => summary.plannedWorkoutIds.contains(w.canonicalId))
+                .toList()
+            : const <Workout>[];
+    final runs =
+        provider.cardioSessions
             .where(
-              (s) => sameDay(
-                DateTime.fromMillisecondsSinceEpoch(s['started_at_utc'] as int),
+              (r) => DateUtils.isSameDay(
+                date,
+                DateTime.fromMillisecondsSinceEpoch(r['started_at_utc'] as int),
               ),
             )
             .toList();
+    final strength =
+        entries.where((e) => DateUtils.isSameDay(date, e.date)).toList();
+    final completed = sessions.where((e) => e.completed || e.partial).toList();
+    final unmatched = {...completed};
 
+    // Never infer identity from workout name/date. The legacy runner uses an
+    // integer session id, the plan uses the activity's UUID.
+    final activity =
+        <
+          ({
+            String name,
+            DateTime time,
+            ProgramEntry? plan,
+            WidgetBuilder detail,
+            bool run,
+          })
+        >[];
+    for (final r in runs) {
+      final match = completed.where((e) => e.sessionId == r['id']).firstOrNull;
+      unmatched.remove(match);
+      activity.add((
+        name: r['name_snapshot'] as String? ?? context.cardio('cardio'),
+        time: DateTime.fromMillisecondsSinceEpoch(r['started_at_utc'] as int),
+        plan: match,
+        run: true,
+        detail:
+            (_) => CardioSummaryScreen(
+              runtime: cardioHistoryRuntime(r),
+              snapshot:
+                  jsonDecode(r['snapshot_json'] as String? ?? '{}')
+                      as Map<String, dynamic>,
+            ),
+      ));
+    }
+    for (final e in strength) {
+      final match =
+          completed
+              .where(
+                (v) =>
+                    v.strengthTimestamp != null
+                        ? v.strengthTimestamp == e.date.millisecondsSinceEpoch
+                        : e.sessionId != null &&
+                            v.strengthSessionId == e.sessionId,
+              )
+              .firstOrNull;
+      unmatched.remove(match);
+      activity.add((
+        name:
+            match?.name ??
+            e.nameSnapshot ??
+            workouts.where((w) => w.id == e.workoutId).firstOrNull?.name ??
+            context.l10n.workout,
+        time: e.date,
+        plan: match,
+        run: false,
+        detail: (_) => WorkoutEntryDetailScreen(entry: e),
+      ));
+    }
+    // A snapshot can outlive its template. Older data without either key
+    // must not be duplicated alongside an already visible editable entry.
+    for (final e in unmatched) {
+      if (e.kind == 'running' ||
+          e.sessionId == null ||
+          (strength.isNotEmpty &&
+              e.strengthSessionId == null &&
+              e.strengthTimestamp == null)) {
+        continue;
+      }
+      activity.add((
+        name: e.name,
+        time: e.date,
+        plan: e,
+        run: false,
+        detail: (_) => StrengthSessionSummaryScreen(sessionId: e.sessionId!),
+      ));
+    }
+    activity.sort((a, b) => b.time.compareTo(a.time));
+
+    var confirming = false;
+    Future<void> confirm(BuildContext sheet, ProgramEntry entry) async {
+      if (confirming || store == null) return;
+      confirming = true;
+      Navigator.pop(sheet);
+      try {
+        await store.repository.confirmPartial(entry);
+        await store.load();
+        if (entry.kind == 'running') await cardio?.load();
+      } catch (_) {
+        if (mounted) {
+          ScaffoldMessenger.of(
+            context,
+          ).showSnackBar(SnackBar(content: Text(context.plan('error'))));
+        }
+      }
+    }
+
+    void open(BuildContext sheet, WidgetBuilder next) {
+      Navigator.pop(sheet);
+      Navigator.push(context, MaterialPageRoute(builder: next));
+    }
+
+    final theme = Theme.of(context);
+    final locale = Localizations.localeOf(context).toLanguageTag();
     await showModalBottomSheet<void>(
       context: context,
       showDragHandle: true,
       isScrollControlled: true,
       builder:
-          (sheetContext) => SafeArea(
+          (sheet) => SafeArea(
             child: ConstrainedBox(
               constraints: BoxConstraints(
-                maxHeight: MediaQuery.sizeOf(sheetContext).height * 0.72,
+                maxHeight: MediaQuery.sizeOf(sheet).height * .78,
               ),
               child: ListView(
+                shrinkWrap: true,
                 padding: const EdgeInsets.fromLTRB(20, 0, 20, 28),
                 children: [
                   Text(
-                    DateFormat.yMMMMd(
-                      Localizations.localeOf(sheetContext).toLanguageTag(),
-                    ).format(summary.date),
-                    style: Theme.of(sheetContext).textTheme.titleLarge,
+                    DateFormat.yMMMMd(locale).format(date),
+                    style: theme.textTheme.titleLarge,
                   ),
-                  const SizedBox(height: 18),
-                  Text(
-                    sheetContext.l10n.plannedWorkouts,
-                    style: Theme.of(sheetContext).textTheme.titleMedium,
-                  ),
-                  const SizedBox(height: 8),
-                  for (final e in shared ?? [])
-                    ListTile(
-                      leading: Icon(
-                        e.kind == 'running'
-                            ? Icons.directions_run
-                            : Icons.fitness_center,
-                      ),
-                      title: Text(planLabel(sheetContext, e.name)),
-                      subtitle:
-                          e.needsWorkout
-                              ? Text(sheetContext.plan('assignWorkout'))
-                              : null,
-                      onTap: () async {
-                        Navigator.pop(sheetContext);
-                        await Navigator.push(
-                          context,
-                          MaterialPageRoute(
-                            builder:
-                                (_) => TrainingPlanScreen(
-                                  initialDate: summary.date,
-                                ),
-                          ),
-                        );
-                      },
+                  const SizedBox(height: 16),
+                  if (pending.isNotEmpty || planned.isNotEmpty) ...[
+                    Text(
+                      context.l10n.plannedWorkouts,
+                      style: theme.textTheme.titleMedium,
                     ),
-                  for (final o in cardioPlanned)
-                    ListTile(
-                      leading: const Icon(Icons.directions_run),
-                      title: Text(o.workout.name),
-                      onTap: () async {
-                        final progress = context.read<ProgressProvider>();
-                        Navigator.pop(sheetContext);
-                        await Navigator.push(
-                          context,
-                          MaterialPageRoute(
-                            builder:
-                                (_) => TrainingPlanScreen(
-                                  initialDate: summary.date,
-                                ),
-                          ),
-                        );
-                        await progress.loadData();
-                      },
-                    ),
-                  if (planned.isEmpty &&
-                      cardioPlanned.isEmpty &&
-                      (shared?.isEmpty ?? true))
-                    Text(sheetContext.l10n.noWorkoutPlanned)
-                  else
-                    ...planned.map(
-                      (workout) => Card(
-                        child: ListTile(
-                          leading: GoalIcon(workout.primaryGoalCode, size: 22),
-                          title: Text(workout.name),
-                          subtitle: Text(
-                            goalLabel(sheetContext, workout.primaryGoalCode),
-                          ),
+                    const SizedBox(height: 8),
+                    for (final e in pending)
+                      ListTile(
+                        leading: Icon(
+                          e.kind == 'running'
+                              ? Icons.directions_run_rounded
+                              : Icons.fitness_center_rounded,
                         ),
+                        title: Text(planLabel(context, e.name)),
+                        subtitle:
+                            e.needsWorkout
+                                ? Text(context.plan('assignWorkout'))
+                                : null,
+                        trailing: const Icon(Icons.chevron_right_rounded),
+                        onTap:
+                            () => open(
+                              sheet,
+                              (_) => TrainingPlanScreen(initialDate: date),
+                            ),
+                      ),
+                    for (final w in planned) ListTile(title: Text(w.name)),
+                    const SizedBox(height: 12),
+                  ] else if (activity.isEmpty)
+                    Card(
+                      child: Padding(
+                        padding: const EdgeInsets.all(16),
+                        child: Text(context.l10n.noWorkoutPlanned),
                       ),
                     ),
-                  const SizedBox(height: 18),
-                  Text(
-                    sheetContext.l10n.history,
-                    style: Theme.of(sheetContext).textTheme.titleMedium,
-                  ),
-                  const SizedBox(height: 8),
-                  for (final s in cardioDone)
-                    ListTile(
-                      leading: const Icon(Icons.check_circle_outline),
-                      title: Text(s['name_snapshot'] as String),
-                      subtitle: Text(sheetContext.cardio('cardio')),
-                      onTap: () {
-                        Navigator.pop(sheetContext);
-                        Navigator.push(
-                          context,
-                          MaterialPageRoute(
-                            builder:
-                                (_) => CardioSummaryScreen(
-                                  runtime: cardioHistoryRuntime(s),
-                                ),
-                          ),
-                        );
-                      },
+                  if (activity.isNotEmpty) ...[
+                    Text(
+                      context.l10n.history,
+                      style: theme.textTheme.titleMedium,
                     ),
-                  if (completed.isEmpty && cardioDone.isEmpty)
-                    Text(sheetContext.l10n.workoutsRecordedOnDay(0))
-                  else
-                    ...completed.map((entry) {
-                      final workout = workouts.where(
-                        (candidate) => candidate.id == entry.workoutId,
-                      );
-                      return Card(
-                        child: ListTile(
-                          leading: const Icon(Icons.check_circle_rounded),
-                          title: Text(
-                            workout.isEmpty
-                                ? sheetContext.l10n.workout
-                                : workout.first.name,
-                          ),
-                          subtitle: Text(
-                            DateFormat.Hm(
-                              Localizations.localeOf(
-                                sheetContext,
-                              ).toLanguageTag(),
-                            ).format(entry.date),
-                          ),
+                    const SizedBox(height: 8),
+                    for (final row in activity)
+                      Card(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            ListTile(
+                              leading: Icon(
+                                row.run
+                                    ? Icons.directions_run_rounded
+                                    : Icons.fitness_center_rounded,
+                              ),
+                              title: Text(row.name),
+                              subtitle: Text(
+                                [
+                                  if (row.time.hour != 0 ||
+                                      row.time.minute != 0)
+                                    DateFormat.Hm(locale).format(row.time),
+                                  if (row.plan?.isFree == true)
+                                    context.completion('free'),
+                                  if (row.plan?.partial == true)
+                                    context.completion('partial'),
+                                  if (row.plan?.partial == true &&
+                                      row.plan?.progress != null)
+                                    NumberFormat.percentPattern(
+                                      locale,
+                                    ).format(row.plan!.progress),
+                                ].join(' · '),
+                              ),
+                              trailing: const Icon(Icons.chevron_right_rounded),
+                              onTap: () => open(sheet, row.detail),
+                            ),
+                            if (row.plan case final entry?
+                                when !entry.completed &&
+                                    entry.partial &&
+                                    !entry.isFree)
+                              Padding(
+                                padding: const EdgeInsets.fromLTRB(
+                                  16,
+                                  0,
+                                  16,
+                                  12,
+                                ),
+                                child: Column(
+                                  crossAxisAlignment:
+                                      CrossAxisAlignment.stretch,
+                                  children: [
+                                    Text(
+                                      context.completion('confirmHint'),
+                                      style: theme.textTheme.bodySmall,
+                                    ),
+                                    const SizedBox(height: 8),
+                                    OutlinedButton(
+                                      onPressed: () => confirm(sheet, entry),
+                                      child: Text(
+                                        context.completion('confirm'),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                          ],
                         ),
-                      );
-                    }),
+                      ),
+                  ],
                 ],
               ),
             ),
@@ -485,7 +599,7 @@ class _ProgressScreenState extends State<ProgressScreen>
   /// Findet die meisttrainierte Übung + passende Kombimetrik.
   (int, String)? _findRecommendation(
     List<WorkoutEntry> entries,
-    List<dynamic> exercises,
+    List<Exercise> exercises,
   ) {
     if (entries.isEmpty || exercises.isEmpty) return null;
 
@@ -503,20 +617,10 @@ class _ProgressScreenState extends State<ProgressScreen>
         counts.entries.toList()..sort((a, b) => b.value.compareTo(a.value));
 
     final topExId = sorted.first.key;
-    final exercise = exercises.cast<dynamic>().firstWhere(
-      (ex) => ex.id == topExId,
-      orElse: () => null,
-    );
+    final exercise = exercises.where((ex) => ex.id == topExId).firstOrNull;
     if (exercise == null) return null;
-
-    final metric = defaultMetricForExercise(
-      trackSets: exercise.trackSets as bool,
-      trackReps: exercise.trackReps as bool,
-      trackWeight: exercise.trackWeight as bool,
-      trackDuration: exercise.trackDuration as bool,
-      trackDistance: exercise.trackDistance as bool,
-    );
-
+    final metric = chartMetrics(exercise).firstOrNull;
+    if (metric == null) return null;
     return (topExId, metric);
   }
 }
@@ -553,7 +657,7 @@ class _EmptyState extends StatelessWidget {
             ),
             const SizedBox(height: 8),
             Text(
-              context.l10n.startWorkoutToSeeEntries,
+              context.planning('emptyProgressHint'),
               textAlign: TextAlign.center,
             ),
           ],
@@ -569,23 +673,16 @@ class _EntryCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    final textTheme = Theme.of(context).textTheme;
-    final date = entry.date;
-    final dateStr = DateFormat.yMMMd(
-      Localizations.localeOf(context).toLanguageTag(),
-    ).add_Hm().format(date);
-
-    // Workout-Name via Provider
-    final workouts = context.watch<WorkoutProvider>().workouts;
-    Workout? w;
-    try {
-      w = workouts.firstWhere((e) => e.id == entry.workoutId);
-    } catch (_) {
-      w = null;
-    }
-    final workoutName = w?.name ?? context.l10n.workout;
-
+    final workoutName =
+        entry.nameSnapshot ??
+        context.select<WorkoutProvider, String?>(
+          (provider) =>
+              provider.workouts
+                  .where((w) => w.id == entry.workoutId)
+                  .firstOrNull
+                  ?.name,
+        ) ??
+        context.l10n.workout;
     // Gesamtsätze (aggregiert über Exercises)
     int totalSets = 0;
     entry.results.forEach((_, v) {
@@ -598,80 +695,25 @@ class _EntryCard extends StatelessWidget {
     });
     final sessionDuration = entry.durationSeconds;
 
-    return TapScale(
-      child: Card(
-        child: InkWell(
-          borderRadius: BorderRadius.circular(16),
-          onTap: () {
-            Navigator.of(context).push(
-              MaterialPageRoute(
-                builder: (_) => WorkoutEntryDetailScreen(entry: entry),
-              ),
-            );
-          },
-          onLongPress: () => _confirmDelete(context),
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Row(
-              children: [
-                Container(
-                  width: 44,
-                  height: 44,
-                  alignment: Alignment.center,
-                  decoration: BoxDecoration(
-                    color: scheme.primaryContainer,
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: ImageIcon(
-                    const AssetImage('assets/icons/hantel.png'),
-                    color: scheme.onPrimaryContainer,
-                    size: 20,
-                  ),
-                ),
-                const SizedBox(width: 14),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        workoutName,
-                        style: textTheme.titleMedium,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                      const SizedBox(height: 4),
-                      Text(dateStr, style: textTheme.bodySmall),
-                      if (totalSets > 0 ||
-                          (sessionDuration != null && sessionDuration > 0)) ...[
-                        const SizedBox(height: 8),
-                        Wrap(
-                          spacing: 8,
-                          children: [
-                            if (totalSets > 0)
-                              _SmallChip(
-                                icon: Icons.layers,
-                                label: context.l10n.setsCount(totalSets),
-                              ),
-                            if (sessionDuration != null && sessionDuration > 0)
-                              _SmallChip(
-                                icon: Icons.timer_outlined,
-                                label: localizedDuration(
-                                  context,
-                                  sessionDuration,
-                                ),
-                              ),
-                          ],
-                        ),
-                      ],
-                    ],
-                  ),
-                ),
-                Icon(Icons.chevron_right_rounded, color: scheme.outline),
-              ],
+    return HistoryCard(
+      icon: Icons.fitness_center_rounded,
+      title: workoutName,
+      date: entry.date,
+      onTap:
+          () => Navigator.of(context).push(
+            MaterialPageRoute(
+              builder: (_) => WorkoutEntryDetailScreen(entry: entry),
             ),
           ),
-        ),
-      ),
+      onLongPress: () => _confirmDelete(context),
+      metrics: [
+        if (entry.partial)
+          (Icons.timelapse_rounded, context.completion('partial')),
+        if (totalSets > 0)
+          (Icons.layers_rounded, context.l10n.setsCount(totalSets)),
+        if (sessionDuration != null && sessionDuration > 0)
+          (Icons.timer_outlined, localizedDuration(context, sessionDuration)),
+      ],
     );
   }
 
@@ -705,36 +747,5 @@ class _EntryCard extends StatelessWidget {
     try {
       context.read<CloudSyncProvider>().scheduleBackupSoon();
     } catch (_) {}
-  }
-}
-
-class _SmallChip extends StatelessWidget {
-  final IconData icon;
-  final String label;
-  const _SmallChip({required this.icon, required this.label});
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-      decoration: BoxDecoration(
-        color: scheme.surfaceContainerHighest,
-        borderRadius: BorderRadius.circular(8),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(icon, size: 14, color: scheme.onSurfaceVariant),
-          const SizedBox(width: 4),
-          Text(
-            label,
-            style: Theme.of(
-              context,
-            ).textTheme.labelSmall?.copyWith(color: scheme.onSurfaceVariant),
-          ),
-        ],
-      ),
-    );
   }
 }

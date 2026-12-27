@@ -25,6 +25,11 @@ const _copy = <String, List<String>>{
   'applySession': ['In Vorschau übernehmen', 'Apply to preview'],
   'activateSaved': ['Gespeicherten Plan aktivieren?', 'Activate saved plan?'],
   'profile': ['Profil', 'Profile'],
+  'fromTemplate': ['Vorlage', 'Template'],
+  'inActivePlan': ['Im aktuellen Plan', 'In current plan'],
+  'managePlaces': ['Trainingsorte bearbeiten', 'Edit training locations'],
+  'addPlace': ['Trainingsort einrichten', 'Set up training location'],
+  'location': ['Trainingsort', 'Training location'],
   'homeHelp': [
     'Wähle einen Wochentag, um deine Einheiten zu sehen. Hier kannst du ein Training starten, den Plan öffnen oder frei trainieren.',
     'Select a day to see your sessions. Start a workout, open your plan or train freely from here.',
@@ -109,6 +114,12 @@ const _copy = <String, List<String>>{
     'Die Serie passt nicht vollständig in den Plan. Verschiebe nur diesen Termin.',
     'The series does not fit in the plan. Move only this session.',
   ],
+  'pinGraph': ['Diagramm anheften', 'Pin chart'],
+  'unpinGraph': ['Diagramm lösen', 'Unpin chart'],
+  'emptyProgressHint': [
+    'Deine Läufe und Krafttrainings erscheinen hier, sobald du sie speicherst.',
+    'Your runs and strength workouts will appear here as soon as you save them.',
+  ],
   'partialRun': ['Teilweise absolviert', 'Partially completed'],
   'seeNext': ['Nächste Einheit', 'Next session'],
   'firstWeek': ['Zur ersten Woche', 'Back to first week'],
@@ -134,10 +145,19 @@ const _copy = <String, List<String>>{
   'profileSaved': ['Profil gespeichert', 'Profile saved'],
   'reviewPlan': ['Plan prüfen', 'Review plan'],
   'draftOutdated': [
-    'Dein Plan oder dein Profil hat sich geändert. Wenn du den aktuellen Stand öffnest, wird dieser alte Entwurf verworfen.',
-    'Your plan or profile has changed. Opening the latest version will discard this older draft.',
+    'Dein Plan oder Profil hat sich geändert. Wir gleichen deine Eingaben mit den aktuellen Terminen ab. Bei Konflikten bleiben die neueren Daten erhalten. Prüfe danach die neue Vorschau.',
+    'Your plan or profile changed. We’ll compare your entries with the current schedule and keep the latest data where they conflict. Review the new preview before applying.',
   ],
   'editCurrentPlan': ['Aktuellen Stand öffnen', 'Open latest version'],
+  'reviewDraft': ['Entwurf abgleichen', 'Review draft'],
+  'mixByLocation': [
+    'Je nach Trainingsort überschreitest du dein Tageslimit. Wähle zum Start eine kürzere Variante.',
+    'Some locations exceed your daily time limit. Choose a shorter option when starting your workout.',
+  ],
+  'keepShortOption': [
+    'Beide Termine behalten und kürzer trainieren',
+    'Keep both sessions and choose a shorter workout',
+  ],
   'mixTooLong': [
     'Das Tageslimit wird überschritten.',
     'This exceeds your daily time limit.',

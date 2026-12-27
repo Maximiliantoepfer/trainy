@@ -1,5 +1,7 @@
 import 'dart:async';
 import 'dart:math';
+import '../services/training_completion.dart';
+import '../providers/training_program_provider.dart';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -375,7 +377,9 @@ class _WorkoutRunScreenState extends State<WorkoutRunScreen> {
             (widget.profileId != null
                 ? 'legacy-profile:${widget.profileId}'
                 : null);
+        final startTime = DateTime.now();
         final persisted = await ActivityRepository().startWorkoutActivity(
+          startedAt: startTime,
           plannedOccurrenceId: widget.plannedOccurrenceId,
           trainingProgramId: widget.trainingProgramId,
           localWorkoutId: widget.workout.id,
@@ -418,10 +422,14 @@ class _WorkoutRunScreenState extends State<WorkoutRunScreen> {
           planExercisePool: _allExercisesById.values.toList(),
           enabledOptionalSlotIds: _enabledOptionalSlotIds,
           activitySessionId: persisted.sessionId,
+          startedAt: startTime,
           activityItemIds: persisted.activityItemIds,
           canonicalProfileId: selectedProfile,
           canonicalSetupId: widget.canonicalWorkoutSetupId,
         );
+        // Keep the legacy session key for an interrupted workout even if
+        // the user never edits a group or swaps an exercise.
+        if (session != null) active.persistPlan();
         stagedActivitySessionId = null;
       } else {
         active.updateExercises(_exercises);
@@ -499,6 +507,25 @@ class _WorkoutRunScreenState extends State<WorkoutRunScreen> {
       0,
       (s, l) => s + l.length,
     );
+    final activityId = active.activitySessionId;
+    final entryTimestamp =
+        (active.sessionStart ?? DateTime.now()).millisecondsSinceEpoch;
+    final excludedSlots = {
+      for (final group in _sessionPlanGroups)
+        if (group.kind == WorkoutGroupKind.warmup ||
+            group.kind == WorkoutGroupKind.cooldown)
+          for (final variant in group.variants)
+            for (final slot in variant.slots) slot.id,
+    };
+    final work = TrainingCompletion.strength(
+      {
+        for (final (index, e) in _exercises.indexed)
+          if (!excludedSlots.contains(_workoutSlotIds[index]))
+            if (_prescription(e.id)?.sets case final int sets) e.id: sets,
+      },
+      {for (final e in setsByExerciseCopy.entries) e.key: e.value.length},
+    );
+    final partial = !hasAnySets || work.done < work.planned;
     final exercisesDone =
         setsByExerciseCopy.values.where((v) => v.isNotEmpty).length;
 
@@ -514,38 +541,55 @@ class _WorkoutRunScreenState extends State<WorkoutRunScreen> {
     }
     final effectiveDuration = max(duration, sumExerciseDurations);
 
-    // Update lastValues (fast, in-memory)
     final exerciseProvider = context.read<ExerciseProvider>();
-    setsByExerciseCopy.forEach((exerciseId, sets) {
-      if (sets.isEmpty) return;
-      exerciseProvider.updateLastValues(exerciseId, _deriveLastValues(sets));
-    });
 
     // Capture providers before navigation
     final progressProvider = context.read<ProgressProvider>();
     final cloudProvider = context.read<CloudSyncProvider>();
 
+    final plans = context.read<TrainingProgramProvider?>();
     Future<void> finalizeLocally() async {
-      await active.completePersistedSession();
-      if (sessionId != null) {
-        await WorkoutPlanDatabase.instance.completeSession(sessionId);
+      if (activityId == null || activityId != active.activitySessionId) {
+        throw StateError('session_changed');
       }
+      await progressProvider.saveWorkoutEntries(
+        workoutId: workoutId,
+        durationSeconds: effectiveDuration,
+        setsByExercise: hasAnySets ? setsByExerciseCopy : const {},
+        sessionId: sessionId,
+        entryTimestamp: entryTimestamp,
+        persist:
+            (entry) => active.completePersistedSession(
+              entry: entry,
+              completion: {
+                'recordedSets': totalSets,
+                'workSets': work.done,
+                'plannedSets': work.planned,
+                'partial': partial,
+              },
+            ),
+      );
       active.clearCompleted();
-      if (hasAnySets) {
+      // Prefill values are a convenience cache, never a reason to retry a
+      // committed workout.
+      try {
+        await Future.wait([
+          for (final item in setsByExerciseCopy.entries)
+            if (item.value.isNotEmpty)
+              exerciseProvider.updateLastValues(
+                item.key,
+                _deriveLastValues(item.value),
+              ),
+        ]);
+      } catch (error) {
+        debugPrint('Could not update exercise defaults: $error');
+      }
+      await plans?.load();
+      if (cloudProvider.syncEnabled && cloudProvider.isSignedIn) {
         unawaited(
-          progressProvider
-              .saveWorkoutEntries(
-                workoutId: workoutId,
-                durationSeconds: effectiveDuration,
-                setsByExercise: setsByExerciseCopy,
-                sessionId: sessionId,
-              )
-              .then((_) {
-                if (cloudProvider.syncEnabled && cloudProvider.isSignedIn) {
-                  return cloudProvider.backupNow();
-                }
-              })
-              .catchError((_) {}),
+          cloudProvider.backupNow().catchError((Object error) {
+            debugPrint('Backup deferred: $error');
+          }),
         );
       }
     }
@@ -560,6 +604,10 @@ class _WorkoutRunScreenState extends State<WorkoutRunScreen> {
               exerciseCount: exercisesDone,
               totalSets: totalSets,
               finalizeLocally: finalizeLocally,
+              activityId: hasAnySets ? activityId : null,
+              partial: partial,
+              workSets: work.done,
+              plannedSets: work.planned,
             ),
       ),
     );

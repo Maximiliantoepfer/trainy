@@ -7,6 +7,7 @@ import '../screens/training_plan_screen.dart';
 import '../l10n/planning_l10n.dart';
 import '../l10n/l10n.dart';
 import '../widgets/trainy_icon.dart';
+import '../widgets/tap_scale.dart';
 
 class MainNavigation extends StatefulWidget {
   const MainNavigation({super.key, this.startInTraining = false});
@@ -66,6 +67,20 @@ class _MainNavigationState extends State<MainNavigation> {
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
+    NavigationDestination destination(TrainySymbol symbol, String label) {
+      Widget icon(bool selected) => TapScale(
+        child: SizedBox.square(
+          dimension: kMinInteractiveDimension,
+          child: Center(child: TrainyIcon(symbol, filled: selected)),
+        ),
+      );
+      return NavigationDestination(
+        label: label,
+        icon: icon(false),
+        selectedIcon: icon(true),
+      );
+    }
+
     return Scaffold(
       body: PageView(
         controller: _pageController,
@@ -74,32 +89,18 @@ class _MainNavigationState extends State<MainNavigation> {
         children: _pages,
       ),
       bottomNavigationBar: NavigationBar(
+        animationDuration:
+            MediaQuery.disableAnimationsOf(context) ? Duration.zero : null,
         selectedIndex: _index,
         onDestinationSelected: _go,
         labelBehavior: NavigationDestinationLabelBehavior.alwaysHide,
         height: 64,
         indicatorColor: Colors.transparent,
         destinations: [
-          NavigationDestination(
-            icon: const TrainyIcon(TrainySymbol.home),
-            selectedIcon: const TrainyIcon(TrainySymbol.home, filled: true),
-            label: context.plan('today'),
-          ),
-          NavigationDestination(
-            icon: const TrainyIcon(TrainySymbol.plan),
-            selectedIcon: const TrainyIcon(TrainySymbol.plan, filled: true),
-            label: context.planning('planTab'),
-          ),
-          NavigationDestination(
-            icon: const TrainyIcon(TrainySymbol.training),
-            selectedIcon: const TrainyIcon(TrainySymbol.training, filled: true),
-            label: context.plan('training'),
-          ),
-          NavigationDestination(
-            icon: const TrainyIcon(TrainySymbol.progress),
-            selectedIcon: const TrainyIcon(TrainySymbol.progress, filled: true),
-            label: l10n.progress,
-          ),
+          destination(TrainySymbol.home, context.plan('today')),
+          destination(TrainySymbol.plan, context.planning('planTab')),
+          destination(TrainySymbol.training, context.plan('training')),
+          destination(TrainySymbol.progress, l10n.progress),
         ],
       ),
     );

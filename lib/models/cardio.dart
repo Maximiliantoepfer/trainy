@@ -14,6 +14,8 @@ enum CardioSport {
   other,
 }
 
+enum CardioStepRole { work, warmup, recovery, cooldown }
+
 enum StepGoal { time, distance }
 
 enum CardioIntensity { easy, steady, threshold, interval, recovery, free }
@@ -190,10 +192,39 @@ class AthleteRunningProfile {
 
   bool hasRecentBenchmark(DateTime now, {int maximumAgeDays = 90}) =>
       benchmarkSeconds != null && current(benchmarkDate, now, maximumAgeDays);
+
+  static double _projectTest(double seconds, double from, double to) =>
+      seconds * math.pow(to / from, 1.06);
+
+  /// Compare a race with the conversational run over the same distance. The
+  /// easy pace itself is observed, never extrapolated as a race result.
+  static bool incompatibleTimes({
+    required double easyMeters,
+    required double easySeconds,
+    required double testMeters,
+    required double testSeconds,
+  }) =>
+      _projectTest(testSeconds, testMeters, easyMeters) >= easySeconds ||
+      _projectTest(testSeconds, testMeters, 5000) >=
+          easySeconds * 5000 / easyMeters;
+
+  bool conflictingTimes(DateTime now, {int maximumAgeDays = 90}) =>
+      referenceKind == 'easy' &&
+      easySpeed != null &&
+      current(referenceDate, now, maximumAgeDays) &&
+      hasRecentBenchmark(now, maximumAgeDays: maximumAgeDays) &&
+      incompatibleTimes(
+        easyMeters: referenceMeters,
+        easySeconds: referenceSeconds!,
+        testMeters: benchmarkMeters,
+        testSeconds: benchmarkSeconds!,
+      );
+
   double equivalentSeconds(double meters) =>
-      benchmarkSeconds! * math.pow(meters / benchmarkMeters, 1.06);
+      _projectTest(benchmarkSeconds!, benchmarkMeters, meters);
   double? fiveKmSpeed(DateTime now, {int maximumAgeDays = 90}) =>
-      hasRecentBenchmark(now, maximumAgeDays: maximumAgeDays)
+      hasRecentBenchmark(now, maximumAgeDays: maximumAgeDays) &&
+              !conflictingTimes(now, maximumAgeDays: maximumAgeDays)
           ? 5000 / equivalentSeconds(5000)
           : null;
   int? pulse(double fraction) =>
@@ -285,6 +316,7 @@ class CardioStep {
     String? id,
     this.name = '',
     this.goal = StepGoal.time,
+    this.role,
     this.amount = 300,
     this.intensity = CardioIntensity.easy,
     this.movement = 'run',
@@ -304,6 +336,7 @@ class CardioStep {
   final String id;
   final String name;
   final StepGoal goal;
+  final CardioStepRole? role;
   final double amount;
   final CardioIntensity intensity;
   final String movement;
@@ -370,6 +403,7 @@ class CardioStep {
     String? id,
     String? name,
     StepGoal? goal,
+    CardioStepRole? role,
     double? amount,
     CardioIntensity? intensity,
     String? movement,
@@ -391,6 +425,7 @@ class CardioStep {
     id: id ?? this.id,
     name: name ?? this.name,
     goal: goal ?? this.goal,
+    role: role ?? this.role,
     amount: amount ?? this.amount,
     intensity: intensity ?? this.intensity,
     movement: movement ?? this.movement,
@@ -414,6 +449,7 @@ class CardioStep {
     'id': id,
     'name': name,
     'goal': goal.name,
+    if (role != null) 'role': role!.name,
     'amount': amount,
     'intensity': intensity.name,
     'movement': movement,
@@ -433,6 +469,7 @@ class CardioStep {
   factory CardioStep.fromJson(Map<String, dynamic> j) => CardioStep(
     id: j['id'] as String,
     name: j['name'] as String? ?? '',
+    role: CardioStepRole.values.where((r) => r.name == j['role']).firstOrNull,
     goal: StepGoal.values.byName(j['goal'] as String),
     amount: (j['amount'] as num).toDouble(),
     intensity: CardioIntensity.values.byName(
@@ -550,6 +587,7 @@ class CardioWorkout {
         if (i < s.repeat - 1 && s.recoverySeconds > 0)
           CardioStep(
             id: '${s.id}:$i:recovery',
+            role: CardioStepRole.recovery,
             amount: s.recoverySeconds,
             intensity: CardioIntensity.recovery,
             movement: s.standingRecovery ? 'rest' : s.recoveryMovement,

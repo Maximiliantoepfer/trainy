@@ -155,7 +155,7 @@ class WeekActivityCard extends StatelessWidget {
       selected: selected,
       onTap: choose,
       label:
-          '${DateFormat.yMMMEd(locale).format(day)}: ${state.completed}/${state.planned}',
+          '${DateFormat.yMMMEd(locale).format(day)}, ${state.describe(context)}',
       child: InkWell(
         onTap: choose,
         borderRadius: BorderRadius.circular(14),

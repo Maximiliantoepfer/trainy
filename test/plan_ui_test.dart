@@ -623,6 +623,37 @@ void main() {
     });
   }
   testWidgets(
+    'a Sunday plan starts with one rest day and keeps prior activity',
+    (tester) async {
+      final monday = DateTime(2026, 12, 21);
+      await mount(
+        tester,
+        Scaffold(
+          body: PlanWeekBlock(
+            monday: monday,
+            planStart: DateTime(2026, 12, 27),
+            entries: [
+              ProgramEntry(
+                id: 'free',
+                planId: '',
+                date: monday,
+                name: 'Extra',
+                kind: 'strength',
+                isFree: true,
+              ),
+            ],
+            entryBuilder: (entry) => Text(entry.name),
+          ),
+        ),
+      );
+      expect(find.text('Ruhetag'), findsOneWidget);
+      expect(find.text('Extra'), findsOneWidget);
+      expect(find.text('27'), findsOneWidget);
+      expect(find.text('25'), findsNothing);
+      expect(tester.takeException(), isNull);
+    },
+  );
+  testWidgets(
     'strength setup requires each decision; Home Gym is a suggestion and drafts resume',
     (tester) async {
       await mount(tester, const TrainingPlanSetupScreen());

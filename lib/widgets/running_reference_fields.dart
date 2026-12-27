@@ -176,8 +176,12 @@ class _RunningReferenceFieldsState extends State<RunningReferenceFields>
         _easy.plausible &&
         AthleteRunningProfile.current(_easy.date, widget.start, _days) &&
         AthleteRunningProfile.current(_test.date, widget.start, _days) &&
-        (_easy.length - _test.length).abs() < 1 &&
-        _easy.seconds! <= _test.seconds!) {
+        AthleteRunningProfile.incompatibleTimes(
+          easyMeters: _easy.length,
+          easySeconds: _easy.seconds!,
+          testMeters: _test.length,
+          testSeconds: _test.seconds!,
+        )) {
       return context.paceCopy('compare');
     }
     return null;

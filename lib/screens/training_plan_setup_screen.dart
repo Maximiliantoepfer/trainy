@@ -3,6 +3,7 @@ import 'dart:developer' show TimelineTask;
 import '../services/running_replan.dart';
 import '../services/cardio_training.dart';
 import '../services/plan_calendar_conflicts.dart';
+import '../services/plan_draft_review.dart';
 import '../widgets/plan_conflict_review.dart';
 import '../services/running_week_schedule.dart';
 import '../services/running_plan_engine.dart';
@@ -54,17 +55,80 @@ class TrainingPlanSetupScreen extends StatefulWidget {
     this.startFresh = false,
     this.refreshRunning = false,
     this.onApplied,
+    this.reviewedRevision,
   });
   final TrainingProgram? existing;
   final String? initialSection;
   final bool startFresh, refreshRunning;
   final ValueChanged<DateTime>? onApplied;
+  final String? reviewedRevision;
+
+  static Future<bool> confirmReview(BuildContext context) async =>
+      await showDialog<bool>(
+        context: context,
+        builder:
+            (c) => AlertDialog(
+              title: Text(c.planning('editCurrentPlan')),
+              content: Text(c.planning('draftOutdated')),
+              scrollable: true,
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(c, false),
+                  child: Text(c.planning('cancel')),
+                ),
+                FilledButton(
+                  onPressed: () => Navigator.pop(c, true),
+                  child: Text(c.planning('reviewDraft')),
+                ),
+              ],
+            ),
+      ) ??
+      false;
   @override
   State<TrainingPlanSetupScreen> createState() =>
       _TrainingPlanSetupScreenState();
 }
 
 class _TrainingPlanSetupScreenState extends State<TrainingPlanSetupScreen> {
+  int _revision = 0;
+  late TrainingProgram? _plan = widget.existing;
+
+  @override
+  Widget build(BuildContext context) => _PlanEditor(
+    key: ValueKey(_revision),
+    setup: widget,
+    existing: _plan,
+    startFresh: _revision == 0 && widget.startFresh,
+    onReload:
+        (plan) => setState(() {
+          _plan = plan;
+          _revision++;
+        }),
+  );
+}
+
+/// A new editor after reconciliation also resets every nested controller,
+/// including partially filled profile forms and the preview's drag handlers.
+class _PlanEditor extends StatefulWidget {
+  const _PlanEditor({
+    super.key,
+    required this.setup,
+    required this.existing,
+    required this.startFresh,
+    required this.onReload,
+  });
+  final TrainingPlanSetupScreen setup;
+  final TrainingProgram? existing;
+  final bool startFresh;
+  final ValueChanged<TrainingProgram?> onReload;
+  String? get initialSection => setup.initialSection;
+  bool get refreshRunning => setup.refreshRunning;
+  ValueChanged<DateTime>? get onApplied => setup.onApplied;
+  @override
+  State<_PlanEditor> createState() => _PlanEditorState();
+}
+
+class _PlanEditorState extends State<_PlanEditor> {
   final _name = TextEditingController(), _target = TextEditingController();
   final _form = GlobalKey<FormState>();
   TrainingProgram? _program;
@@ -84,6 +148,7 @@ class _TrainingPlanSetupScreenState extends State<TrainingPlanSetupScreen> {
   Set<String> _runningEdits = {};
   Future<void> _writes = Future.value();
   bool _hasDraft = false;
+  bool _confirming = false;
   bool _chooseMode = false;
   bool _referenceReviewed = false;
   Map<String, dynamic>? _timeInputs;
@@ -101,6 +166,7 @@ class _TrainingPlanSetupScreenState extends State<TrainingPlanSetupScreen> {
           ? 'plan:${widget.existing?.id ?? 'new'}'
           : 'plan:${widget.existing?.id ?? 'new'}:${widget.initialSection}';
   String? _revision;
+  Map<String, dynamic>? _baseline;
   bool _saved = false, _writeFailed = false, _dirtyRunning = false;
   bool _reassess = false;
   bool _manualRunning = false, _manualStrength = false;
@@ -210,10 +276,89 @@ class _TrainingPlanSetupScreenState extends State<TrainingPlanSetupScreen> {
     _measure('load', _load);
   }
 
+  Future<Map<String, dynamic>> _snapshot(TrainingProgram? plan) async {
+    final repo = context.read<TrainingProgramProvider>().repository;
+    final runner = context.read<CardioProvider>().profile;
+    final places = context.read<TrainingProfileProvider?>();
+    final strength =
+        widget.initialSection == null || widget.initialSection == 'strength';
+    return PlanDraftReview.baseline(
+      plan: plan,
+      runner: runner,
+      user: strength ? await repo.userProfile() : null,
+      equipment: [
+        for (final p in places?.activeProfiles ?? [])
+          [p.id, p.name, p.equipmentCodes.toList()..sort()],
+      ],
+    );
+  }
+
+  Future<bool> _reviewChanges(Map<String, dynamic> draft) async {
+    if (_ready || widget.setup.reviewedRevision != _revision) {
+      setState(() => _confirming = true);
+      final approve = await TrainingPlanSetupScreen.confirmReview(context);
+      if (!mounted) return false;
+      setState(() => _confirming = false);
+      if (!approve) return false;
+    }
+    final store = context.read<TrainingProgramProvider>();
+    final cardio = context.read<CardioProvider>();
+    final places = context.read<TrainingProfileProvider?>();
+    final repo = store.repository;
+    final id = draft['program']['id'] as String;
+    final revision = await repo.revision(id);
+    await store.load();
+    await cardio.load();
+    if (widget.initialSection != 'running') await places?.reload();
+    if (!mounted) return false;
+    if (store.error != null ||
+        cardio.error != null ||
+        widget.initialSection != 'running' && places?.error != null) {
+      throw StateError('reload');
+    }
+    final plan = widget.existing == null ? null : store.active;
+    if (widget.existing != null && plan?.id != id) {
+      throw StateError('inactive_plan');
+    }
+    final latest = await _snapshot(plan);
+    final options =
+        plan == null && store.active != null
+            ? await repo.carryOverOptions(store.active!)
+            : const <ProgramEntry>[];
+    final reviewed = PlanDraftReview.reconcile(
+      draft: draft,
+      latest: latest,
+      revision: revision,
+      section: widget.initialSection,
+      plan: plan,
+      runs: cardio.occurrences,
+      carryOptions: options.map((e) => e.id).toSet(),
+    );
+    if (await repo.revision(id) != revision) throw StateError('stale_proposal');
+    if (!mounted) return false;
+    await repo.saveDraft(_draftKey, reviewed);
+    if (mounted) widget.onReload(plan);
+    return true;
+  }
+
   Future<void> _load() async {
     try {
       final repo = context.read<TrainingProgramProvider>().repository;
       final draft = widget.startFresh ? null : await repo.draft(_draftKey);
+      if (!mounted) return;
+      if (draft != null && draft['revision'] != null) {
+        _revision = await repo.revision(draft['program']['id'] as String);
+        if (!mounted) return;
+        if (draft['revision'] != _revision) {
+          if (!await _reviewChanges(draft) && mounted) {
+            Navigator.pop(context, false);
+          }
+          return;
+        }
+      }
+      _baseline =
+          draft?['baseline'] as Map<String, dynamic>? ??
+          await _snapshot(widget.existing);
       if (!mounted) return;
       final previous = context.read<TrainingProgramProvider>().active;
       final runningProfile = context.read<CardioProvider>().profile;
@@ -324,8 +469,7 @@ class _TrainingPlanSetupScreenState extends State<TrainingPlanSetupScreen> {
         }
       }
       if (!mounted) return;
-      _revision =
-          draft?['revision'] as String? ?? await repo.revision(_program!.id);
+      _revision ??= await repo.revision(_program!.id);
       if (widget.existing != null) {
         final assigned = {
           for (final slot in widget.existing!.slots) slot.id: slot.workoutId,
@@ -350,6 +494,10 @@ class _TrainingPlanSetupScreenState extends State<TrainingPlanSetupScreen> {
         }
       }
       if (!mounted) return;
+      _strengthMoves.removeWhere((id, _) => _protectedEntries.containsKey(id));
+      _strengthReplacements.removeWhere(
+        (id, _) => _protectedEntries.containsKey(id),
+      );
       _pruneRemovedSlotEdits();
       _step = _step.clamp(0, _steps.length - 1);
       if (widget.initialSection == 'running' && !_program!.hasRunning) {
@@ -463,6 +611,7 @@ class _TrainingPlanSetupScreenState extends State<TrainingPlanSetupScreen> {
       if (_strengthDraft != null) 'strengthDraft': _strengthDraft,
       'section': _steps.elementAtOrNull(_step),
       'revision': _revision,
+      'baseline': _baseline,
       'effectiveFrom': _effectiveFrom?.toIso8601String(),
       'addedRuns': _addedRuns.toList(),
       'keepIds': _keepIds.toList(),
@@ -1274,8 +1423,27 @@ class _TrainingPlanSetupScreenState extends State<TrainingPlanSetupScreen> {
       _saved = true;
       if (mounted) await _measure('refresh', _reloadSaved);
     } catch (error, stack) {
-      debugPrint('Plan $step failed: $error\n$stack');
       if (!mounted) return;
+      if (!_saved && error is StateError && error.message == 'stale_proposal') {
+        try {
+          final repo = context.read<TrainingProgramProvider>().repository;
+          _persist();
+          await _writes;
+          if (_writeFailed) throw StateError('draft_failed');
+          final draft = await repo.draft(_draftKey);
+          if (mounted && draft != null && await _reviewChanges(draft)) return;
+          if (!mounted) return;
+        } catch (refreshError) {
+          if (!mounted) return;
+          setState(() => _error = 'savingError');
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text(context.planning('savingError'))),
+          );
+          return;
+        }
+      } else {
+        debugPrint('Plan $step failed: $error\n$stack');
+      }
       final message =
           _saved
               ? 'savedReload'
@@ -1748,10 +1916,19 @@ class _TrainingPlanSetupScreenState extends State<TrainingPlanSetupScreen> {
         _generatedStrength?.workouts
             .where((w) => w.slotId == e.slotId)
             .firstOrNull;
-    final v = w?.variants.firstOrNull;
-    return v == null
-        ? null
-        : '${v.exercises.length} ${context.strength('exercises')} · ~${(v.estimatedSeconds / 60).ceil()} min';
+    if (w == null || w.variants.isEmpty) return null;
+    String range(List<int> values) {
+      values.sort();
+      return values.first == values.last
+          ? '${values.first}'
+          : '${values.first}–${values.last}';
+    }
+
+    final count = range([for (final v in w.variants) v.exercises.length]);
+    final duration = range([
+      for (final v in w.variants) (v.estimatedSeconds / 60).ceil(),
+    ]);
+    return '$count ${context.strength('exercises')} · ~$duration min';
   }
 
   Future<void> _choosePreviewDate(ProgramEntry e) async {
@@ -2277,7 +2454,7 @@ class _TrainingPlanSetupScreenState extends State<TrainingPlanSetupScreen> {
         body: Center(
           child:
               _error == null
-                  ? const CircularProgressIndicator()
+                  ? CircularProgressIndicator(value: _confirming ? 1 : null)
                   : TextButton(
                     onPressed: _load,
                     child: Text(context.plan('retry')),
@@ -2438,7 +2615,10 @@ class _TrainingPlanSetupScreenState extends State<TrainingPlanSetupScreen> {
               children: [
                 if (title != 'interests' || _busy)
                   LinearProgressIndicator(
-                    value: _busy ? null : (_step + 1) / _steps.length,
+                    value:
+                        _busy && !_confirming
+                            ? null
+                            : (_step + 1) / _steps.length,
                   ),
                 const SizedBox(height: 24),
                 Text(
@@ -2940,11 +3120,7 @@ class _TrainingPlanSetupScreenState extends State<TrainingPlanSetupScreen> {
                           Localizations.localeOf(context).toString(),
                         ).format(conflict.date),
                       ),
-                      subtitle: Text(
-                        context.planning(
-                          conflict.heavyLegs ? 'mixHeavy' : 'mixTooLong',
-                        ),
-                      ),
+                      subtitle: Text(context.planning(conflict.warningKey)),
                       onTap: () => _reviewConflict(conflict),
                     ),
                   if (widget.existing != null)

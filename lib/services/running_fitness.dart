@@ -355,7 +355,8 @@ class RunningFitness {
                 .toList();
         // A stopped/partially recorded session may still report symptoms, but
         // cannot prove a tolerated long run or justify a load/pace increase.
-        if (runtime['finishedEarly'] == true ||
+        if (snapshot['assignedPartial'] == true ||
+            runtime['finishedEarly'] == true ||
             runtime['goalReached'] == false ||
             runtime['recovered'] == true ||
             planned.any((r) => r['partial'] == true)) {

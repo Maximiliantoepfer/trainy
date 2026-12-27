@@ -50,8 +50,13 @@ abstract final class CardioSpeech {
           for (var i = 0; i < s.repeat; i++) '${s.id}:$i',
     };
     bool interval(CardioStep s) =>
-        s.intensity == CardioIntensity.interval || repeated.contains(s.id);
+        (s.role == null || s.role == CardioStepRole.work) &&
+        (s.intensity == CardioIntensity.interval || repeated.contains(s.id));
     final total = steps.where(interval).length;
+    // Keep the familiar spoken bookends on old interval workouts. This
+    // compatibility label is never used to infer measured work.
+    final legacyIntervals =
+        total > 0 && workout.steps.every((s) => s.role == null);
     var number = 0;
     return List.generate(steps.length, (index) {
       final step = steps[index];
@@ -64,6 +69,12 @@ abstract final class CardioSpeech {
               : walking
               ? t('walk')
               : null;
+      if (step.role == CardioStepRole.warmup ||
+          step.role == CardioStepRole.cooldown) {
+        final action =
+            custom.isNotEmpty ? custom : movement ?? t(step.intensity.name);
+        return '${t(step.role!.name)} · $action';
+      }
       if (interval(step)) {
         number++;
         final label =
@@ -82,7 +93,9 @@ abstract final class CardioSpeech {
       }
       if (index > 0 &&
           interval(steps[index - 1]) &&
-          (step.intensity == CardioIntensity.recovery || standing)) {
+          (step.role == CardioStepRole.recovery ||
+              step.intensity == CardioIntensity.recovery ||
+              standing)) {
         final label = de ? 'Pause $number' : 'Recovery $number';
         final action =
             custom.isNotEmpty
@@ -94,8 +107,10 @@ abstract final class CardioSpeech {
         return '$label · $action';
       }
       if (custom.isNotEmpty) return custom;
-      if (steps.length > 1 &&
-          (workout.templateCode != null || total > 0) &&
+      if (step.role == CardioStepRole.recovery) return t('recovery');
+      if (step.role == null &&
+          steps.length > 1 &&
+          (workout.templateCode != null || legacyIntervals) &&
           step.intensity == CardioIntensity.easy &&
           !standing) {
         if (index == 0) return "${t('warmup')} · ${movement ?? t('easy')}";

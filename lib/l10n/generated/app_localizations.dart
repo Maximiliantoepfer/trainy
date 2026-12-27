@@ -1850,7 +1850,7 @@ abstract class AppLocalizations {
   /// No description provided for @completeWorkoutForProgress.
   ///
   /// In en, this message translates to:
-  /// **'Complete a workout to see progress data.'**
+  /// **'Log an exercise to see its progress here.'**
   String get completeWorkoutForProgress;
 
   /// No description provided for @selectExercise.

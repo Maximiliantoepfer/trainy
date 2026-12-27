@@ -84,7 +84,14 @@ const _session = <String, List<String>>{
     'Recording not saved yet',
   ],
   'goalMet': ['Trainingsziel erreicht', 'Workout goal reached'],
-  'partial': ['Vorzeitig beendet', 'Finished early'],
+  'partial': ['Teilweise absolviert', 'Partially completed'],
+  'phase': ['Abschnitt', 'Phase'],
+  'work': ['Belastung', 'Work'],
+  'extraRoutine': ['Optional', 'Optional'],
+  'uncertainDistance': [
+    'Strecke nicht zuverlässig erfasst',
+    'Distance not reliably recorded',
+  ],
   'extra': ['Zusatz', 'Extra'],
   'planCoverage': ['GPS im Planteil', 'Planned GPS coverage'],
   'plannedSteps': [

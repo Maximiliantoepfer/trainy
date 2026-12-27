@@ -68,6 +68,7 @@ class _PlanHomeScreenState extends State<PlanHomeScreen>
     final active = context.watch<ActiveWorkoutProvider>();
     final cardio = context.watch<CardioProvider>();
     final progress = context.watch<ProgressProvider>();
+    final hasActivity = progress.hasActivity || cardio.history.isNotEmpty;
     final gutter = ((MediaQuery.sizeOf(context).width - 7 * 48) / 2).clamp(
       12.0,
       20.0,
@@ -136,12 +137,13 @@ class _PlanHomeScreenState extends State<PlanHomeScreen>
                 onPressed: _freeSession,
                 label: Text(context.planning('freeSession')),
               ),
-              if (progress.entries.isNotEmpty) const SizedBox(height: 16),
+              if (hasActivity) const SizedBox(height: 16),
             ],
-            if (state.active != null || progress.entries.isNotEmpty)
+            if (state.active != null || hasActivity)
               PlanWeekView(
-                key: ValueKey(
-                  '${state.active?.id}:${cardio.revision}:${progress.entries.length}:${active.isActive}:${cardio.active}',
+                revision: (
+                  progress.revision,
+                  Object.hash(cardio.revision, active.isActive, cardio.active),
                 ),
                 program: state.active,
                 date: _date,

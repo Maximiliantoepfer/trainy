@@ -19,6 +19,7 @@ class TrainingsCalendar extends StatefulWidget {
   final ValueChanged<CalendarDaySummary>? onDayTap;
   final List<DateTime> additionalCompleted;
   final List<ScheduledCardioWorkout> cardioOccurrences;
+  final int? revision;
 
   const TrainingsCalendar({
     super.key,
@@ -27,6 +28,7 @@ class TrainingsCalendar extends StatefulWidget {
     this.onDayTap,
     this.additionalCompleted = const [],
     this.cardioOccurrences = const [],
+    this.revision,
   });
 
   @override
@@ -52,18 +54,19 @@ class _TrainingsCalendarState extends State<TrainingsCalendar> {
     final store = context.watch<TrainingProgramProvider?>();
     if (store == null) return _calendar(context, null);
     final p = store.active;
-    if (p == null) return _calendar(context, const []);
-    final activityKey = Object.hash(
-      Object.hashAll(
-        widget.entries.map((e) => Object.hash(e.id, e.sessionId, e.date)),
-      ),
-      Object.hashAll(widget.additionalCompleted),
-      Object.hashAll(
-        widget.cardioOccurrences.map(
-          (o) => Object.hash(o.id, o.status, o.sessionId),
-        ),
-      ),
-    );
+    final activityKey =
+        widget.revision ??
+        Object.hash(
+          Object.hashAll(
+            widget.entries.map((e) => Object.hash(e.id, e.sessionId, e.date)),
+          ),
+          Object.hashAll(widget.additionalCompleted),
+          Object.hashAll(
+            widget.cardioOccurrences.map(
+              (o) => Object.hash(o.id, o.status, o.sessionId),
+            ),
+          ),
+        );
     if (_planKey != p ||
         _loadedMonth != _visibleMonthFirstDay ||
         _activityKey != activityKey) {
@@ -78,11 +81,7 @@ class _TrainingsCalendarState extends State<TrainingsCalendar> {
       _planned = store.repository.weekEntries(
         p,
         from,
-        DateTime(
-          _visibleMonthFirstDay.year,
-          _visibleMonthFirstDay.month + 1,
-          8,
-        ),
+        DateTime(from.year, from.month, from.day + 42),
       );
     }
     return FutureBuilder<List<ProgramEntry>>(
@@ -169,10 +168,11 @@ class _TrainingsCalendarState extends State<TrainingsCalendar> {
           physics: const NeverScrollableScrollPhysics(),
           shrinkWrap: true,
           itemCount: days.length,
-          gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+          gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+            mainAxisExtent: 36 + MediaQuery.textScalerOf(context).scale(13),
             crossAxisCount: 7,
             mainAxisSpacing: 8,
-            crossAxisSpacing: 8,
+            crossAxisSpacing: 4,
           ),
           itemBuilder: (ctx, i) {
             final d = days[i];
@@ -206,12 +206,22 @@ class _TrainingsCalendarState extends State<TrainingsCalendar> {
                         ? 'cardio'
                         : unified.first.kind)
                     : null);
+            final state =
+                unified == null || unified.isEmpty
+                    ? ActivityDayState(
+                      planned: planned.length + cardioPlanned.length,
+                      completed: cnt,
+                      kind: goalCode,
+                    )
+                    : ActivityDayState.fromEntries(unified);
             final summary = CalendarDaySummary(
               date: d,
               plannedWorkoutIds: [
                 ...cardioPlanned.map((o) => o.id),
                 ...planned.map((workout) => workout.canonicalId),
-                ...?unified?.map((e) => e.workoutId ?? e.id),
+                ...?unified
+                    ?.where((e) => !e.isFree)
+                    .map((e) => e.workoutId ?? e.id),
               ],
               primaryGoal:
                   goalCode == null
@@ -220,12 +230,12 @@ class _TrainingsCalendarState extends State<TrainingsCalendar> {
               completedCount: cnt,
             );
             final semantics = <String>[
-              '${d.day}',
+              DateFormat.yMMMEd(
+                Localizations.localeOf(context).toString(),
+              ).format(d),
               context.l10n.workoutsRecordedOnDay(cnt),
-              if (planned.isNotEmpty ||
-                  cardioPlanned.isNotEmpty ||
-                  unified?.isNotEmpty == true)
-                context.l10n.plannedWorkouts,
+              if (state.planned > 0) context.l10n.plannedWorkouts,
+              if (state.describe(context).isNotEmpty) state.describe(context),
             ].join(': ');
 
             return AnimatedOpacity(
@@ -250,32 +260,16 @@ class _TrainingsCalendarState extends State<TrainingsCalendar> {
                             .surfaceContainerHighest
                             .withValues(alpha: 0.55),
                       ),
-                      child: Stack(
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
                         children: [
-                          Positioned(
-                            left: 8,
-                            top: 6,
-                            child: Text('${d.day}', style: bigLabel),
-                          ),
-                          Positioned(
-                            right: 4,
-                            bottom: 3,
-                            child: ActivityDayBadge(
-                              size: 23,
-                              state: ActivityDayState(
-                                planned:
-                                    unified?.length ??
-                                    planned.length + cardioPlanned.length,
-                                completed:
-                                    unified == null || unified.isEmpty
-                                        ? cnt
-                                        : unified
-                                            .where((e) => e.completed)
-                                            .length,
-                                kind: goalCode,
-                              ),
+                          Flexible(
+                            child: FittedBox(
+                              fit: BoxFit.scaleDown,
+                              child: Text('${d.day}', style: bigLabel),
                             ),
                           ),
+                          ActivityDayBadge(size: 23, state: state),
                         ],
                       ),
                     ),
@@ -294,11 +288,7 @@ class _TrainingsCalendarState extends State<TrainingsCalendar> {
         DateTime(firstDay.year, firstDay.month, 1).weekday; // 1=Mo..7=So
 
     // Start am Montag der ersten Woche
-    final start = DateTime(
-      firstDay.year,
-      firstDay.month,
-      1,
-    ).subtract(Duration(days: (firstWeekday - 1)));
+    final start = DateTime(firstDay.year, firstDay.month, 2 - firstWeekday);
 
     // Mindestens 42 Felder (6 Wochen) für sauberes Raster
     const totalCells = 42;
@@ -346,6 +336,13 @@ class _WeekdayHead extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Expanded(child: Center(child: Text(label, style: style)));
+    return Expanded(
+      child: Center(
+        child: FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Text(label, style: style),
+        ),
+      ),
+    );
   }
 }

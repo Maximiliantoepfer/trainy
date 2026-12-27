@@ -1698,7 +1698,7 @@ class AppLocalizationsDe extends AppLocalizations {
   String get addExercisesForProgress => 'Lege zuerst Übungen an, um Fortschritt zu sehen.';
 
   @override
-  String get completeWorkoutForProgress => 'Absolviere ein Workout, um Fortschrittsdaten zu sehen.';
+  String get completeWorkoutForProgress => 'Sobald du eine Übung protokollierst, siehst du hier ihren Verlauf.';
 
   @override
   String get selectExercise => 'Übung auswählen';

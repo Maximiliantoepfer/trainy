@@ -329,7 +329,7 @@
   "dayStatus": "{day}: {status}",
   "@dayStatus": {"placeholders": {"day": {"type": "String"}, "status": {"type": "String"}}},
   "addExercisesForProgress": "Lege zuerst Übungen an, um Fortschritt zu sehen.",
-  "completeWorkoutForProgress": "Absolviere ein Workout, um Fortschrittsdaten zu sehen.",
+  "completeWorkoutForProgress": "Sobald du eine Übung protokollierst, siehst du hier ihren Verlauf.",
   "selectExercise": "Übung auswählen",
   "noMatches": "Keine Treffer",
   "searchExercise": "Nach Übung suchen",

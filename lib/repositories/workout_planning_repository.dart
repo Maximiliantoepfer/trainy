@@ -267,13 +267,13 @@ class WorkoutPlanningRepository {
       final id = schedule['workout_id'] as String;
       scheduleByWorkout.putIfAbsent(id, () => []).add(schedule);
     }
+    final exerciseIds = await _defaultExerciseIds();
     final result = <Workout>[];
     for (final row in rows) {
       final canonicalId = row['id'] as String;
       final localId = row['legacy_local_id'] as int?;
       if (localId == null) continue;
       final schedule = scheduleByWorkout[canonicalId] ?? const [];
-      final exerciseIds = await _defaultExerciseIds(canonicalId);
       result.add(
         Workout(
           id: localId,
@@ -281,7 +281,7 @@ class WorkoutPlanningRepository {
           isOccurrencePart: row['occurrence_part'] == 1,
           name: row['name'] as String,
           description: row['description'] as String? ?? '',
-          exerciseIds: exerciseIds,
+          exerciseIds: exerciseIds[canonicalId] ?? const [],
           assignedDays:
               schedule
                   .map((value) => (value['weekday'] as num).toInt())
@@ -1325,13 +1325,39 @@ class WorkoutPlanningRepository {
     );
   }
 
-  Future<List<int>> _defaultExerciseIds(String workoutId) async {
-    final setups = await setupsForWorkout(workoutId);
-    if (setups.isEmpty) return const [];
-    return setups.first.groups
-        .expand((group) => group.selectedVariant.slots)
-        .map((slot) => slot.localExerciseId)
-        .toList(growable: false);
+  // The list needs only the default setup's ordered IDs. Keep this projection
+  // in sync with setupsForWorkout and its fallback for older unselected groups.
+  Future<Map<String, List<int>>> _defaultExerciseIds() async {
+    final rows = await _database.rawQuery('''
+      SELECT g.workout_id, item.legacy_local_id
+      FROM workout_templates w
+      JOIN workout_variants_v2 setup ON setup.id = (
+        SELECT v.id FROM workout_variants_v2 v WHERE v.workout_id = w.id
+        ORDER BY v.is_default DESC, v.sort_order, v.name COLLATE NOCASE LIMIT 1
+      )
+      JOIN workout_groups_v2 g ON g.workout_id = w.id
+      LEFT JOIN workout_variant_group_selections_v2 selected
+        ON selected.workout_variant_id = setup.id AND selected.workout_group_id = g.id
+      JOIN workout_slots_v2 slot ON slot.group_variant_id = COALESCE(
+        selected.group_variant_id, (
+          SELECT v.id FROM workout_group_variants_v2 v WHERE v.workout_group_id = g.id
+          ORDER BY v.sort_order, v.name COLLATE NOCASE LIMIT 1
+        )
+      )
+      JOIN exercise_items item ON item.id = slot.exercise_id
+      WHERE w.is_archived = 0 AND w.legacy_local_id IS NOT NULL
+        AND item.legacy_local_id IS NOT NULL
+      ORDER BY g.workout_id,
+        CASE g.group_kind WHEN 'warmup' THEN 0 WHEN 'cooldown' THEN 2 ELSE 1 END,
+        g.sort_order, g.id, slot.sort_order, slot.id
+      ''');
+    final ids = <String, List<int>>{};
+    for (final row in rows) {
+      (ids[row['workout_id'] as String] ??= []).add(
+        row['legacy_local_id'] as int,
+      );
+    }
+    return ids;
   }
 
   Future<List<WorkoutSetupGroup>> _groupsForSetup(

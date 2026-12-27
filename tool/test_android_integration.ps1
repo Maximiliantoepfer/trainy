@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param(
   [Parameter(Mandatory = $true)][string]$DeviceId,
-  [ValidateSet('plan_onboarding_test', 'cardio_native_test')]
+  [ValidateSet('plan_onboarding_test', 'cardio_native_test', 'offline_coach_test')]
   [string]$Test = 'plan_onboarding_test'
 )
 $ErrorActionPreference = 'Stop'

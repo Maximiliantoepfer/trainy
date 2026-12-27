@@ -2,8 +2,11 @@ import 'package:sqflite/sqflite.dart';
 
 import '../models/catalog_exercise.dart';
 import '../models/exercise.dart';
+import '../models/strength_plan.dart';
 import '../models/workout_planning.dart';
 import '../services/catalog_repository.dart';
+import '../services/strength_planning.dart';
+import '../utils/uuid_v4.dart';
 import 'training_program_repository.dart';
 import 'workout_planning_repository.dart';
 
@@ -22,13 +25,122 @@ class PlannedExerciseSwap {
   final Exercise? local;
   final LocalizedCatalogExercise? catalog;
 
-  bool get keepPrescription {
-    final target = slot.prescription;
-    if (target == null) return true;
-    final tracking = catalog?.definition.tracking;
-    return target.durationSeconds == null
-        ? local?.trackReps ?? tracking!.reps
-        : local?.trackDuration ?? tracking!.duration;
+  bool get keepPrescription => _change.prescription == slot.prescription;
+
+  PlannedSlot get _change => PlannedSlot.picked(
+    local: local,
+    catalog: catalog,
+    replacing: PlannedSlot.original(slot),
+  );
+
+  Future<String> createReplacement(DatabaseExecutor txn) {
+    final draft = PlannedSessionDraft(setup);
+    final group = draft.groups.values.firstWhere(
+      (slots) => slots.any((s) => s.original == slot),
+      orElse: () => throw StateError('stale_setup'),
+    );
+    group[group.indexWhere((s) => s.original == slot)] = _change;
+    return draft.createReplacement(txn);
+  }
+}
+
+/// A selection remains an in-memory reference until the whole change is approved.
+class PlannedSlot {
+  PlannedSlot.original(WorkoutSetupSlot slot)
+    : original = slot,
+      prescription = slot.prescription,
+      local = null,
+      catalog = null;
+
+  PlannedSlot.picked({this.local, this.catalog, PlannedSlot? replacing})
+    : assert((local == null) != (catalog == null)),
+      original = replacing?.original {
+    final target = replacing?.prescription;
+    if (replacing == null) {
+      prescription = defaultTarget;
+    } else if (target != null &&
+        (target.durationSeconds == null ? reps : duration)) {
+      prescription = target;
+    }
+  }
+
+  final WorkoutSetupSlot? original;
+  final Exercise? local;
+  final LocalizedCatalogExercise? catalog;
+  StrengthPrescription? prescription;
+  int? get localId =>
+      catalog == null ? local?.id ?? original?.localExerciseId : null;
+  bool get reps =>
+      local?.trackReps ?? catalog?.definition.tracking.reps ?? false;
+  bool get duration =>
+      local?.trackDuration ?? catalog?.definition.tracking.duration ?? false;
+  StrengthPrescription? get defaultTarget =>
+      reps
+          ? const StrengthPrescription(sets: 3)
+          : duration
+          ? const StrengthPrescription(
+            sets: 1,
+            durationSeconds: 30,
+            restSeconds: 0,
+          )
+          : null;
+  bool get changed => local != null || catalog != null;
+}
+
+class PlannedSessionDraft {
+  PlannedSessionDraft(this.setup)
+    : groups = {
+        for (final g in setup.groups)
+          g: g.selectedVariant.slots.map(PlannedSlot.original).toList(),
+      };
+  final WorkoutSetup setup;
+  final Map<WorkoutSetupGroup, List<PlannedSlot>> groups;
+
+  Iterable<PlannedSlot> get slots => groups.values.expand((items) => items);
+
+  bool get hasWork {
+    final work = groups.entries.where(
+      (group) =>
+          group.key.kind == WorkoutGroupKind.core ||
+          group.key.kind == WorkoutGroupKind.custom,
+    );
+    // Older split sessions may contain only one routine.
+    return work.isEmpty
+        ? slots.isNotEmpty
+        : work.any((g) => g.value.isNotEmpty);
+  }
+
+  int estimateSeconds(Map<int, Exercise> exercises) {
+    final work = <StrengthExerciseDraft>[],
+        routines = <StrengthExerciseDraft>[];
+    for (final group in groups.entries) {
+      final routine =
+          group.key.kind == WorkoutGroupKind.warmup ||
+          group.key.kind == WorkoutGroupKind.cooldown;
+      for (final slot in group.value) {
+        final local = exercises[slot.localId];
+        final id = slot.catalog?.definition.id ?? local?.catalogId ?? '';
+        (routine ? routines : work).add(
+          StrengthExerciseDraft(
+            catalogId: id,
+            unilateral: StrengthPlanning.candidates.any(
+              (c) => c.id == id && c.unilateral,
+            ),
+            prescription:
+                slot.prescription ??
+                (routine
+                    ? const StrengthPrescription(sets: 1, durationSeconds: 30)
+                    : const StrengthPrescription(sets: 3)),
+          ),
+        );
+      }
+    }
+    return StrengthVariantDraft(
+      profileId: setup.profile?.id ?? '',
+      name: setup.name,
+      exercises: work,
+      warmup: routines,
+    ).estimatedSeconds;
   }
 
   Future<String> createReplacement(DatabaseExecutor txn) async {
@@ -61,7 +173,26 @@ class PlannedExerciseSwap {
     ''',
       [setup.id, setup.workoutId],
     );
-    if (slots.length != expected.length || expected[slot.id]?.$2 != slot) {
+    final selected = await txn.rawQuery(
+      '''
+      SELECT x.workout_group_id, x.group_variant_id, g.sort_order, g.group_kind
+      FROM workout_variant_group_selections_v2 x
+      JOIN workout_groups_v2 g ON g.id=x.workout_group_id
+      WHERE x.workout_variant_id=? AND g.workout_id=?
+    ''',
+      [setup.id, setup.workoutId],
+    );
+    if (slots.length != expected.length ||
+        selected.length != setup.groups.length ||
+        !setup.groups.every(
+          (g) => selected.any(
+            (r) =>
+                r['workout_group_id'] == g.id &&
+                r['group_variant_id'] == g.selectedVariantId &&
+                r['sort_order'] == g.sortOrder &&
+                r['group_kind'] == g.kind.code,
+          ),
+        )) {
       throw StateError('stale_setup');
     }
     for (final row in slots) {
@@ -84,14 +215,62 @@ class PlannedExerciseSwap {
       }
     }
 
-    final localId = local?.id ?? await _catalogId(txn, catalog!);
+    if (!hasWork) throw StateError('empty_session');
+    final edits = <String, List<WorkoutSetupSlot>>{};
+    final used =
+        this.slots
+            .where((s) => !s.changed)
+            .map((s) => s.original!.exerciseId)
+            .toSet();
+    for (final group in groups.entries) {
+      final items = edits[group.key.id] = [];
+      for (final slot in group.value) {
+        final source = slot.original;
+        if (source != null && expected[source.id]?.$1 != group.key) {
+          throw StateError('stale_setup');
+        }
+        final localId = slot.localId ?? await _catalogId(txn, slot.catalog!);
+        final id =
+            slot.changed ? await _exerciseId(txn, localId) : source!.exerciseId;
+        if (slot.changed && !used.add(id)) {
+          throw StateError('duplicate_exercise');
+        }
+        items.add(
+          WorkoutSetupSlot(
+            id: source?.id ?? UuidV4.generate(),
+            exerciseId: id,
+            localExerciseId: localId,
+            isOptional: source?.isOptional ?? false,
+            sortOrder: items.length,
+            prescription: slot.prescription,
+            movementFamilyId:
+                slot.changed
+                    ? slot.catalog?.definition.movementFamilyId ??
+                        CatalogRepository.instance
+                            .byId(slot.local?.catalogId)
+                            ?.movementFamilyId
+                    : source?.movementFamilyId,
+          ),
+        );
+      }
+    }
+    return TrainingProgramRepository.cloneStrengthPart(
+      txn,
+      setup.workoutId,
+      current.single,
+      expected.keys.toSet(),
+      null,
+      editedGroups: edits,
+    );
+  }
+
+  Future<String> _exerciseId(DatabaseExecutor txn, int localId) async {
     final exerciseId = await WorkoutPlanningRepository.ensureCanonicalExercise(
       txn,
       localId,
       DateTime.now().toUtc().millisecondsSinceEpoch,
     );
     if (exerciseId == null ||
-        slots.any((s) => s['exercise_id'] == exerciseId) ||
         (await txn.rawQuery(
           '''
           SELECT 1 FROM exercise_items i JOIN exercises e ON i.legacy_local_id=e.id
@@ -101,21 +280,7 @@ class PlannedExerciseSwap {
         )).isEmpty) {
       throw StateError('Exercise unavailable');
     }
-    return TrainingProgramRepository.cloneStrengthPart(
-      txn,
-      setup.workoutId,
-      current.single,
-      expected.keys.toSet(),
-      null,
-      replacement: (
-        slotId: slot.id,
-        exerciseId: exerciseId,
-        family:
-            catalog?.definition.movementFamilyId ??
-            CatalogRepository.instance.byId(local?.catalogId)?.movementFamilyId,
-        keepPrescription: keepPrescription,
-      ),
-    );
+    return exerciseId;
   }
 
   Future<int> _catalogId(

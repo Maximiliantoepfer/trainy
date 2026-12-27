@@ -329,7 +329,7 @@
   "dayStatus": "{day}: {status}",
   "@dayStatus": {"placeholders": {"day": {"type": "String"}, "status": {"type": "String"}}},
   "addExercisesForProgress": "Create exercises first to see progress.",
-  "completeWorkoutForProgress": "Complete a workout to see progress data.",
+  "completeWorkoutForProgress": "Log an exercise to see its progress here.",
   "selectExercise": "Select exercise",
   "noMatches": "No matches",
   "searchExercise": "Search exercise",

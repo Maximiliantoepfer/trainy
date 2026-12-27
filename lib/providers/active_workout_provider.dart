@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../models/workout.dart';
+import '../models/workout_entry.dart';
 import '../models/exercise.dart';
 import '../models/workout_plan.dart';
 import '../repositories/activity_repository.dart';
@@ -31,6 +32,8 @@ class ActiveWorkoutProvider extends ChangeNotifier {
   Workout? _workout;
   List<Exercise> _exercises = const [];
   DateTime? _startedAt;
+  DateTime? _sessionStart;
+  DateTime? get sessionStart => _sessionStart;
   int _extraElapsed = 0; // Reserve, falls später Pausen etc. hinzukommen
   DateTime? _pausedAt;
   bool _isPaused = false;
@@ -174,6 +177,7 @@ class ActiveWorkoutProvider extends ChangeNotifier {
       workout: workout.copyWith(name: snapshot.nameSnapshot ?? workout.name),
       exercises: exercises,
       activitySessionId: snapshot.sessionId,
+      sessionId: snapshot.selection['legacySessionId'] as int?,
       activityItemIds: itemIds,
       profileId:
           snapshot.profileId?.startsWith('legacy-profile:') == true
@@ -262,6 +266,7 @@ class ActiveWorkoutProvider extends ChangeNotifier {
     _workout = workout;
     _exercises = List<Exercise>.from(exercises);
     _startedAt = startedAt ?? DateTime.now();
+    _sessionStart = _startedAt;
     _extraElapsed = 0;
     _isPaused = false;
     _pausedAt = null;
@@ -356,6 +361,7 @@ class ActiveWorkoutProvider extends ChangeNotifier {
 
   Map<String, Object?> get selectionSnapshot => {
     if (_workoutVariantId != null) 'legacyVariantId': _workoutVariantId,
+    if (_sessionId != null) 'legacySessionId': _sessionId,
     if (_closedExercises.isNotEmpty)
       'closedExercises': _closedExercises.toList(),
     if (_controlledExercises.isNotEmpty)
@@ -524,8 +530,12 @@ class ActiveWorkoutProvider extends ChangeNotifier {
     if (_persistenceError != null) throw _persistenceError!;
   }
 
-  Future<void> completePersistedSession() async {
+  Future<void> completePersistedSession({
+    Map<String, Object?>? completion,
+    WorkoutEntry? entry,
+  }) async {
     final sessionId = _activitySessionId;
+    if (entry != null && sessionId == null) throw StateError('session_changed');
     if (sessionId == null) return;
     if (_persistenceError != null) {
       await retryPendingWrites();
@@ -533,7 +543,15 @@ class ActiveWorkoutProvider extends ChangeNotifier {
       await flushPendingWrites();
     }
     if (sessionId != _activitySessionId) throw StateError('session_changed');
-    await _activityRepository.completeSession(sessionId);
+    if (completion == null && entry == null) {
+      await _activityRepository.completeSession(sessionId);
+    } else {
+      await _activityRepository.finishWorkout(
+        sessionId,
+        completion: completion,
+        entry: entry,
+      );
+    }
   }
 
   void pause() {
@@ -594,6 +612,7 @@ class ActiveWorkoutProvider extends ChangeNotifier {
     _workout = null;
     _exercises = const [];
     _startedAt = null;
+    _sessionStart = null;
     _extraElapsed = 0;
     _isPaused = false;
     _pausedAt = null;

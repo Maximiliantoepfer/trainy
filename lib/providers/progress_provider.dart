@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math';
 
 import 'package:flutter/material.dart';
@@ -10,27 +11,118 @@ import '../services/settings_database.dart';
 import '../services/pinned_chart_database.dart';
 import '../repositories/cardio_repository.dart';
 import '../repositories/training_program_repository.dart';
-import 'dart:convert';
+import '../models/cardio_recording.dart';
+import 'cardio_provider.dart';
+import 'training_program_provider.dart';
 
 /// Provider für den Progress-Screen (Laden/Speichern von Sessions).
 class ProgressProvider extends ChangeNotifier {
-  final List<WorkoutEntry> _entries = [];
-  List<Map<String, Object?>> _cardioSessions = [];
-  List<Map<String, Object?>> get cardioSessions =>
-      List.unmodifiable(_cardioSessions);
+  ProgressProvider({CardioProvider? cardio, TrainingProgramProvider? programs})
+    : _cardio = cardio,
+      _programs = programs {
+    _cardioSessions = cardio?.history ?? const [];
+    _cardio?.addListener(_updateCardio);
+    _programs?.addListener(_updatePlan);
+    if (_programs != null) _updatePlan();
+  }
+
+  final TrainingProgramProvider? _programs;
+  int _planRevision = 0;
+  bool _hasStoredWorkouts = false;
+  bool get hasActivity =>
+      _hasStoredWorkouts || entries.isNotEmpty || cardioSessions.isNotEmpty;
+
+  void _updatePlan() {
+    unawaited(
+      _readPlan().then(
+        (_) => notifyListeners(),
+        onError: (Object error) {
+          // Background refresh should never invalidate an already saved session.
+          debugPrint('Progress refresh failed: $error');
+        },
+      ),
+    );
+  }
+
+  Future<void> _readPlan() async {
+    final generation = ++_planRevision;
+    final plans = _programs?.repository ?? TrainingProgramRepository();
+    TrainingProgram? active = _programs?.active;
+    if (_programs == null) {
+      final id = await plans.activeId();
+      active = (await plans.plans()).where((p) => p.id == id).firstOrNull;
+    }
+    if (_disposed || generation != _planRevision) return;
+    if (active == null) {
+      _datedPlanEntries = null;
+      if (_programs != null && _entriesRequest == 0) {
+        final saved = await WorkoutEntryDatabase.instance.hasEntries();
+        if (generation == _planRevision && _entriesRequest == 0) {
+          _hasStoredWorkouts = saved;
+        }
+      }
+      return;
+    }
+    final now = DateTime.now();
+    final monday = DateTime(now.year, now.month, now.day - now.weekday + 1);
+    final entries = await plans.entries(
+      active,
+      DateTime(now.year - 1, now.month, now.day),
+      DateTime(monday.year, monday.month, monday.day + 7),
+    );
+    if (_disposed || generation != _planRevision) return;
+    final week = entries.where((e) => !e.date.isBefore(monday)).toList();
+    _trainingDays = week.map((e) => e.date.weekday).toSet();
+    _weeklyGoal = week.length;
+    _datedPlanEntries = entries;
+  }
+
+  final CardioProvider? _cardio;
+  List<WorkoutEntry> _entries = const [];
+  List<Map<String, Object?>> _cardioSessions = const [];
+  List<(DateTime, double)>? _cardioDurations;
+  List<Map<String, Object?>> get cardioSessions => _cardioSessions;
+  int _revision = 0;
+  int get revision => _revision;
+  int _entriesRequest = 0;
+  bool _disposed = false;
+
+  // The recorder publishes a new immutable history snapshot on save/import.
+  // Ignore live GPS ticks and refresh a kept-alive tab even at equal row counts.
+  void _updateCardio() {
+    final sessions = _cardio?.history;
+    if (sessions == null || identical(sessions, _cardioSessions)) return;
+    _cardioSessions = sessions;
+    _cardioDurations = null;
+    _revision++;
+    if (_programs?.active != null) _updatePlan();
+    notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    _cardio?.removeListener(_updateCardio);
+    _programs?.removeListener(_updatePlan);
+    super.dispose();
+  }
+
+  @override
+  void notifyListeners() {
+    if (!_disposed) super.notifyListeners();
+  }
+
   List<(DateTime, double)> get cardioDurations =>
-      _cardioSessions
+      _cardioDurations ??= _cardioSessions
           .map(
             (s) => (
               DateTime.fromMillisecondsSinceEpoch(s['started_at_utc'] as int),
-              ((jsonDecode(s['runtime_json'] as String? ?? '{}')
-                              as Map)['activeSeconds']
-                          as num? ??
-                      0)
+              (CardioRecording.display(s)['activeSeconds'] as num? ?? 0)
                   .toDouble(),
             ),
           )
-          .toList();
+          .toList(growable: false);
+
   List<PinnedChart> _pinnedCharts = [];
   List<String> _insightsOrder = [];
   int _weeklyGoal = 2;
@@ -39,7 +131,7 @@ class ProgressProvider extends ChangeNotifier {
   Set<int> _trainingDays = {};
   List<ProgramEntry>? _datedPlanEntries;
 
-  List<WorkoutEntry> get entries => List.unmodifiable(_entries);
+  List<WorkoutEntry> get entries => _entries;
   List<PinnedChart> get pinnedCharts => List.unmodifiable(_pinnedCharts);
   int get weeklyGoal => _weeklyGoal;
   bool get isLoading => _isLoading;
@@ -55,7 +147,7 @@ class ProgressProvider extends ChangeNotifier {
     }
 
     final result = <String>[];
-    for (final item in _insightsOrder) {
+    for (final item in _insightsOrder.toSet()) {
       if (item.startsWith('pinned:')) {
         if (pinnedIds.contains(item)) result.add(item);
       } else {
@@ -196,33 +288,7 @@ class ProgressProvider extends ChangeNotifier {
                   .map((s) => int.tryParse(s.trim()) ?? 0)
                   .where((d) => d >= 1 && d <= 7)
                   .toSet();
-      final plans = TrainingProgramRepository();
-      final activeId = await plans.activeId();
-      final active =
-          (await plans.plans()).where((p) => p.id == activeId).firstOrNull;
-      if (active != null) {
-        final now = DateTime.now();
-        final monday = DateTime(now.year, now.month, now.day - now.weekday + 1);
-        final week = await plans.entries(
-          active,
-          monday,
-          DateTime(monday.year, monday.month, monday.day + 7),
-        );
-        _trainingDays = week.map((e) => e.date.weekday).toSet();
-        _weeklyGoal = week.length;
-        _datedPlanEntries = await plans.entries(
-          active,
-          DateTime(now.year - 1, now.month, now.day),
-          DateTime(now.year, now.month, now.day + 1),
-        );
-      } else {
-        _datedPlanEntries = null;
-      }
-      final list = await WorkoutEntryDatabase.instance.getAggregatedEntries();
-      _cardioSessions = await CardioRepository().history();
-      _entries
-        ..clear()
-        ..addAll(list);
+      await Future.wait([_readPlan(), _readEntries()]);
       _pinnedCharts = await PinnedChartDatabase.instance.getAll();
       final orderStr = await SettingsDatabase.instance.getInsightsOrder();
       _insightsOrder =
@@ -236,25 +302,26 @@ class ProgressProvider extends ChangeNotifier {
   }
 
   Future<void> refreshEntries() async {
-    if (_datedPlanEntries != null) {
-      final repo = TrainingProgramRepository(), now = DateTime.now();
-      final id = await repo.activeId();
-      final p = (await repo.plans()).where((p) => p.id == id).firstOrNull;
-      _datedPlanEntries =
-          p == null
-              ? null
-              : await repo.entries(
-                p,
-                DateTime(now.year - 1, now.month, now.day),
-                DateTime(now.year, now.month, now.day + 1),
-              );
-    }
-    _cardioSessions = await CardioRepository().history();
-    final list = await WorkoutEntryDatabase.instance.getAggregatedEntries();
-    _entries
-      ..clear()
-      ..addAll(list);
+    await Future.wait([
+      _readEntries(),
+      if (_programs != null || _datedPlanEntries != null) _readPlan(),
+    ]);
     notifyListeners();
+  }
+
+  Future<void> _readEntries() async {
+    final request = ++_entriesRequest;
+    final list = await WorkoutEntryDatabase.instance.getAggregatedEntries();
+    final sessions =
+        _cardio == null ? await CardioRepository().history() : null;
+    if (_disposed || request != _entriesRequest) return;
+    if (sessions != null) {
+      _cardioSessions = sessions;
+      _cardioDurations = null;
+    }
+    _hasStoredWorkouts = list.isNotEmpty;
+    _entries = List.unmodifiable(list);
+    _revision++;
   }
 
   /// Löscht einen Workout-Eintrag aus DB und In-Memory-Liste.
@@ -263,12 +330,7 @@ class ProgressProvider extends ChangeNotifier {
       workoutId: entry.workoutId,
       timestamp: entry.date.millisecondsSinceEpoch,
     );
-    _entries.removeWhere(
-      (e) =>
-          e.workoutId == entry.workoutId &&
-          e.date.millisecondsSinceEpoch == entry.date.millisecondsSinceEpoch,
-    );
-    notifyListeners();
+    await refreshEntries();
   }
 
   Future<void> setWeeklyGoal(int value) async {
@@ -294,18 +356,25 @@ class ProgressProvider extends ChangeNotifier {
     (pc) => pc.exerciseId == exerciseId && pc.metric == metric,
   );
 
+  final _pinRequests = <(int, String)>{};
+
   /// Pinnt eine Übung+Metrik-Kombination.
   Future<void> pinChart(int exerciseId, String metric) async {
-    if (isPinned(exerciseId, metric)) return;
-    final chart = await PinnedChartDatabase.instance.add(exerciseId, metric);
-    _pinnedCharts = [..._pinnedCharts, chart];
-    // Insert into insights order before main_chart
-    final order = List<String>.from(effectiveInsightsOrder);
-    final mainIdx = order.indexOf('main_chart');
-    order.insert(mainIdx >= 0 ? mainIdx : order.length, 'pinned:${chart.id}');
-    _insightsOrder = order;
-    notifyListeners();
-    await _persistInsightsOrder();
+    if (isPinned(exerciseId, metric) ||
+        !_pinRequests.add((exerciseId, metric))) {
+      return;
+    }
+    try {
+      final chart = await PinnedChartDatabase.instance.add(exerciseId, metric);
+      _pinnedCharts = [..._pinnedCharts, chart];
+      // effectiveInsightsOrder already inserts missing pinned IDs before the
+      // main chart. Inserting a second time creates duplicate reorderable keys.
+      _insightsOrder = effectiveInsightsOrder;
+      notifyListeners();
+      await _persistInsightsOrder();
+    } finally {
+      _pinRequests.remove((exerciseId, metric));
+    }
   }
 
   /// Entfernt einen gepinnten Chart.
@@ -341,11 +410,16 @@ class ProgressProvider extends ChangeNotifier {
     required Map<int, List<Map<String, String>>> setsByExercise,
     int? sessionId,
     DateTime? when,
+    int? entryTimestamp,
+    Future<void> Function(WorkoutEntry entry)? persist,
   }) async {
     _isSaving = true;
     notifyListeners();
     try {
-      final date = when ?? DateTime.now();
+      final date =
+          entryTimestamp == null
+              ? when ?? DateTime.now()
+              : DateTime.fromMillisecondsSinceEpoch(entryTimestamp);
 
       // Aggregation: Per-Set-Modus (kein 'sets'-Key) oder alter Modus
       final Map<int, Map<String, dynamic>> results = {};
@@ -443,13 +517,19 @@ class ProgressProvider extends ChangeNotifier {
         workoutId: workoutId,
         date: date,
         results: results,
+        durationSeconds: effectiveDuration,
         sessionId: sessionId,
       );
 
-      await WorkoutEntryDatabase.instance.insertEntry(
-        entry,
-        sessionDurationSeconds: effectiveDuration,
-      );
+      if (persist == null) {
+        await WorkoutEntryDatabase.instance.insertEntry(
+          entry,
+          sessionDurationSeconds: effectiveDuration,
+        );
+      } else {
+        // A live session commits its history and plan state together.
+        await persist(entry);
+      }
       await refreshEntries();
     } finally {
       _isSaving = false;

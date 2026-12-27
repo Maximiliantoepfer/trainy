@@ -156,45 +156,61 @@ class _UserTrainingProfileScreenState extends State<UserTrainingProfileScreen> {
                 padding: const EdgeInsets.all(20),
                 children: [
                   if (!widget.strengthOnly) ...[
-                    Text(
-                      context.plan('interests'),
-                      style: Theme.of(context).textTheme.titleMedium,
+                    Card(
+                      child: Padding(
+                        padding: const EdgeInsets.all(16),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              context.plan('interests'),
+                              style: Theme.of(context).textTheme.titleMedium,
+                            ),
+                            const SizedBox(height: 12),
+                            Wrap(
+                              spacing: 8,
+                              runSpacing: 8,
+                              children: [
+                                for (final s in [
+                                  'strength',
+                                  'running',
+                                  'mobility',
+                                ])
+                                  FilterChip(
+                                    label: Text(context.plan(s)),
+                                    selected:
+                                        p.interests.contains(s) ||
+                                        (s == 'running' &&
+                                            p.interests.contains('cardio')),
+                                    onSelected:
+                                        _busy
+                                            ? null
+                                            : (v) {
+                                              final values =
+                                                  p.interests
+                                                      .map(
+                                                        (s) =>
+                                                            s == 'cardio'
+                                                                ? 'running'
+                                                                : s,
+                                                      )
+                                                      .toSet();
+                                              v
+                                                  ? values.add(s)
+                                                  : values.remove(s);
+                                              _update({
+                                                'interests': values.toList(),
+                                                'interestsVersion': 1,
+                                              });
+                                            },
+                                  ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
                     ),
-                    const SizedBox(height: 12),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: [
-                        for (final s in ['strength', 'running', 'mobility'])
-                          FilterChip(
-                            label: Text(context.plan(s)),
-                            selected:
-                                p.interests.contains(s) ||
-                                (s == 'running' &&
-                                    p.interests.contains('cardio')),
-                            onSelected:
-                                _busy
-                                    ? null
-                                    : (v) {
-                                      final values =
-                                          p.interests
-                                              .map(
-                                                (s) =>
-                                                    s == 'cardio'
-                                                        ? 'running'
-                                                        : s,
-                                              )
-                                              .toSet();
-                                      v ? values.add(s) : values.remove(s);
-                                      _update({
-                                        'interests': values.toList(),
-                                        'interestsVersion': 1,
-                                      });
-                                    },
-                          ),
-                      ],
-                    ),
-                    const SizedBox(height: 24),
+                    const SizedBox(height: 16),
                     Card(
                       child: ListTile(
                         title: Text(context.plan('units')),

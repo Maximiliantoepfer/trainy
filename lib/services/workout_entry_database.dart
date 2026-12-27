@@ -17,8 +17,9 @@ class WorkoutEntryDatabase {
   Future<void> insertEntry(
     WorkoutEntry entry, {
     required int sessionDurationSeconds,
+    Transaction? transaction,
   }) async {
-    final db = await _db;
+    final db = transaction ?? await _db;
     final ts = entry.date.millisecondsSinceEpoch;
 
     final batch = db.batch();
@@ -37,6 +38,15 @@ class WorkoutEntryDatabase {
     await batch.commit(noResult: true);
   }
 
+  Future<bool> hasEntries() async {
+    final db = await _db;
+    return (await db.query(
+      'workout_entries',
+      columns: ['id'],
+      limit: 1,
+    )).isNotEmpty;
+  }
+
   /// Aggregierte Einträge für den Progress-Screen.
   Future<List<WorkoutEntry>> getAggregatedEntries() async {
     final db = await _db;
@@ -44,6 +54,26 @@ class WorkoutEntryDatabase {
       'workout_entries',
       orderBy: 'timestamp DESC, id DESC',
     );
+
+    if (rows.isEmpty) return const [];
+    // One batch for names and completion flags, including occurrence copies
+    // that aren't shown as reusable workout templates in the library.
+    final snapshots = <String, (String, bool)?>{};
+    for (final row in await db.query(
+      'activity_sessions',
+      columns: ['name_snapshot', 'source_local_id', 'selection_snapshot'],
+      where:
+          "source='manual' AND status='completed' AND instr(selection_snapshot,'entryTimestamp')>0",
+    )) {
+      final values = _selection(row);
+      final stamp = values['entryTimestamp'];
+      if (stamp is! int) continue;
+      final key = '${row['source_local_id']}|$stamp';
+      snapshots[key] =
+          snapshots.containsKey(key)
+              ? null
+              : (row['name_snapshot'] as String, values['partial'] == true);
+    }
 
     // Gruppieren nach (workoutId, timestamp)
     final grouped = <String, List<Map<String, Object?>>>{};
@@ -114,6 +144,8 @@ class WorkoutEntryDatabase {
       result.add(
         WorkoutEntry(
           id: pickId ?? ts, // Fallback
+          nameSnapshot: snapshots[key]?.$1,
+          partial: snapshots[key]?.$2 ?? false,
           workoutId: workoutId,
           date: DateTime.fromMillisecondsSinceEpoch(ts),
           results: resultsMap,
@@ -213,17 +245,61 @@ class WorkoutEntryDatabase {
     );
   }
 
+  static Map<String, dynamic> _selection(Map<String, Object?> row) {
+    final raw = row['selection_snapshot'];
+    if (raw is String) {
+      try {
+        final value = jsonDecode(raw);
+        if (value is Map<String, dynamic>) return value;
+      } on FormatException {
+        // A corrupt legacy snapshot must not be used to identify a recording.
+      }
+    }
+    return const {};
+  }
+
   /// Löscht alle Zeilen einer Session (identifiziert durch workoutId + timestamp).
   Future<int> deleteEntry({
     required int workoutId,
     required int timestamp,
   }) async {
     final db = await _db;
-    return db.delete(
-      'workout_entries',
-      where: 'workoutId = ? AND timestamp = ?',
-      whereArgs: [workoutId, timestamp],
-    );
+    return db.transaction((tx) async {
+      final deleted = await tx.delete(
+        'workout_entries',
+        where: 'workoutId = ? AND timestamp = ?',
+        whereArgs: [workoutId, timestamp],
+      );
+      if (deleted == 0) return 0;
+      // Only a durable bridge identifies a matching activity. Never guess based
+      // on day or template alone, especially when older workouts were imported.
+      final matches = <String>[];
+      for (final row in await tx.query(
+        'activity_sessions',
+        columns: ['id', 'selection_snapshot'],
+        where:
+            "source_local_id=? AND source='manual' AND status='completed' AND selection_snapshot IS NOT NULL",
+        whereArgs: ['$workoutId'],
+      )) {
+        if (_selection(row)['entryTimestamp'] == timestamp) {
+          matches.add(row['id'] as String);
+        }
+      }
+      if (matches.length == 1) {
+        await tx.delete(
+          'strength_session_links',
+          where: 'session_id=?',
+          whereArgs: matches,
+        );
+        await tx.update(
+          'activity_sessions',
+          {'status': 'discarded'},
+          where: 'id=?',
+          whereArgs: matches,
+        );
+      }
+      return deleted;
+    });
   }
 
   /// Löscht alle workout_entries-Zeilen für eine bestimmte Übung.

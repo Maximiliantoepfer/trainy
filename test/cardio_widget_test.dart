@@ -560,7 +560,7 @@ void main() {
         CardioSummaryScreen(runtime: watch, snapshot: snapshot),
         provider: provider,
       );
-      expect(find.text('Vorzeitig beendet'), findsOneWidget);
+      expect(find.text('Teilweise absolviert'), findsOneWidget);
       expect(find.text('Locker'), findsOneWidget);
       expect(find.text('Lokal gespeichert'), findsOneWidget);
       expect(find.byType(Slider), findsNothing);

@@ -36,7 +36,9 @@ class CardioProvider extends ChangeNotifier {
         await _load();
       }).whenComplete(() => _healthSync = null);
   Future<void> onAppResumed() async {
-    await load();
+    final before = revision;
+    if (_nativeRecorder) await poll();
+    if (revision == before) await load();
     await syncHealth();
   }
 
@@ -87,14 +89,14 @@ class CardioProvider extends ChangeNotifier {
     }
   }
 
-  Future<void> _load() async {
+  Future<void> _load({bool deferHistory = false}) async {
     final epoch = ++_loadEpoch;
     ++_recommendationEpoch;
     try {
       final nextProfile = await repository.profile();
       final nextWorkouts = await repository.workouts();
       final nextOccurrences = await repository.occurrences();
-      final nextHistory = await repository.history();
+      final nextHistory = deferHistory ? history : await repository.history();
       final automatic =
           nextProfile.planning.adaptationHistory
               .where(
@@ -133,9 +135,15 @@ class CardioProvider extends ChangeNotifier {
                     ),
               )
               .firstOrNull;
-      error = null;
+      if (!_saveFailed && _pendingAck == null) error = null;
       loaded = true;
       revision++;
+      if (deferHistory) {
+        recommendation = null;
+        _notify();
+        unawaited(_read(() => _loadHistory(epoch)));
+        return;
+      }
       await _refreshRecommendations(notify: false);
     } catch (e) {
       if (epoch != _loadEpoch || _disposed) return;
@@ -143,6 +151,23 @@ class CardioProvider extends ChangeNotifier {
     }
     if (epoch != _loadEpoch || _disposed) return;
     _notify();
+  }
+
+  // Only for cold startup. A save, import or newer refresh owns its own
+  // history and must never be replaced by this earlier snapshot.
+  Future<void> _loadHistory(int epoch) async {
+    try {
+      final rows = await repository.history();
+      if (_disposed || epoch != _loadEpoch) return;
+      history = rows;
+      revision++;
+      _notify();
+      if (occurrences.isNotEmpty) await _refreshRecommendations();
+    } catch (e) {
+      if (_disposed || epoch != _loadEpoch) return;
+      error = e;
+      _notify();
+    }
   }
 
   /// Completion, feedback, accepted imports and profile edits all call load().
@@ -181,22 +206,23 @@ class CardioProvider extends ChangeNotifier {
     if (notify) _notify();
   }
 
-  Future<void> initialize() async {
-    await load();
-    if (kIsWeb ||
-        ![
-          TargetPlatform.android,
-          TargetPlatform.iOS,
-        ].contains(defaultTargetPlatform)) {
-      return;
+  bool get _nativeRecorder =>
+      !kIsWeb &&
+      [
+        TargetPlatform.android,
+        TargetPlatform.iOS,
+      ].contains(defaultTargetPlatform);
+
+  Future<void> initialize({bool deferHistory = false}) async {
+    final before = revision;
+    if (_nativeRecorder) await poll();
+    if (revision == before) {
+      await _read(() => _load(deferHistory: deferHistory));
     }
+    if (!_nativeRecorder || _disposed || _suspended) return;
     try {
       capabilities =
           jsonDecode(await api.capabilities()) as Map<String, dynamic>;
-      await poll();
-      if (!_suspended && !_disposed) {
-        _timer ??= Timer.periodic(const Duration(seconds: 1), (_) => poll());
-      }
     } catch (e) {
       error = e;
       _notify();
@@ -208,11 +234,13 @@ class CardioProvider extends ChangeNotifier {
   }
 
   Future<void> poll() async {
-    if (_polling || _disposed || _suspended) return;
+    if (_disposed || _suspended) return;
+    if (_polling) return _pollDone!.future;
     _polling = true;
     final done = _pollDone = Completer<void>();
+    var retry = false;
     try {
-      final raw = await api.state();
+      var raw = await api.state();
       if (raw == null) {
         _pendingAck = null;
         if (_starting) return;
@@ -222,10 +250,14 @@ class CardioProvider extends ChangeNotifier {
             await repository.cancelStart(row['id'] as String);
           } else {
             await api.recover(row['runtime_json'] as String);
+            // Restore the paused state before the onboarding gate decides
+            // whether a welcome screen is safe to show.
+            raw = await api.state();
+            retry = raw == null;
             break;
           }
         }
-        return;
+        if (raw == null) return;
       }
       final state = jsonDecode(raw) as Map<String, dynamic>;
       final id = state['sessionId'] as String;
@@ -278,6 +310,7 @@ class CardioProvider extends ChangeNotifier {
       error = null;
       _notify();
     } catch (e) {
+      retry = true;
       if (_saving) {
         _saving = false;
         _saveFailed = true;
@@ -286,7 +319,24 @@ class CardioProvider extends ChangeNotifier {
       _notify();
     } finally {
       _polling = false;
+      _updatePolling(retry: retry);
       done.complete();
+    }
+  }
+
+  void _updatePolling({bool retry = false}) {
+    final needed =
+        active ||
+        _starting ||
+        _saving ||
+        _saveFailed ||
+        _pendingAck != null ||
+        retry;
+    if (needed && !_disposed && !_suspended && _nativeRecorder) {
+      _timer ??= Timer.periodic(const Duration(seconds: 1), (_) => poll());
+    } else {
+      _timer?.cancel();
+      _timer = null;
     }
   }
 
@@ -308,15 +358,8 @@ class CardioProvider extends ChangeNotifier {
 
   void _resumePolling() {
     _suspended = false;
-    if (_disposed ||
-        kIsWeb ||
-        ![
-          TargetPlatform.android,
-          TargetPlatform.iOS,
-        ].contains(defaultTargetPlatform)) {
-      return;
-    }
-    _timer ??= Timer.periodic(const Duration(seconds: 1), (_) => poll());
+    // A restore may introduce an active session even if no timer was running.
+    if (_nativeRecorder && !_disposed) unawaited(poll());
   }
 
   Future<void> discard() async {
@@ -357,11 +400,8 @@ class CardioProvider extends ChangeNotifier {
       await _load();
       return true;
     } finally {
-      if (wasPolling) {
-        _resumePolling();
-      } else {
-        _suspended = false;
-      }
+      _suspended = false;
+      if (wasPolling) _updatePolling();
     }
   }
 
@@ -420,32 +460,11 @@ class CardioProvider extends ChangeNotifier {
       t,
       locale,
     );
-    final messages = {
-      for (final key in [
-        'half',
-        'nearEnd',
-        'slower',
-        'faster',
-        'gpsLost',
-        'paused',
-        'continueEasy',
-      ])
-        key: t(key),
-      'resume': locale.startsWith('de') ? 'Weiter geht’s.' : 'Resuming.',
-      'goalReached': [
-        t('goalReached'),
-        if (workout.cooldown.isNotEmpty)
-          locale.startsWith('de')
-              ? 'Beende die Aufzeichnung, wenn du zum Cool-down wechseln möchtest.'
-              : 'Finish the recording when you are ready for your cool-down.',
-      ].join(' '),
-      'completed':
-          locale.startsWith('de')
-              ? 'Aufzeichnung beendet.'
-              : 'Recording stopped.',
-    };
+    final messages = CardioTraining.recordingMessages(workout, t, locale);
     await poll();
-    if (active || _starting) throw StateError('active_session');
+    if (active || _starting || _saving || _pendingAck != null) {
+      throw StateError('active_session');
+    }
     _starting = true;
     late final String id;
     try {
@@ -486,7 +505,9 @@ class CardioProvider extends ChangeNotifier {
           'cooldown': workout.cooldown.map((s) => s.toJson()).toList(),
         }),
       );
-      _timer ??= Timer.periodic(const Duration(seconds: 1), (_) => poll());
+      // An app-resume read issued during native startup may still be returning
+      // its pre-start state. Read once after it before scheduling active ticks.
+      await _pollDone?.future;
       await poll();
     } catch (_) {
       final saved = await api.state();

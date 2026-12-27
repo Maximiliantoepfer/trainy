@@ -1698,7 +1698,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get addExercisesForProgress => 'Create exercises first to see progress.';
 
   @override
-  String get completeWorkoutForProgress => 'Complete a workout to see progress data.';
+  String get completeWorkoutForProgress => 'Log an exercise to see its progress here.';
 
   @override
   String get selectExercise => 'Select exercise';

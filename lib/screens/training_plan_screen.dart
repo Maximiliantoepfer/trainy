@@ -16,6 +16,7 @@ import '../models/plan_profile_draft.dart';
 import '../widgets/plan_transfer.dart';
 import 'dart:convert';
 import '../providers/progress_provider.dart';
+import '../widgets/session_completion.dart';
 import '../widgets/week_activity_card.dart';
 import '../widgets/trainy_icon.dart';
 import '../services/plan_horizon.dart';
@@ -53,46 +54,47 @@ Future<bool> openPlanSetup(
 }) async {
   final state = context.read<TrainingProgramProvider>();
   final key = 'plan:${plan?.id ?? 'new'}${section == null ? '' : ':$section'}';
+  String? reviewedRevision;
   if (!startFresh) {
     final draft = await state.repository.draft(key);
     if (!context.mounted) return false;
     if (draft != null) {
       final id = plan?.id ?? (draft['program'] as Map?)?['id'] as String?;
       final baseline = draft['revision'] as String?;
-      final stale =
-          id != null &&
-          baseline != null &&
-          baseline != await state.repository.revision(id);
+      if (id != null && baseline != null) {
+        final current = await state.repository.revision(id);
+        if (!context.mounted) return false;
+        if (baseline != current) {
+          if (!await TrainingPlanSetupScreen.confirmReview(context)) {
+            return false;
+          }
+          reviewedRevision = current;
+        }
+      }
       if (!context.mounted) return false;
-      if (!resume || stale) {
+      // Stale drafts are reconciled inside the editor, including direct entry
+      // from onboarding. Never discard them just to refresh the calendar.
+      if (!resume && reviewedRevision == null) {
         final fresh = await showDialog<bool>(
           context: context,
           builder:
               (c) => AlertDialog(
-                title: Text(
-                  c.planning(stale ? 'editCurrentPlan' : 'resumeProgram'),
-                ),
+                title: Text(c.planning('resumeProgram')),
                 scrollable: true,
                 content: Text(
-                  stale
-                      ? c.planning('draftOutdated')
-                      : [
-                        for (final sport in draft['sports'] as List? ?? [])
-                          c.planning(sport as String),
-                      ].join(' · '),
+                  [
+                    for (final sport in draft['sports'] as List? ?? [])
+                      c.planning(sport as String),
+                  ].join(' · '),
                 ),
                 actions: [
                   TextButton(
-                    onPressed: () => Navigator.pop(c, stale ? null : true),
-                    child: Text(
-                      c.planning(stale ? 'cancel' : 'discardPlanDraft'),
-                    ),
+                    onPressed: () => Navigator.pop(c, true),
+                    child: Text(c.planning('discardPlanDraft')),
                   ),
                   FilledButton(
-                    onPressed: () => Navigator.pop(c, stale),
-                    child: Text(
-                      c.planning(stale ? 'editCurrentPlan' : 'resumeProgram'),
-                    ),
+                    onPressed: () => Navigator.pop(c, false),
+                    child: Text(c.planning('resumeProgram')),
                   ),
                 ],
               ),
@@ -121,6 +123,7 @@ Future<bool> openPlanSetup(
       builder:
           (_) => TrainingPlanSetupScreen(
             existing: plan,
+            reviewedRevision: reviewedRevision,
             initialSection: section,
             startFresh: startFresh,
             refreshRunning: refreshRunning,
@@ -711,7 +714,7 @@ class _TrainingPlanScreenState extends State<TrainingPlanScreen>
                   child: PlanWeekView(
                     key: ValueKey('${p.id}:${dateKey(_date)}:$week'),
                     revision: (
-                      context.watch<ProgressProvider?>()?.entries.length,
+                      context.watch<ProgressProvider?>()?.revision,
                       context.watch<CardioProvider>().revision,
                     ),
                     program: p,
@@ -851,15 +854,15 @@ class _PlanWeekViewState extends State<PlanWeekView> {
     widget.date.day - widget.date.weekday + 1,
   );
   void _reload() {
-    _entries = context.read<TrainingProgramProvider>().repository.weekEntries(
-      widget.program,
-      _monday,
-      DateTime(
-        _monday.year,
-        _monday.month,
-        _monday.day + (widget.todayFirst ? 21 : 7),
-      ),
-    );
+    final store = context.read<TrainingProgramProvider>();
+    _entries =
+        widget.todayFirst
+            ? store.repository.weekEntries(
+              widget.program,
+              _monday,
+              DateTime(_monday.year, _monday.month, _monday.day + 21),
+            )
+            : store.calendarWeek(widget.program, _monday);
     _entries.then((_) {
       if (mounted) widget.onLoaded?.call();
     }, onError: (Object _) {});
@@ -949,7 +952,10 @@ class _PlanWeekViewState extends State<PlanWeekView> {
   }
 
   Future<void> _open(ProgramEntry entry) async {
-    if ((entry.completed || entry.cardio?.status == 'skipped') &&
+    if ((entry.isFree ||
+            entry.completed ||
+            entry.partial ||
+            entry.cardio?.status == 'skipped') &&
         entry.sessionId != null) {
       if (entry.kind == 'running') {
         final rows = await context.read<CardioProvider>().repository.history();
@@ -1046,24 +1052,29 @@ class _PlanWeekViewState extends State<PlanWeekView> {
   }
 
   Widget _planActions(ProgramEntry e) =>
-      e.completed || e.sessionId != null
+      e.completed ||
+              e.sessionId != null ||
+              calendarDays(e.date, DateTime.now()) < 0
           ? const SizedBox.shrink()
-          : Wrap(
-            spacing: 8,
-            children: [
-              for (final action in [
-                'replaceWorkout',
-                if (e.cardio == null && e.workoutId != null)
-                  e.splitSourceId == null ? 'splitSession' : 'undoSplit',
-              ])
-                OutlinedButton(
-                  onPressed: () async {
-                    Navigator.pop(context);
-                    await _actions(e, chosen: action);
-                  },
-                  child: Text(context.strength(action)),
-                ),
-            ],
+          : PopupMenuButton<String>(
+            icon: const Icon(Icons.more_horiz_rounded),
+            onSelected: (action) async {
+              if (!mounted) return;
+              Navigator.pop(context);
+              await _actions(e, chosen: action);
+            },
+            itemBuilder:
+                (_) => [
+                  for (final action in [
+                    'replaceWorkout',
+                    if (e.cardio == null && e.workoutId != null)
+                      e.splitSourceId == null ? 'splitSession' : 'undoSplit',
+                  ])
+                    PopupMenuItem(
+                      value: action,
+                      child: Text(context.strength(action)),
+                    ),
+                ],
           );
 
   Future<void> _commitMove(ProgramEntry e, DateTime date) async {
@@ -1243,11 +1254,46 @@ class _PlanWeekViewState extends State<PlanWeekView> {
     }
   }
 
+  Future<void> _confirmPartial(ProgramEntry entry) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder:
+          (c) => AlertDialog(
+            title: Text(c.completion('confirm')),
+            content: Text(c.completion('confirmHint')),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(c, false),
+                child: Text(MaterialLocalizations.of(c).cancelButtonLabel),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(c, true),
+                child: Text(c.completion('confirm')),
+              ),
+            ],
+          ),
+    );
+    if (ok != true || !mounted) return;
+    final store = context.read<TrainingProgramProvider>();
+    final runs = context.read<CardioProvider>();
+    final failure = _saveFailure();
+    try {
+      await store.repository.confirmPartial(entry);
+      await store.load();
+      if (entry.cardio != null) await runs.load();
+      if (mounted) setState(_reload);
+    } catch (_) {
+      failure();
+    }
+  }
+
   Widget _entry(ProgramEntry e) => PlanWorkoutTile(
     entry: e,
     onTap: () => _open(e),
     onActions:
-        widget.program != null && movablePlanEntry(e)
+        e.partial && !e.completed && !e.isFree
+            ? () => _confirmPartial(e)
+            : widget.program != null && movablePlanEntry(e)
             ? () => _entryMenu(e)
             : null,
     units: context.read<CardioProvider>().profile.units,
@@ -1555,45 +1601,6 @@ class _PlannedCardioScreenState extends State<PlannedCardioScreen> {
         !widget.readOnly &&
         !widget.entry.completed &&
         widget.entry.sessionId == null;
-    Widget routine(
-      String title,
-      List<RoutineStep> steps,
-      IconData icon,
-    ) => Card(
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Icon(icon),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    context.cardio(title),
-                    style: Theme.of(context).textTheme.titleMedium,
-                  ),
-                ),
-                Text(
-                  CardioUnits.clock(
-                    steps.fold<int>(0, (n, s) => n + s.seconds),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 8),
-            for (final step in steps)
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 4),
-                child: Text(
-                  '${step.customName.isEmpty ? context.cardio(step.exercise) : step.customName} · ${CardioUnits.clock(step.seconds)}',
-                ),
-              ),
-          ],
-        ),
-      ),
-    );
     return Scaffold(
       appBar: AppBar(title: Text(_workout.name)),
       bottomNavigationBar:
@@ -1668,7 +1675,12 @@ class _PlannedCardioScreenState extends State<PlannedCardioScreen> {
             const SizedBox(height: 24),
           ],
           if (_workout.warmup.isNotEmpty) ...[
-            routine('warmup', _workout.warmup, Icons.wb_sunny_outlined),
+            cardioRoutinePreview(
+              context,
+              'warmup',
+              _workout.warmup,
+              Icons.wb_sunny_outlined,
+            ),
             const SizedBox(height: 16),
           ],
           Text(
@@ -1682,7 +1694,7 @@ class _PlannedCardioScreenState extends State<PlannedCardioScreen> {
               child: Card(
                 child: ListTile(
                   title: Text(
-                    '${step.repeat > 1 ? '${step.repeat} × ' : ''}${step.name.isEmpty ? context.cardio(step.intensity.name) : step.name}',
+                    '${step.repeat > 1 ? '${step.repeat} × ' : ''}${cardioStepLabel(context, step)}',
                   ),
                   subtitle: Text(
                     cardioStepDescription(step, p.profile.units, context),
@@ -1705,7 +1717,12 @@ class _PlannedCardioScreenState extends State<PlannedCardioScreen> {
             ),
           if (_workout.cooldown.isNotEmpty) ...[
             const SizedBox(height: 8),
-            routine('cooldown', _workout.cooldown, Icons.nights_stay_outlined),
+            cardioRoutinePreview(
+              context,
+              'cooldown',
+              _workout.cooldown,
+              Icons.nights_stay_outlined,
+            ),
           ],
           if (_error != null)
             PlanError(

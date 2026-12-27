@@ -32,6 +32,33 @@ class _Exercises extends ExerciseProvider {
 
 class _PlanStore extends TrainingProgramRepository {
   int writes = 0;
+  final monday = DateTime(2035, 1, 1);
+  @override
+  Future<String> revision(String planId) async => 'snapshot';
+  @override
+  Future<List<TrainingProgram>> plans() async => [
+    TrainingProgram(
+      id: 'plan',
+      name: 'A',
+      start: monday,
+      strengthSettings: const {'dailyLimit': 5},
+    ),
+  ];
+  @override
+  Future<List<ProgramEntry>> entries(
+    TrainingProgram p,
+    DateTime from,
+    DateTime to,
+  ) async => [
+    ProgramEntry(
+      id: 'day',
+      planId: 'plan',
+      date: monday,
+      name: 'A',
+      kind: 'strength',
+      workoutId: 'workout',
+    ),
+  ];
   @override
   Future<List<ProgramEntry>> matchingStrengthOccurrences(
     ProgramEntry original,
@@ -140,6 +167,99 @@ void main() {
       expect(await db.rawQuery('PRAGMA foreign_key_check'), isEmpty);
       await db.close();
     });
+
+    test(
+      'a draft changes order, prescription, selection and only chosen dates',
+      () async {
+        final draft = PlannedSessionDraft(setup);
+        final slots = draft.groups.values.singleWhere((s) => s.isNotEmpty);
+        slots.insert(0, slots.removeLast());
+        slots.first.prescription = const StrengthPrescription(
+          sets: 5,
+          minReps: 4,
+          maxReps: 6,
+          restSeconds: 120,
+        );
+        slots.removeLast();
+        slots.add(PlannedSlot.picked(local: v5.exercise(4, 'Row')));
+        slots.add(PlannedSlot.picked(local: v5.exercise(3, 'Press')));
+        final followUp =
+            (await programs.matchingStrengthOccurrences(source)).first;
+        final before = await programs.revision(plan.id);
+        Future<void> save() => programs.replaceStrengthOccurrence(
+          plan,
+          source,
+          source.workoutId!,
+          also: [followUp],
+          createReplacement: (txn) async {
+            await TrainingProgramRepository.requireCurrentCalendar(
+              txn,
+              plan.id,
+              before,
+            );
+            return draft.createReplacement(txn);
+          },
+        );
+        await save();
+        await expectLater(save(), throwsStateError);
+        final updated = await entries();
+        final edited = await launch(updated.first);
+        expect(edited.exerciseIds, [2, 4, 3]);
+        expect(
+          (await launch(
+            updated.firstWhere((e) => e.id == followUp.id),
+          )).exerciseIds,
+          [2, 4, 3],
+        );
+        expect((await launch(updated[1])).exerciseIds, [1, 2]);
+        final first =
+            edited.setup.groups.expand((g) => g.selectedVariant.slots).first;
+        expect(first.isOptional, isTrue);
+        expect(
+          first.prescription!.toJson(),
+          slots.first.prescription!.toJson(),
+        );
+        expect(await db.query('workout_templates'), hasLength(2));
+        expect(
+          (await workouts.workouts())
+              .singleWhere((w) => !w.isOccurrencePart)
+              .exerciseIds,
+          [1, 2],
+        );
+      },
+    );
+
+    test(
+      'calendar conflict detected even if a different appointment was moved',
+      () async {
+        final revision = await programs.revision(plan.id);
+        final other = (await entries())[1];
+        await programs.moveStrength(
+          plan,
+          other,
+          DateTime(2035, 1, 5),
+          future: false,
+        );
+        await expectLater(
+          programs.replaceStrengthOccurrence(
+            plan,
+            source,
+            source.workoutId!,
+            createReplacement: (txn) async {
+              await TrainingProgramRepository.requireCurrentCalendar(
+                txn,
+                plan.id,
+                revision,
+              );
+              return swap.createReplacement(txn);
+            },
+          ),
+          throwsStateError,
+        );
+        expect(await db.query('workout_templates'), hasLength(1));
+        expect((await entries()).first.workoutId, source.workoutId);
+      },
+    );
 
     test(
       'single date changes the actual launch without altering the library or either series',
@@ -344,6 +464,37 @@ void main() {
         await tester.pumpAndSettle();
         expect(store.writes, 0);
         expect(find.text('Squat'), findsOneWidget);
+        await tester.tap(find.text(de ? 'Einheit bearbeiten' : 'Edit session'));
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byTooltip(de ? 'Squat bearbeiten' : 'Edit Squat'),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.text(
+            AppLocalizations.of(tester.element(find.text('Dip')))!.moveDown,
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          tester.getTopLeft(find.text('Dip')).dy,
+          lessThan(tester.getTopLeft(find.text('Squat')).dy),
+        );
+        await tester.tap(find.text('Dip'));
+        await tester.pumpAndSettle();
+        await tester.enterText(find.byType(TextFormField).first, '5');
+        await tester.tap(find.text(de ? 'Speichern' : 'Save'));
+        await tester.pumpAndSettle();
+        expect(find.textContaining('5 ×'), findsOneWidget);
+        await tester.tap(find.text(de ? 'Vorschau' : 'Preview'));
+        await tester.pumpAndSettle();
+        expect(find.textContaining('/ 5 min'), findsOneWidget);
+        await tester.tap(find.text(de ? 'Abbrechen' : 'Cancel'));
+        await tester.pumpAndSettle();
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
+        expect(find.textContaining('5 ×'), findsNothing);
+        expect(store.writes, 0);
         plans.dispose();
         workouts.dispose();
       },

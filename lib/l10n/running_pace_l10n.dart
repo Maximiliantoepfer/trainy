@@ -44,8 +44,8 @@ const _copy = <String, List<String>>{
     'Previous training run. Add its date if you could talk comfortably throughout.',
   ],
   'compare': [
-    'Prüfe die Zeiten. Bei gleicher Strecke sollte der Test schneller als der lockere Lauf sein.',
-    'Check both times. On the same distance the test should be faster than the easy run.',
+    'Prüfe die Zeiten. Umgerechnet ist dein Test nicht schneller als dein lockerer Lauf. Du kannst die Testzeit auch entfernen.',
+    'Check both times. After adjusting for distance, your test is no faster than your easy run. You can also remove the test time.',
   ],
   'otherLegacy': [
     'Der Lauf mit Gehpausen bleibt ohne Tempovorgabe.',

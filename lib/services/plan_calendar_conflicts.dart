@@ -5,16 +5,30 @@ import '../models/training_program.dart';
 class CalendarConflict {
   const CalendarConflict._({
     required this.date,
+    required this.minimumMinutes,
     required this.minutes,
+    required this.shortestLocations,
     required this.limit,
     required this.heavyLegs,
     required this.entries,
   });
 
   final DateTime date;
-  final int minutes, limit;
+  final int minimumMinutes, minutes, limit;
+  final List<String> shortestLocations;
   final bool heavyLegs;
   final List<ProgramEntry> entries;
+
+  bool get fitsAtSomeLocations =>
+      !heavyLegs && minimumMinutes <= limit && minutes > limit;
+  String get durationLabel =>
+      minimumMinutes == minutes ? '$minutes' : '$minimumMinutes–$minutes';
+  String get warningKey =>
+      heavyLegs
+          ? 'mixHeavy'
+          : fitsAtSomeLocations
+          ? 'mixByLocation'
+          : 'mixTooLong';
 }
 
 /// Check the actual calendar after moves and carryovers, independent of the
@@ -41,11 +55,28 @@ abstract final class PlanCalendarConflicts {
         for (final e in entries) e.id: date,
       }).firstOrNull;
 
+  /// Unlike a move, an edit can exceed the budget even on a strength-only day.
+  static CalendarConflict? editedDay(
+    TrainingProgram plan,
+    List<ProgramEntry> entries,
+    ProgramEntry edited,
+    int seconds,
+  ) =>
+      _mixedDays(
+        plan,
+        entries,
+        const {},
+        editedId: edited.id,
+        editedSeconds: seconds,
+      ).firstOrNull;
+
   static Iterable<CalendarConflict> _mixedDays(
     TrainingProgram plan,
     List<ProgramEntry> entries,
-    Map<String, DateTime> moved,
-  ) sync* {
+    Map<String, DateTime> moved, {
+    String? editedId,
+    int? editedSeconds,
+  }) sync* {
     final days = <DateTime, List<ProgramEntry>>{};
     final seen = <String>{};
     const statuses = {'planned', 'active', 'completed'};
@@ -72,13 +103,16 @@ abstract final class PlanCalendarConflicts {
 
     for (final date in days.keys.toList()..sort()) {
       final day = days[date]!;
-      if (!day.any((e) => e.kind == 'running') ||
+      final hasRun = day.any((e) => e.kind == 'running');
+      if ((editedId == null ? !hasRun : !day.any((e) => e.id == editedId)) ||
           !day.any((e) => e.kind == 'strength') ||
           !day.any(_pending)) {
         continue;
       }
 
       var seconds = 0.0;
+      var extraSeconds = 0;
+      final shortest = <String>[];
       var heavyLegs = false;
       final countedStrength = <String>{};
       for (final entry in day) {
@@ -87,19 +121,39 @@ abstract final class PlanCalendarConflicts {
           continue;
         }
         final slot = slots[entry.slotId];
-        if (slot?.legHeavy == true) heavyLegs = true;
+        if (hasRun && slot?.legHeavy == true) heavyLegs = true;
+        if (entry.id == editedId) {
+          seconds += editedSeconds!;
+          continue;
+        }
         // Split parts on this day share one original time allowance.
         if (!countedStrength.add(entry.splitSourceId ?? entry.id)) continue;
         final draft = drafts[entry.slotId];
         final matches = entry.workoutId == null || entry.workoutId == draft?.id;
-        final estimate =
-            matches ? draft?.variants.firstOrNull?.estimatedSeconds : null;
-        seconds += estimate ?? strengthSeconds;
+        // Location is chosen at workout start. Until then every variant is
+        // possible, regardless of which location happened to be listed first.
+        final variants = matches ? draft?.variants : null;
+        if (variants == null || variants.isEmpty) {
+          seconds += strengthSeconds;
+          continue;
+        }
+        final times = [
+          for (final v in variants) (seconds: v.estimatedSeconds, name: v.name),
+        ]..sort((a, b) {
+          final byTime = a.seconds.compareTo(b.seconds);
+          return byTime != 0 ? byTime : a.name.compareTo(b.name);
+        });
+        seconds += times.first.seconds;
+        extraSeconds += times.last.seconds - times.first.seconds;
+        if (times.last.seconds != times.first.seconds) {
+          shortest.add(times.first.name);
+        }
       }
-      final minutes = (seconds / 60).ceil();
       yield CalendarConflict._(
         date: date,
-        minutes: minutes,
+        minimumMinutes: (seconds / 60).ceil(),
+        minutes: ((seconds + extraSeconds) / 60).ceil(),
+        shortestLocations: List.unmodifiable(shortest),
         limit: limit,
         heavyLegs: heavyLegs,
         entries: List.unmodifiable(day),

@@ -13,6 +13,36 @@ class TrainingProgramProvider extends ChangeNotifier {
   Map<String, dynamic>? pendingDraft;
   int _generation = 0;
   bool _disposed = false;
+  _WeekBatch? _pending;
+
+  /// Consecutive weeks mounted together share one calendar snapshot. Never
+  /// retain a completed read across a subsequent edit, refresh or retry.
+  Future<List<ProgramEntry>> calendarWeek(
+    TrainingProgram? plan,
+    DateTime monday,
+  ) async {
+    final end = DateTime(monday.year, monday.month, monday.day + 7);
+    final pending = _pending;
+    final _WeekBatch batch;
+    if (pending != null &&
+        pending.plan == plan &&
+        !pending.to.isBefore(monday) &&
+        !pending.from.isAfter(end)) {
+      batch = pending;
+      if (monday.isBefore(batch.from)) batch.from = monday;
+      if (end.isAfter(batch.to)) batch.to = end;
+    } else {
+      batch = _pending = _WeekBatch(plan, monday, end);
+      batch.entries = Future.microtask(() {
+        if (_pending == batch) _pending = null;
+        return repository.weekEntries(plan, batch.from, batch.to);
+      });
+    }
+    return (await batch.entries)
+        .where((e) => !e.date.isBefore(monday) && e.date.isBefore(end))
+        .toList();
+  }
+
   Future<void> load() async {
     final generation = ++_generation;
     try {
@@ -41,4 +71,11 @@ class TrainingProgramProvider extends ChangeNotifier {
     _disposed = true;
     super.dispose();
   }
+}
+
+class _WeekBatch {
+  _WeekBatch(this.plan, this.from, this.to);
+  final TrainingProgram? plan;
+  DateTime from, to;
+  late final Future<List<ProgramEntry>> entries;
 }

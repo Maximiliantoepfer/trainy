@@ -18,9 +18,11 @@ import '../models/cardio.dart';
 import '../models/workout.dart';
 import '../models/workout_planning.dart';
 import '../providers/workout_provider.dart';
+import '../providers/training_program_provider.dart';
 import '../providers/cardio_provider.dart';
 import '../services/cardio_training.dart';
 import '../widgets/plan_controls.dart';
+import '../widgets/plan_week_setup.dart' show weekdayList;
 import 'exercise_screen.dart';
 import 'workout_detail_screen.dart';
 import 'cardio_editor_screen.dart';
@@ -128,6 +130,25 @@ class _TrainingLibraryScreenState extends State<TrainingLibraryScreen> {
                       w.exerciseIds.any((id) => matches(names[id] ?? ''))),
             )
             .toList();
+    final byName = <String, List<Workout>>{};
+    for (final w in mine) {
+      (byName[workoutQuery(w.name)] ??= []).add(w);
+    }
+    String title(Workout workout) {
+      final matches = byName[workoutQuery(workout.name)]!;
+      return matches.length == 1
+          ? workout.name
+          : '${workout.name} · ${matches.indexOf(workout) + 1}';
+    }
+
+    final current = context.watch<TrainingProgramProvider?>()?.active;
+    final planned = <String, Set<int>>{};
+    if (current != null) {
+      for (final slot in current.currentSlots) {
+        final id = slot.workoutId;
+        if (id != null) (planned[id] ??= {}).add(slot.weekday);
+      }
+    }
     final running =
         cardio.workouts
             .where(
@@ -172,11 +193,6 @@ class _TrainingLibraryScreenState extends State<TrainingLibraryScreen> {
       children: [
         WorkoutSearch(controller: _search, onChanged: () => setState(() {})),
         const SizedBox(height: 8),
-        if (widget.pickWorkout)
-          Text(
-            context.plan(_sport),
-            style: Theme.of(context).textTheme.titleMedium,
-          ),
         if (!widget.pickWorkout)
           Wrap(
             spacing: 6,
@@ -210,9 +226,13 @@ class _TrainingLibraryScreenState extends State<TrainingLibraryScreen> {
           FilledButton.icon(
             onPressed: _create,
             icon: const Icon(Icons.add),
-            label: Text(context.plan('newWorkout')),
+            label: Text(
+              widget.pickWorkout
+                  ? '${context.plan('newWorkout')} · ${context.plan(_sport)}'
+                  : context.plan('newWorkout'),
+            ),
           ),
-        if (hasMine || !searching) ...[
+        if (hasMine) ...[
           const SizedBox(height: 20),
           Text(
             context.plan('ownWorkouts'),
@@ -221,10 +241,14 @@ class _TrainingLibraryScreenState extends State<TrainingLibraryScreen> {
           const SizedBox(height: 10),
         ],
         if (!hasMine && !searching)
-          Text(
-            context.plan('emptyWorkouts'),
-            style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-              color: Theme.of(context).colorScheme.onSurfaceVariant,
+          Padding(
+            padding: const EdgeInsets.only(top: 12),
+            child: Card(
+              child: ListTile(
+                leading: const Icon(Icons.bookmark_border_rounded),
+                title: Text(context.plan('ownWorkouts')),
+                subtitle: Text(context.plan('emptyWorkouts')),
+              ),
             ),
           ),
         if (searching && !hasMine && !hasTemplates)
@@ -245,9 +269,18 @@ class _TrainingLibraryScreenState extends State<TrainingLibraryScreen> {
                       ? Icons.self_improvement
                       : Icons.fitness_center,
                 ),
-                title: Text(w.name),
+                title: Text(title(w)),
                 subtitle: Text(
-                  '${w.exerciseIds.length} ${context.plan('exercises')}',
+                  [
+                    if (planned[w.canonicalId] case final days?)
+                      '${context.planning('inActivePlan')} · ${weekdayList(context, days)}',
+                    '${w.exerciseIds.length} ${context.plan('exercises')}',
+                    if (byName[workoutQuery(w.name)]!.length > 1 &&
+                        w.description.trim().isNotEmpty)
+                      w.description.trim(),
+                  ].join(' · '),
+                  maxLines: 3,
+                  overflow: TextOverflow.ellipsis,
                 ),
                 onTap: () => _strength(w),
                 trailing:
@@ -341,6 +374,10 @@ class _TrainingLibraryScreenState extends State<TrainingLibraryScreen> {
                   ListTile(
                     leading: const TrainyIcon(TrainySymbol.training, size: 22),
                     title: Text(context.plan(code)),
+                    subtitle:
+                        byName.containsKey(workoutQuery(context.plan(code)))
+                            ? Text(context.planning('fromTemplate'))
+                            : null,
                     trailing: const Icon(Icons.chevron_right_rounded),
                     onTap: () async {
                       final workout = await Navigator.push<Workout>(
@@ -658,17 +695,27 @@ class _CardioWorkoutDetailState extends State<CardioWorkoutDetail> {
             '${context.cardio(_workout.sport.name)} · ${context.cardio(_workout.indoor ? 'indoor' : 'outdoor')}',
           ),
           const SizedBox(height: 20),
+          if (effective.warmup.isNotEmpty)
+            cardioRoutinePreview(
+              context,
+              'warmup',
+              effective.warmup,
+              Icons.wb_sunny_outlined,
+            ),
           for (final step in effective.steps)
             ListTile(
               contentPadding: EdgeInsets.zero,
-              title: Text(
-                step.name.isEmpty
-                    ? context.cardio(step.intensity.name)
-                    : step.name,
-              ),
+              title: Text(cardioStepLabel(context, step)),
               subtitle: Text(
                 '${step.repeat > 1 ? '${step.repeat} × ' : ''}${cardioStepDescription(step, p.profile.units, context)}',
               ),
+            ),
+          if (effective.cooldown.isNotEmpty)
+            cardioRoutinePreview(
+              context,
+              'cooldown',
+              effective.cooldown,
+              Icons.nights_stay_outlined,
             ),
           if (widget.template && !_saved)
             OutlinedButton(

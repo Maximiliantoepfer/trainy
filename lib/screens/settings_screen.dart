@@ -127,8 +127,8 @@ class _SettingsScreenState extends State<SettingsScreen>
                   ),
                   const SizedBox(height: 12),
                   Wrap(
-                    spacing: 12,
-                    runSpacing: 12,
+                    spacing: 4,
+                    runSpacing: 4,
                     children: [
                       for (final c in _quickSwatches)
                         _ColorDot(
@@ -633,59 +633,67 @@ class _ColorDot extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return GestureDetector(
-      onTap: onTap,
-      child: SizedBox(
-        width: 36,
-        height: 36,
-        child: Center(
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 200),
-            width: 34,
-            height: 34,
-            decoration: BoxDecoration(
-              color: isCustom ? null : color,
-              gradient:
-                  isCustom
-                      ? LinearGradient(
-                        colors: [
-                          Colors.red,
-                          Colors.orange,
-                          Colors.yellow,
-                          Colors.green,
-                          Colors.blue,
-                          Colors.purple,
-                        ],
-                      )
-                      : null,
-              shape: BoxShape.circle,
-              border:
-                  isSelected
-                      ? Border.all(
-                        color: Theme.of(context).colorScheme.onSurface,
-                        width: 2.5,
-                      )
-                      : Border.all(
-                        color: Theme.of(
-                          context,
-                        ).colorScheme.outlineVariant.withValues(alpha: 0.4),
-                      ),
-            ),
-            child:
+    return Semantics(
+      selected: isSelected,
+      child: IconButton(
+        tooltip:
+            isCustom
+                ? context.l10n.accentColor
+                : '${context.l10n.accentColor} #${color.toARGB32().toRadixString(16).substring(2).toUpperCase()}',
+        onPressed: onTap,
+        padding: const EdgeInsets.all(7),
+        icon: AnimatedContainer(
+          duration:
+              MediaQuery.disableAnimationsOf(context)
+                  ? Duration.zero
+                  : const Duration(milliseconds: 200),
+          width: 34,
+          height: 34,
+          decoration: BoxDecoration(
+            color: isCustom ? null : color,
+            gradient:
                 isCustom
-                    ? const Icon(
-                      Icons.palette_rounded,
-                      size: 18,
-                      color: Colors.white,
-                    )
-                    : isSelected
-                    ? const Icon(
-                      Icons.check_rounded,
-                      size: 18,
-                      color: Colors.white,
+                    ? LinearGradient(
+                      colors: [
+                        Colors.red,
+                        Colors.orange,
+                        Colors.yellow,
+                        Colors.green,
+                        Colors.blue,
+                        Colors.purple,
+                      ],
                     )
                     : null,
+            shape: BoxShape.circle,
+            border:
+                isSelected
+                    ? Border.all(
+                      color: Theme.of(context).colorScheme.onSurface,
+                      width: 2.5,
+                    )
+                    : Border.all(
+                      color: Theme.of(
+                        context,
+                      ).colorScheme.outlineVariant.withValues(alpha: 0.4),
+                    ),
           ),
+          child:
+              isCustom
+                  ? const Icon(
+                    Icons.palette_rounded,
+                    size: 18,
+                    color: Colors.white,
+                  )
+                  : isSelected
+                  ? Icon(
+                    Icons.check_rounded,
+                    size: 18,
+                    color:
+                        color.computeLuminance() > .18
+                            ? Colors.black
+                            : Colors.white,
+                  )
+                  : null,
         ),
       ),
     );

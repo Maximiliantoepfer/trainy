@@ -3,6 +3,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 import 'package:trainy/l10n/generated/app_localizations.dart';
 import 'package:trainy/models/cardio.dart';
+import 'package:trainy/models/plan_profile_changes.dart';
+import 'package:trainy/models/strength_plan.dart';
 import 'package:trainy/models/training_program.dart';
 import 'package:trainy/providers/cardio_provider.dart';
 import 'package:trainy/providers/training_profile_provider.dart';
@@ -50,6 +52,40 @@ class _Cardio extends CardioRepository {
 }
 
 class _Plans extends TrainingProgramRepository {
+  TrainingProgram? current;
+  String version = 'current';
+  int attempts = 0;
+  @override
+  Future<void> initialize() async {}
+  @override
+  Future<List<TrainingProgram>> plans() async => [
+    if (current != null) current!,
+  ];
+  @override
+  Future<String?> activeId() async => current?.id;
+  @override
+  Future<void> save(
+    TrainingProgram program, {
+    PlanProfileChanges? profiles,
+    RunningPlanProposal? running,
+    StrengthPlanProposal? strength,
+    String locale = 'en',
+    Map<String, String> strengthMoves = const {},
+    Map<String, String> strengthReplacements = const {},
+    Set<String> runningEdits = const {},
+    Map<String, DateTime> runningOrigins = const {},
+    DateTime? effectiveFrom,
+    String? expectedRevision,
+    List<ProgramEntry> carryOver = const [],
+    String? draftId,
+    bool manualRunning = false,
+    bool activate = true,
+  }) async {
+    attempts++;
+    if (expectedRevision != version) throw StateError('stale_proposal');
+    current = program;
+  }
+
   final drafts = <String, Map<String, dynamic>>{};
   @override
   Future<Map<String, dynamic>?> draft(String id) async => drafts[id];
@@ -59,7 +95,7 @@ class _Plans extends TrainingProgramRepository {
   @override
   Future<void> clearDraft(String id) async => drafts.remove(id);
   @override
-  Future<String> revision(String planId) async => 'current';
+  Future<String> revision(String planId) async => version;
   @override
   Future<List<ProgramEntry>> entries(
     TrainingProgram p,
@@ -173,6 +209,41 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+  testWidgets('compare a 10 km test with a 5 km conversational run', (
+    tester,
+  ) async {
+    final form = GlobalKey<FormState>();
+    final now = DateTime.now();
+    final profile = AthleteRunningProfile.fromJson({
+      ...runs.value.toJson(),
+      'referenceKind': 'easy',
+      'referenceSeconds': 1800,
+      'referenceDate': now.toIso8601String(),
+      'bestMeters': 10000,
+      'bestSeconds': 4200,
+      'bestDate': now.toIso8601String(),
+    });
+    await tester.pumpWidget(
+      app(
+        Form(
+          key: form,
+          child: SingleChildScrollView(
+            child: RunningReferenceFields(
+              profile: profile,
+              start: now,
+              onChanged: (_) {},
+            ),
+          ),
+        ),
+      ),
+    );
+    expect(form.currentState!.validate(), isFalse);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Prüfe die Zeiten'), findsOneWidget);
+    await tester.enterText(best, '50:00');
+    expect(form.currentState!.validate(), isTrue);
+  });
+
   testWidgets(
     'references are independent, invalid entries block the form and drafts survive',
     (tester) async {
@@ -260,6 +331,35 @@ void main() {
       expect(updated.occurrences.first.id, isNot('expired'));
     },
   );
+  testWidgets('a concurrent change refreshes the draft without committing it', (
+    tester,
+  ) async {
+    final existing = old.copyWith(clearTargetDate: true);
+    plans.current = existing;
+    await edit(tester, existing);
+    await tester.enterText(best, '25:00');
+    await date(tester, test: true);
+    await tap(tester, 'Vorschau');
+    plans.current = existing.copyWith(name: 'Renamed');
+    plans.version = 'after move';
+    await tap(tester, 'Änderungen übernehmen');
+    expect(find.text('Entwurf abgleichen'), findsOneWidget);
+    expect(plans.attempts, 1);
+    await tap(tester, 'Entwurf abgleichen');
+    expect(find.text('Änderungen übernehmen'), findsNothing);
+    expect(tester.widget<TextFormField>(best).controller!.text, '25:00');
+    await tap(tester, 'Vorschau');
+    final draft = plans.drafts['plan:old:running']!;
+    expect(draft['revision'], 'after move');
+    expect(draft['section'], 'preview');
+    expect(draft['program']['name'], 'Renamed');
+    expect(draft['program']['targetSeconds'], 2400);
+    expect(draft['profiles']['values']['running']['bestSeconds'], 1500);
+    expect(plans.attempts, 1);
+    expect(runs.value.bestSeconds, isNull);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('an expired block is renewed even without changing a field', (
     tester,
   ) async {

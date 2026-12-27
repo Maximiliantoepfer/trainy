@@ -22,6 +22,7 @@ Future<StrengthPrescription?> editStrengthPrescription(
             child: SingleChildScrollView(
               child: Column(
                 mainAxisSize: MainAxisSize.min,
+                spacing: 16,
                 children: [
                   for (final field in [
                     'sets',

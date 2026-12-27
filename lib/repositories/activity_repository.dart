@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'package:sqflite/sqflite.dart';
 import '../models/workout_plan.dart';
+import '../models/workout_entry.dart';
+import '../services/workout_entry_database.dart';
 
 import '../services/database_service.dart';
 import '../services/strength_progression.dart';
@@ -260,6 +262,7 @@ class ActivityRepository {
       await txn.insert('activity_sessions', {
         'id': sessionId,
         'source_local_id': '$localWorkoutId',
+        'selection_snapshot': jsonEncode({'explicitLink': true}),
         'workout_id': workoutId,
         'workout_variant_id': workoutVariantId,
         'profile_id': profileId,
@@ -356,7 +359,9 @@ class ActivityRepository {
   ) async {
     await txn.update(
       'activity_sessions',
-      {'selection_snapshot': jsonEncode(selection)},
+      {
+        'selection_snapshot': jsonEncode({...selection, 'explicitLink': true}),
+      },
       where: 'id = ?',
       whereArgs: [sessionId],
     );
@@ -401,16 +406,70 @@ class ActivityRepository {
     }
   }
 
-  Future<void> completeSession(String sessionId, {DateTime? endedAt}) async {
+  Future<void> completeSession(String sessionId, {DateTime? endedAt}) =>
+      finishWorkout(sessionId, endedAt: endedAt);
+
+  Future<void> finishWorkout(
+    String sessionId, {
+    DateTime? endedAt,
+    Map<String, Object?>? completion,
+    WorkoutEntry? entry,
+  }) async {
     final ended = (endedAt ?? DateTime.now()).toUtc().millisecondsSinceEpoch;
     await _database.transaction((txn) async {
+      final values = <String, Object?>{
+        'status': 'completed',
+        'ended_at_utc': ended,
+      };
+      if (completion != null || entry != null) {
+        final row =
+            (await txn.query(
+              'activity_sessions',
+              columns: ['selection_snapshot', 'status', 'source_local_id'],
+              where: 'id=?',
+              whereArgs: [sessionId],
+            )).single;
+        if (entry != null && row['source_local_id'] != '${entry.workoutId}') {
+          throw StateError('session_changed');
+        }
+        // A retry after a successful commit (e.g. a failed screen refresh)
+        // must never append a second set of history rows.
+        if (row['status'] == 'completed') return;
+        final selection =
+            jsonDecode(row['selection_snapshot'] as String? ?? '{}') as Map;
+        values['selection_snapshot'] = jsonEncode({
+          ...selection,
+          ...?completion,
+          if (entry?.sessionId != null) 'legacySessionId': entry!.sessionId,
+          if (entry != null && entry.results.isNotEmpty)
+            'entryTimestamp': entry.date.millisecondsSinceEpoch,
+          'explicitLink': true,
+        });
+      }
       final changed = await txn.update(
         'activity_sessions',
-        {'status': 'completed', 'ended_at_utc': ended},
+        values,
         where: "id = ? AND status IN ('active','completed')",
         whereArgs: [sessionId],
       );
       if (changed != 1) throw StateError('Session not found.');
+      if (entry == null) return;
+      if (entry.sessionId != null) {
+        final count = await txn.update(
+          'workout_sessions',
+          {'completedAt': ended},
+          where: 'id=? AND workoutId=?',
+          whereArgs: [entry.sessionId, entry.workoutId],
+        );
+        if (count != 1) throw StateError('session_changed');
+      }
+      if (entry.results.isNotEmpty) {
+        await WorkoutEntryDatabase.instance.insertEntry(
+          entry,
+          sessionDurationSeconds: entry.durationSeconds!,
+          transaction: txn,
+        );
+      }
     });
   }
 

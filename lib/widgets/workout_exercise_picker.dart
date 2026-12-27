@@ -75,6 +75,7 @@ class WorkoutExercisePicker extends StatefulWidget {
     this.preferredFamily,
     this.single = false,
     this.excludedIds = const {},
+    this.excludedCatalogIds = const {},
     this.selectedReferences,
     this.initialGoal,
   });
@@ -84,6 +85,7 @@ class WorkoutExercisePicker extends StatefulWidget {
   final String? preferredFamily;
   final bool single;
   final Set<int> excludedIds;
+  final Set<String> excludedCatalogIds;
   final List<ExerciseSelectionRef>? selectedReferences;
   final String? initialGoal;
 
@@ -338,7 +340,9 @@ class _WorkoutExercisePickerState extends State<WorkoutExercisePicker> {
                           final catalogId = item.catalog?.definition.id;
                           final id = exercise?.id;
                           final disabled =
-                              id != null && widget.excludedIds.contains(id);
+                              id != null && widget.excludedIds.contains(id) ||
+                              catalogId != null &&
+                                  widget.excludedCatalogIds.contains(catalogId);
                           final selected = _selection.any(
                             (r) =>
                                 (id != null && r.exerciseId == id) ||

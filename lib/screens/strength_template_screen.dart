@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart' show setEquals;
 import 'package:provider/provider.dart';
 import '../l10n/plan_l10n.dart';
+import '../l10n/planning_l10n.dart';
 import '../models/training_profile.dart';
 import '../models/workout_planning.dart';
 import '../providers/exercise_provider.dart';
@@ -44,12 +46,20 @@ class _StrengthTemplateState extends State<StrengthTemplateScreen> {
           preferred = await repo.selectedProfileId();
       if (!mounted) return;
       setState(() {
+        _error = null;
         _profiles = profiles;
         _ready = true;
-        _selectProfile(
-          profiles.where((p) => p.id == preferred).firstOrNull ??
-              profiles.firstOrNull,
-        );
+        final next =
+            profiles.where((p) => p.id == _profile?.id).firstOrNull ??
+            profiles.where((p) => p.id == preferred).firstOrNull ??
+            profiles.firstOrNull;
+        if (_profile == null ||
+            next?.id != _profile?.id ||
+            !setEquals(_profile?.equipmentCodes, next?.equipmentCodes)) {
+          _selectProfile(next);
+        } else {
+          _profile = next;
+        }
       });
     } catch (_) {
       if (mounted) setState(() => _error = 'error');
@@ -206,46 +216,110 @@ class _StrengthTemplateState extends State<StrengthTemplateScreen> {
     body: ListView(
       padding: const EdgeInsets.all(20),
       children: [
-        if (_profiles.isNotEmpty)
-          DropdownButtonFormField<String>(
-            value: _profile?.id,
-            isExpanded: true,
-            decoration: InputDecoration(
-              labelText: context.plan('strengthProfile'),
-            ),
-            items: [
-              for (final p in _profiles)
-                DropdownMenuItem(value: p.id, child: Text(p.name)),
-            ],
-            onChanged:
-                (id) => setState(
-                  () => _selectProfile(_profiles.firstWhere((p) => p.id == id)),
-                ),
-          ),
-        ListTile(
-          title: Text(context.plan('strengthProfile')),
-          trailing: const Icon(Icons.chevron_right),
-          onTap: () async {
-            await Navigator.push(
-              context,
-              MaterialPageRoute(
-                builder:
-                    (_) => const UserTrainingProfileScreen(strengthOnly: true),
+        if (_ready)
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(12, 16, 12, 8),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (_profiles.isNotEmpty) ...[
+                    DropdownButtonFormField<String>(
+                      key: ValueKey(_profile?.id),
+                      value: _profile?.id,
+                      isExpanded: true,
+                      decoration: InputDecoration(
+                        labelText: context.planning('location'),
+                        prefixIcon: const Icon(Icons.place_outlined),
+                      ),
+                      items: [
+                        for (final p in _profiles)
+                          DropdownMenuItem(
+                            value: p.id,
+                            child: Text(
+                              p.name,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                      ],
+                      onChanged:
+                          _busy
+                              ? null
+                              : (id) {
+                                if (id == null || id == _profile?.id) return;
+                                setState(
+                                  () => _selectProfile(
+                                    _profiles.firstWhere((p) => p.id == id),
+                                  ),
+                                );
+                              },
+                    ),
+                    const SizedBox(height: 4),
+                  ],
+                  TextButton.icon(
+                    icon: Icon(
+                      _profiles.isEmpty
+                          ? Icons.add_rounded
+                          : Icons.edit_outlined,
+                    ),
+                    label: Text(
+                      context.planning(
+                        _profiles.isEmpty ? 'addPlace' : 'managePlaces',
+                      ),
+                    ),
+                    onPressed:
+                        _busy
+                            ? null
+                            : () async {
+                              await Navigator.push(
+                                context,
+                                MaterialPageRoute(
+                                  builder:
+                                      (_) => const UserTrainingProfileScreen(
+                                        strengthOnly: true,
+                                      ),
+                                ),
+                              );
+                              if (mounted) await _load();
+                            },
+                  ),
+                ],
               ),
-            );
-            await _load();
-          },
-        ),
+            ),
+          ),
+        if (!_ready && _error == null) const LinearProgressIndicator(),
         if (_ready) ...[
-          for (final e in _exercises.where((e) => !e.extra)) _row(e),
+          const SizedBox(height: 12),
+          for (final e in _exercises.where((e) => !e.extra))
+            Padding(padding: const EdgeInsets.only(bottom: 8), child: _row(e)),
           ExpansionTile(
             title: Text(context.plan('extras')),
             children: [
-              for (final e in _exercises.where((e) => e.extra)) _row(e),
+              for (final e in _exercises.where((e) => e.extra))
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: _row(e),
+                ),
             ],
           ),
         ],
-        if (_error != null) Text(context.plan(_error!)),
+        if (_error != null)
+          Card(
+            child: ListTile(
+              leading: const Icon(Icons.error_outline_rounded),
+              title: Text(context.plan(_error!)),
+              trailing: IconButton(
+                tooltip: context.plan('retry'),
+                icon: const Icon(Icons.refresh_rounded),
+                onPressed:
+                    _busy
+                        ? null
+                        : _error == 'savingError'
+                        ? _save
+                        : _load,
+              ),
+            ),
+          ),
       ],
     ),
   );
