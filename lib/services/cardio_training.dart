@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 import 'cardio_speech.dart';
+import 'running_assessment.dart';
 import 'running_plan_engine.dart';
 import 'running_fitness.dart';
 import 'running_rules.dart';
@@ -43,7 +44,9 @@ abstract final class CardioTraining {
       );
       if (workout.sport == CardioSport.running && s.primaryTarget == 'pace') {
         String pace(double speed) => CardioSpeech.pace(speed, units, locale);
-        if (s.maxSpeed != null && s.minSpeed == null) {
+        if (s.minSpeed != null && s.maxSpeed == s.minSpeed) {
+          target = pace(s.minSpeed!);
+        } else if (s.maxSpeed != null && s.minSpeed == null) {
           target = '${t('notFaster')} ${pace(s.maxSpeed!)}';
         } else if (s.maxSpeed == null && s.minSpeed != null) {
           target = '${t('notSlower')} ${pace(s.minSpeed!)}';
@@ -52,13 +55,18 @@ abstract final class CardioTraining {
               '${pace(s.maxSpeed!)} ${german ? 'bis' : 'to'} ${pace(s.minSpeed!)}';
         }
       }
+      if (workout.sport == CardioSport.running &&
+          s.primaryTarget == 'effort' &&
+          s.needsPerformanceTest) {
+        target = german ? 'Nach Gefühl' : 'By effort';
+      }
+      final manualPace = s.targetSource == 'manual' && s.hasPace;
       final includeTarget =
           !name.contains(target) &&
           s.movement != 'rest' &&
-          (s.movement != 'walk' ||
-              s.targetSource == 'manual' &&
-                  (s.minSpeed != null || s.maxSpeed != null)) &&
-          s.intensity != CardioIntensity.recovery;
+          (manualPace ||
+              (s.movement != 'walk' &&
+                  s.intensity != CardioIntensity.recovery));
       final instruction = "${name.replaceAll(' · ', '. ')}. $duration.";
       return {
         ...s.toJson(),
@@ -91,14 +99,16 @@ abstract final class CardioTraining {
     if (s.primaryTarget == 'heart_rate' && s.minHeartRate != null) {
       return '${s.minHeartRate}–${s.maxHeartRate} bpm';
     }
-    if (s.primaryTarget != 'pace' ||
-        (s.maxSpeed == null && s.minSpeed == null)) {
-      return t(s.intensity.name);
+    if (!s.hasPace) {
+      return s.primaryTarget == 'effort' && s.needsPerformanceTest
+          ? t('effort')
+          : t(s.intensity.name);
     }
     String value(double? speed) =>
         cycling
             ? CardioUnits.speed(speed, units)
             : CardioUnits.pace(speed, units);
+    if (s.maxSpeed == s.minSpeed) return value(s.minSpeed);
     if (s.minSpeed == null) return '${t('notFaster')} ${value(s.maxSpeed)}';
     if (s.maxSpeed == null) return '${t('notSlower')} ${value(s.minSpeed)}';
     return cycling
@@ -128,9 +138,10 @@ abstract final class CardioTraining {
     CardioTranslate t,
   ) {
     final base = template(code, profile, t);
+    final level = RunningAssessment.level(profile);
     final beginner =
-        profile.level == RunningLevel.beginner ||
-        profile.continuousMinutes < 30 ||
+        level == RunningLevel.starting ||
+        level == RunningLevel.beginner ||
         profile.returningAfterBreak;
     final minutes =
         profile.continuousMinutes > 0
@@ -212,6 +223,67 @@ abstract final class CardioTraining {
           .map((e) => RoutineStep(e, seconds: cooling ? 60 : 30))
           .toList();
 
+  static bool isRunWalkStarter(AthleteRunningProfile p) =>
+      p.confirmedAnswers.contains('continuous') &&
+      RunningAssessment.level(p) == RunningLevel.starting;
+
+  static double? _testSpeed(AthleteRunningProfile p, DateTime date) =>
+      isRunWalkStarter(p) ||
+              (p.referenceKind == 'runWalk' && p.bestSeconds == null)
+          ? null
+          : p.fiveKmSpeed(
+            date,
+            maximumAgeDays: RunningRules.bundled.integer('benchmarkDays'),
+          );
+
+  static bool _hasCurrentEasyRun(AthleteRunningProfile p, DateTime date) =>
+      p.referenceKind == 'easy' &&
+      p.easySpeed != null &&
+      AthleteRunningProfile.current(
+        p.referenceDate,
+        date,
+        RunningRules.bundled.integer('benchmarkDays'),
+      );
+
+  /// Dated conversational results and accepted easy training observations
+  /// describe easy running only. Prefer the newer direct observation.
+  static ({double? speed, String source}) _easy(
+    AthleteRunningProfile p,
+    DateTime date,
+    double? test,
+  ) {
+    if (isRunWalkStarter(p)) return (speed: null, source: 'effort');
+    final rules = RunningRules.bundled;
+    final history = p.planning.paceUpdatedAt;
+    final reported = _hasCurrentEasyRun(p, date);
+    final accepted =
+        p.planning.easySpeed != null &&
+        AthleteRunningProfile.current(
+          history,
+          date,
+          rules.integer('historyDays'),
+        );
+    if (accepted && (!reported || history!.isAfter(p.referenceDate!))) {
+      return (speed: p.planning.easySpeed, source: 'easyHistory');
+    }
+    if (reported) return (speed: p.easySpeed, source: 'easyReported');
+    if (test != null) return (speed: test * .8, source: 'benchmark');
+    // Keep an old ordinary training run as a clearly labelled estimate.
+    if ((p.referenceKind == null || p.referenceKind == 'normal') &&
+        p.easySpeed != null &&
+        !p.returningAfterBreak &&
+        (p.referenceDate == null ||
+            AthleteRunningProfile.current(
+              p.referenceDate,
+              date,
+              rules.integer('benchmarkDays'),
+            ))) {
+      final seconds = 1000 / p.easySpeed! * rules.number('normalPaceFactor');
+      return (speed: 1000 / ((seconds / 5).ceil() * 5), source: 'estimated');
+    }
+    return (speed: null, source: 'effort');
+  }
+
   static CardioStep prescribe(
     AthleteRunningProfile profile,
     CardioIntensity intensity, {
@@ -222,67 +294,32 @@ abstract final class CardioTraining {
     DateTime? now,
     CardioSport sport = CardioSport.running,
   }) {
-    final v =
-        sport == CardioSport.running && profile.referenceKind != 'runWalk'
-            ? profile.fiveKmSpeed(
-              now ?? DateTime.now(),
-              maximumAgeDays: RunningRules.bundled.integer('benchmarkDays'),
-            )
-            : null;
+    final date = now ?? DateTime.now();
+    final running = sport == CardioSport.running;
+    final test = running ? _testSpeed(profile, date) : null;
     double? low, high;
-    if (v != null) {
-      final factors = switch (intensity) {
-        CardioIntensity.easy || CardioIntensity.recovery => (.65, .8),
-        CardioIntensity.steady => (.8, .85),
-        CardioIntensity.interval => (.95, 1.0),
-        _ => (.65, .8),
-      };
-      low = v * factors.$1;
-      high = v * factors.$2;
+    var source = 'effort';
+    if (running &&
+        (intensity == CardioIntensity.easy ||
+            intensity == CardioIntensity.recovery)) {
+      final easy = _easy(profile, date, test);
+      high = easy.speed;
+      source = easy.source;
+    } else if (test != null && intensity != CardioIntensity.free) {
+      source = 'benchmark';
       if (intensity == CardioIntensity.threshold) {
         final distance =
             profile.benchmarkMeters *
             math.pow(3600 / profile.benchmarkSeconds!, 1 / 1.06);
         low = distance / 3600 * .97;
         high = distance / 3600 * 1.03;
+      } else if (intensity == CardioIntensity.steady) {
+        low = test * .8;
+        high = test * .85;
+      } else {
+        low = test * .95;
+        high = test;
       }
-    }
-    if (sport == CardioSport.running &&
-        v == null &&
-        profile.easySpeed != null) {
-      // Product heuristic in seconds per kilometre, not a performance prediction.
-      final easy = profile.easySpeed!;
-      final easyPace =
-          ((1000 / easy * RunningRules.bundled.number('normalPaceFactor')) / 5)
-              .ceil() *
-          5.0;
-      switch (intensity) {
-        case CardioIntensity.easy:
-        case CardioIntensity.recovery:
-          high = 1000 / easyPace;
-        case CardioIntensity.steady:
-          low = 1000 / easyPace;
-          high = easy;
-        case CardioIntensity.threshold:
-          low = easy;
-          high = easy * RunningRules.bundled.number('lightSpeedFactor');
-        case CardioIntensity.interval:
-          low = easy;
-          high = easy * RunningRules.bundled.number('lightSpeedFactor');
-        case CardioIntensity.free:
-          break;
-      }
-    }
-    if (intensity == CardioIntensity.easy ||
-        intensity == CardioIntensity.recovery) {
-      low = null;
-      if (sport == CardioSport.running && profile.planning.easySpeed != null) {
-        high = profile.planning.easySpeed;
-      }
-    }
-    if (intensity == CardioIntensity.free) {
-      low = null;
-      high = null;
     }
     final fraction = switch (intensity) {
       CardioIntensity.easy => (.6, .7),
@@ -322,12 +359,7 @@ abstract final class CardioTraining {
                   .$2
               : profile.pulse(fraction.$2),
       primaryTarget: high == null ? 'effort' : 'pace',
-      targetSource:
-          high == null
-              ? 'effort'
-              : v == null
-              ? 'estimated'
-              : 'benchmark',
+      targetSource: source,
       repeat: repeat,
       recoverySeconds: recovery,
       movement:
@@ -349,26 +381,12 @@ abstract final class CardioTraining {
     if (!force && step.targetSource == 'manual') return step;
     var target = prescribe(profile, step.intensity, now: now, sport: sport);
     if (sport == CardioSport.running &&
-        step.intensity == CardioIntensity.steady) {
-      if (step.targetVariant == 'lightInterval' &&
-          !profile.hasRecentBenchmark(
-            now ?? DateTime.now(),
-            maximumAgeDays: RunningRules.bundled.integer('benchmarkDays'),
-          ) &&
-          profile.easySpeed != null) {
-        target = target.copyWith(
-          minSpeed: profile.easySpeed,
-          maxSpeed:
-              profile.easySpeed! *
-              RunningRules.bundled.number('lightSpeedFactor'),
-        );
-      } else if (step.targetVariant == 'progressionMid') {
-        final slow =
-            prescribe(profile, CardioIntensity.easy, now: now).maxSpeed;
-        if (slow != null && target.maxSpeed != null) {
-          target = target.copyWith(maxSpeed: (slow + target.maxSpeed!) / 2);
-        }
-      }
+        step.intensity == CardioIntensity.steady &&
+        step.targetVariant == 'progressionMid') {
+      target = progressionMid(
+        target,
+        prescribe(profile, CardioIntensity.easy, now: now).maxSpeed,
+      );
     }
     return step.copyWith(
       clearTargets: true,
@@ -379,6 +397,61 @@ abstract final class CardioTraining {
       primaryTarget: target.primaryTarget,
       targetSource: target.targetSource,
     );
+  }
+
+  /// Use both bounds of the ramp. Retaining the steady minimum can invert
+  /// the range when a conversational run is slower than the test estimate.
+  static CardioStep progressionMid(CardioStep steady, double? easy) {
+    final upper = steady.maxSpeed;
+    if (easy == null || upper == null || !steady.hasPace) return steady;
+    final lower = math.min(easy, upper);
+    return steady.copyWith(minSpeed: lower, maxSpeed: (lower + upper) / 2);
+  }
+
+  /// A saved workout can contain suggestions issued under older rules.
+  /// Suppress invalid automatic paces before both preview and recording.
+  /// Do not silently add an unconfirmed target to an effort-based step.
+  static CardioWorkout effectiveWorkout(
+    CardioWorkout workout,
+    AthleteRunningProfile profile, {
+    DateTime? now,
+  }) {
+    if (workout.sport != CardioSport.running) return workout;
+    final date = now ?? DateTime.now();
+    final test = _testSpeed(profile, date);
+    final easy = _easy(profile, date, test);
+    bool invalid(CardioStep step) {
+      if (step.targetSource == 'manual' || !step.hasPace) return false;
+      if (step.needsPerformanceTest) {
+        return test == null || step.targetSource != 'benchmark';
+      }
+      if (step.movement != 'run' || step.intensity == CardioIntensity.free) {
+        return true;
+      }
+      // An automatic update replaces one appointment. Other appointments
+      // retain their reported pace as long as that result is still current.
+      return easy.speed == null ||
+          step.targetSource == 'benchmark' && test == null ||
+          step.targetSource == 'easyReported' &&
+              !_hasCurrentEasyRun(profile, date) ||
+          step.targetSource == 'easyHistory' && easy.source != 'easyHistory';
+    }
+
+    if (!workout.steps.any(invalid)) return workout;
+    return CardioWorkout.fromJson({
+      ...workout.toJson(),
+      'steps': [
+        for (final s in workout.steps)
+          (invalid(s)
+                  ? s.copyWith(
+                    clearTargets: true,
+                    primaryTarget: 'effort',
+                    targetSource: 'effort',
+                  )
+                  : s)
+              .toJson(),
+      ],
+    });
   }
 
   static CardioWorkout template(

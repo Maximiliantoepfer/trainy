@@ -12,6 +12,18 @@ extension PlanningL10n on BuildContext {
 }
 
 const _copy = <String, List<String>>{
+  'previewPlan': ['Vorschau', 'Preview'],
+  'activatePlan': ['Plan aktivieren', 'Activate plan'],
+  'draftSaved': ['Entwurf gesichert', 'Draft saved'],
+  'discardPlanDraft': ['Entwurf verwerfen', 'Discard draft'],
+  'currentState': ['Aktueller Stand', 'Current ability'],
+  'myGoal': ['Mein Ziel', 'My goal'],
+  'planSchedule': ['Zeit und Trainingstage', 'Time and training days'],
+  'profilesInPreview': ['Mit dem Plan übernehmen', 'Apply with this plan'],
+  'editOne': ['Für diesen Termin übernehmen', 'Apply to this session'],
+  'draftApply': ['Zur Vorschau hinzufügen', 'Add to preview'],
+  'applySession': ['In Vorschau übernehmen', 'Apply to preview'],
+  'activateSaved': ['Gespeicherten Plan aktivieren?', 'Activate saved plan?'],
   'profile': ['Profil', 'Profile'],
   'homeHelp': [
     'Wähle einen Wochentag, um deine Einheiten zu sehen. Hier kannst du ein Training starten, den Plan öffnen oder frei trainieren.',
@@ -115,9 +127,15 @@ const _copy = <String, List<String>>{
     'Wähle eine kürzere Einheit oder passe die Zeit in „Gesamte Woche“ an.',
     'Choose a shorter session or adjust the time in the weekly plan.',
   ],
+  'choosePlanningMode': [
+    'Wie möchtest du planen?',
+    'How would you like to plan?',
+  ],
+  'profileSaved': ['Profil gespeichert', 'Profile saved'],
+  'reviewPlan': ['Plan prüfen', 'Review plan'],
   'draftOutdated': [
-    'Der Kalender hat sich seit diesem Entwurf geändert. Öffne den aktuellen Stand, damit neue Termine und abgeschlossene Trainings erhalten bleiben.',
-    'The calendar has changed since this draft. Open the latest version to keep new appointments and completed workouts.',
+    'Dein Plan oder dein Profil hat sich geändert. Wenn du den aktuellen Stand öffnest, wird dieser alte Entwurf verworfen.',
+    'Your plan or profile has changed. Opening the latest version will discard this older draft.',
   ],
   'editCurrentPlan': ['Aktuellen Stand öffnen', 'Open latest version'],
   'mixTooLong': [

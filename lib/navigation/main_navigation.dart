@@ -78,10 +78,7 @@ class _MainNavigationState extends State<MainNavigation> {
         onDestinationSelected: _go,
         labelBehavior: NavigationDestinationLabelBehavior.alwaysHide,
         height: 64,
-        indicatorShape: const StadiumBorder(),
-        indicatorColor: Theme.of(
-          context,
-        ).colorScheme.primary.withValues(alpha: .12),
+        indicatorColor: Colors.transparent,
         destinations: [
           NavigationDestination(
             icon: const TrainyIcon(TrainySymbol.home),

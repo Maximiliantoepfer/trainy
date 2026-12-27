@@ -10,7 +10,6 @@ import '../widgets/backup_restore.dart';
 import '../services/settings_database.dart';
 import '../widgets/language_preference_picker.dart';
 import 'training_plan_screen.dart';
-import 'training_plan_setup_screen.dart';
 
 class WelcomeSetupScreen extends StatefulWidget {
   const WelcomeSetupScreen({super.key, this.completeSetup});
@@ -46,14 +45,11 @@ class _WelcomeSetupScreenState extends State<WelcomeSetupScreen> {
       _busy = true;
     });
     try {
-      final saved = await Navigator.push<bool>(
+      final saved = await openPlanSetup(
         context,
-        MaterialPageRoute(
-          builder: (_) => TrainingPlanSetupScreen(startFresh: fresh),
-        ),
+        startFresh: fresh,
+        resume: state.pendingDraft != null,
       );
-      if (!mounted) return;
-      await state.load();
       if (!mounted) return;
       if (saved == true || state.active != null) {
         _busy = false;
@@ -151,20 +147,26 @@ class _WelcomeSetupScreenState extends State<WelcomeSetupScreen> {
                     style: theme.textTheme.bodyLarge,
                   ),
                   const SizedBox(height: 32),
-                  if (state.active != null)
-                    const TrainingPlanCard()
-                  else ...[
+                  if (state.active != null) ...[
+                    const TrainingPlanCard(),
+                    FilledButton(
+                      onPressed: _busy ? null : () => _finish(),
+                      child: Text(context.plan('next')),
+                    ),
+                  ] else ...[
                     FilledButton.icon(
                       onPressed: _busy ? null : () => _plan(),
                       icon: const Icon(Icons.calendar_month_outlined),
                       label: Text(
-                        context.plan(draft ? 'resumePlan' : 'createPlan'),
+                        draft
+                            ? context.planning('resumeProgram')
+                            : context.plan('createPlan'),
                       ),
                     ),
                     if (draft)
                       TextButton(
                         onPressed: _busy ? null : () => _plan(fresh: true),
-                        child: Text(context.planning('newProgram')),
+                        child: Text(context.planning('discardPlanDraft')),
                       ),
                   ],
                   const SizedBox(height: 12),

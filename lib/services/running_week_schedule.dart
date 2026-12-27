@@ -209,6 +209,39 @@ class RunningWeekSchedule {
     return result;
   }
 
+  /// Switching to manual keeps saved appointments and explicit edits only.
+  /// A newly generated slot becomes a manual appointment only if edited.
+  static RunningPlanProposal? manualProposal(
+    RunningPlanProposal? draft,
+    Iterable<ScheduledCardioWorkout> saved,
+    Set<String> edits,
+  ) {
+    if (draft == null || edits.isEmpty) return null;
+    final items = {for (final run in saved) run.id: run};
+    for (final run in draft.occurrences.where((o) => edits.contains(o.id))) {
+      items[run.id] =
+          items.containsKey(run.id)
+              ? run
+              : ScheduledCardioWorkout(
+                id: run.id,
+                planId: run.planId,
+                date: run.date,
+                workout: run.workout,
+                status: run.status,
+                sessionId: run.sessionId,
+                locked: true,
+              );
+    }
+    return RunningPlanProposal(
+      id: draft.id,
+      request: draft.request,
+      baseWeeks: 0,
+      warnings: const [],
+      occurrences:
+          items.values.toList()..sort((a, b) => a.date.compareTo(b.date)),
+    );
+  }
+
   /// Preserve the user's occurrence IDs across repeated previews. Resolve
   /// moves against their original date, never against a new list index.
   static RunningPlanProposal reconcileEdits(

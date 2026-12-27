@@ -5,6 +5,7 @@ import '../l10n/planning_l10n.dart';
 import '../l10n/strength_l10n.dart';
 import '../models/strength_equipment.dart';
 import '../models/training_program.dart';
+import '../models/plan_profile_draft.dart';
 import '../models/training_profile.dart';
 import '../providers/training_profile_provider.dart';
 import '../providers/training_program_provider.dart';
@@ -14,7 +15,8 @@ import '../widgets/profile_question.dart';
 import '../widgets/training_profile_settings_card.dart' show equipmentLabel;
 
 class StrengthProfileScreen extends StatefulWidget {
-  const StrengthProfileScreen({super.key});
+  const StrengthProfileScreen({super.key, this.planDraft});
+  final PlanProfileDraft? planDraft;
   @override
   State<StrengthProfileScreen> createState() => _StrengthProfileScreenState();
 }
@@ -34,7 +36,6 @@ class _StrengthProfileScreenState extends State<StrengthProfileScreen> {
   bool get _gym => _selected.any((p) => p['kind'] == 'gym');
   List<String> get _steps => [
     'level',
-    'goal',
     'places',
     for (var i = 0; i < _selected.length; i++) 'equipment:$i',
     if (_gym && !_novice) 'preference',
@@ -83,10 +84,15 @@ class _StrengthProfileScreenState extends State<StrengthProfileScreen> {
   Future<void> _load() async {
     try {
       final repo = context.read<TrainingProgramProvider>().repository;
-      final user = await repo.userProfile();
+      final user = widget.planDraft?.user ?? await repo.userProfile();
       if (!mounted) return;
       _places = await context.read<TrainingProfileProvider>().profiles();
-      final draft = await repo.draft('strength-profile');
+      final session = widget.planDraft;
+      final draft =
+          session == null
+              ? await repo.draft('strength-profile')
+              : session.answers('strength-profile');
+      if (session != null) _places = session.availablePlaces(_places);
       if (!mounted) return;
       _selected.clear();
       _answers.clear();
@@ -95,7 +101,7 @@ class _StrengthProfileScreenState extends State<StrengthProfileScreen> {
           (user.strengthSetupVersion > 0 ? user.strengthLevel : null);
       _goal =
           draft?['goal'] as String? ??
-          (user.strengthGoal.isEmpty ? null : user.strengthGoal);
+          (user.strengthGoal.isEmpty ? 'generalFitness' : user.strengthGoal);
       _preference =
           draft?['preference'] as String? ??
           (user.strengthPreference.isEmpty ? null : user.strengthPreference);
@@ -103,6 +109,8 @@ class _StrengthProfileScreenState extends State<StrengthProfileScreen> {
       _answers.addAll(
         List<String>.from(draft?['answers'] ?? user.strengthAnswers.toList()),
       );
+      // Retain the compatibility field for plans created before profiles and goals were separated.
+      _answers.add('goal');
       if (draft?['places'] is List) {
         _selected.addAll([
           for (final p in draft!['places']) Map<String, dynamic>.from(p),
@@ -139,8 +147,11 @@ class _StrengthProfileScreenState extends State<StrengthProfileScreen> {
         }
       }
       _name.text = _selected.first['name'] as String;
-      _step = (draft?['version'] == 2 ? (draft?['step'] as int? ?? 0) : 0)
-          .clamp(0, _steps.length - 1);
+      final step = draft?['step'] as int? ?? 0;
+      _step = (draft?['version'] == 2 && step > 0 ? step - 1 : step).clamp(
+        0,
+        _steps.length - 1,
+      );
       setState(() => _ready = true);
     } catch (_) {
       if (mounted) setState(() => _error = 'error');
@@ -151,7 +162,7 @@ class _StrengthProfileScreenState extends State<StrengthProfileScreen> {
     if (!_ready) return;
     final repo = context.read<TrainingProgramProvider>().repository;
     final data = {
-      'version': 2,
+      'version': 3,
       'level': _level,
       'goal': _goal,
       'preference': _preference,
@@ -165,7 +176,8 @@ class _StrengthProfileScreenState extends State<StrengthProfileScreen> {
     };
     _writes = _writes
         .then((_) async {
-          await repo.saveDraft('strength-profile', data);
+          await (widget.planDraft?.remember('strength-profile', data) ??
+              repo.saveDraft('strength-profile', data));
           _failedWrite = false;
         })
         .catchError((Object _) {
@@ -182,7 +194,7 @@ class _StrengthProfileScreenState extends State<StrengthProfileScreen> {
     _persist();
   }
 
-  Future<void> _later() async {
+  Future<void> _later({bool closePlan = false}) async {
     if (_busy) return;
     setState(() => _busy = true);
     _persist();
@@ -192,6 +204,7 @@ class _StrengthProfileScreenState extends State<StrengthProfileScreen> {
       setState(() => _busy = false);
       if (!await confirmUnsavedProfileExit(context) || !mounted) return;
     }
+    if (closePlan) widget.planDraft?.closeRequested = true;
     Navigator.pop(context, false);
   }
 
@@ -199,7 +212,6 @@ class _StrengthProfileScreenState extends State<StrengthProfileScreen> {
     if (_busy || !_form.currentState!.validate()) return;
     final step = _steps[_step];
     if ((step == 'level' && _level == null) ||
-        (step == 'goal' && _goal == null) ||
         (step == 'preference' && _preference == null)) {
       _change(() => _error = 'answerRequired');
       return;
@@ -245,29 +257,32 @@ class _StrengthProfileScreenState extends State<StrengthProfileScreen> {
             updatedAtUtc: DateTime.now().toUtc(),
           ),
       ];
-      for (final p in records) {
-        await places.save(p);
+      final user = widget.planDraft?.user ?? await repo.userProfile();
+      final updated = UserTrainingProfile.fromJson({
+        ...user.toJson(),
+        'strengthLevel': _level,
+        'strengthGoal': _goal,
+        'strengthPreference': _novice ? 'guided' : _preference,
+        'strengthProfileId': records.first.id,
+        'strengthProfileIds': records.map((p) => p.id).toList(),
+        'strengthSetupVersion': 2,
+        'strengthAnswers': _answers.toList(),
+        'interests': {...user.interests, 'strength'}.toList(),
+        'interestsVersion': 1,
+      });
+      if (widget.planDraft case final draft?) {
+        await draft.acceptStrength(updated, records);
+      } else {
+        for (final p in records) {
+          await places.save(p);
+        }
+        await places.completeSetup(
+          profiles: records,
+          preferredProfileId: records.first.id,
+        );
+        await repo.saveUserProfile(updated);
+        await repo.clearDraft('strength-profile');
       }
-      await places.completeSetup(
-        profiles: records,
-        preferredProfileId: records.first.id,
-      );
-      final user = await repo.userProfile();
-      await repo.saveUserProfile(
-        UserTrainingProfile.fromJson({
-          ...user.toJson(),
-          'strengthLevel': _level,
-          'strengthGoal': _goal,
-          'strengthPreference': _novice ? 'guided' : _preference,
-          'strengthProfileId': records.first.id,
-          'strengthProfileIds': records.map((p) => p.id).toList(),
-          'strengthSetupVersion': 2,
-          'strengthAnswers': _answers.toList(),
-          'interests': {...user.interests, 'strength'}.toList(),
-          'interestsVersion': 1,
-        }),
-      );
-      await repo.clearDraft('strength-profile');
       if (mounted) Navigator.pop(context, true);
     } catch (_) {
       if (mounted) setState(() => _error = 'savingError');
@@ -328,8 +343,6 @@ class _StrengthProfileScreenState extends State<StrengthProfileScreen> {
       question:
           step == 'level'
               ? context.planning('level')
-              : step == 'goal'
-              ? context.strength('goalQuestion')
               : step == 'places'
               ? context.strength('placesQuestion')
               : step == 'preference'
@@ -340,8 +353,13 @@ class _StrengthProfileScreenState extends State<StrengthProfileScreen> {
       formKey: _form,
       busy: _busy,
       error: _error,
+      nextLabel:
+          _step == _steps.length - 1 && widget.planDraft != null
+              ? context.planning('next')
+              : null,
       onNext: _next,
       onLater: _later,
+      onClose: widget.planDraft != null ? () => _later(closePlan: true) : null,
       laterLabel: context.strength('skipSport'),
       onBack: () {
         if (_step == 0) {
@@ -363,14 +381,6 @@ class _StrengthProfileScreenState extends State<StrengthProfileScreen> {
               groupValue: _level,
               title: Text(context.planning(value)),
               onChanged: (v) => _change(() => _level = v),
-            ),
-        if (step == 'goal')
-          for (final value in ['generalFitness', 'buildMuscle', 'getStronger'])
-            RadioListTile<String>(
-              value: value,
-              groupValue: _goal,
-              title: Text(context.strength(value)),
-              onChanged: (v) => _change(() => _goal = v),
             ),
         if (step == 'places') ...[
           for (final e

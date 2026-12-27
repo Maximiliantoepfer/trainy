@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:intl/intl.dart';
 
 import '../l10n/running_pace_l10n.dart';
 import '../models/cardio.dart';
@@ -24,68 +25,54 @@ class RunningPaceCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final p = profile;
     final benchmark =
-        p.referenceKind != 'runWalk' &&
+        (p.referenceKind != 'runWalk' || p.bestSeconds != null) &&
         p.hasRecentBenchmark(
           start,
           maximumAgeDays: RunningRules.bundled.integer('benchmarkDays'),
         );
-    final best =
-        benchmark ||
-        p.isMaximal ||
-        p.referenceSeconds == null && p.bestSeconds != null;
-    final distance = best ? p.benchmarkMeters : p.referenceMeters;
-    final seconds = best ? p.benchmarkSeconds : p.referenceSeconds;
-    final kind =
-        best
-            ? 'test'
-            : p.referenceKind == 'runWalk'
-            ? 'walk'
-            : 'normal';
-    final easy =
-        CardioTraining.prescribe(p, CardioIntensity.easy, now: start).maxSpeed;
-    final starter = RunningAssessment.level(p) == RunningLevel.starting;
-    final source =
-        p.planning.easySpeed != null
-            ? 'easyHistory'
-            : benchmark
-            ? 'easyTest'
-            : 'easyEstimate';
-    final details = [
-      if (seconds != null)
+    final locale = Localizations.localeOf(context).toString();
+    String line(String kind, double distance, double seconds, DateTime? date) =>
         [
           context.paceCopy(kind),
-          if (distance != 5000)
-            CardioUnits.distance(
-              distance,
-              p.units,
-              locale: Localizations.localeOf(context).toString(),
-            ),
+          CardioUnits.distance(distance, p.units, locale: locale),
           CardioUnits.clock(seconds),
-          CardioUnits.pace(distance / seconds, p.units),
-        ].join(' · '),
-      if (best && !benchmark) context.paceCopy('outdated'),
+          if (date != null) DateFormat.yMMMd(locale).format(date),
+        ].join(' · ');
+    final easy = CardioTraining.prescribe(p, CardioIntensity.easy, now: start);
+    final starter = RunningAssessment.level(p) == RunningLevel.starting;
+    final source = switch (easy.targetSource) {
+      'benchmark' => 'easyTest',
+      'easyReported' || 'easyHistory' => easy.targetSource,
+      _ => 'easyEstimate',
+    };
+    final details = [
+      if (!p.isMaximal && p.referenceSeconds != null)
+        line(
+          switch (p.referenceKind) {
+            'runWalk' => 'walk',
+            'easy' => 'easyQuestion',
+            _ => 'normal',
+          },
+          p.referenceMeters,
+          p.referenceSeconds!,
+          p.referenceDate,
+        ),
+      if (p.benchmarkSeconds != null) ...[
+        line('test', p.benchmarkMeters, p.benchmarkSeconds!, p.benchmarkDate),
+        if (!benchmark) context.paceCopy('outdated'),
+      ],
       if (starter)
         context.paceCopy('byEffort')
-      else if (easy != null)
-        '${context.paceCopy(source)} · ${CardioUnits.pace(easy, p.units)} ${context.paceCopy('slower')}'
-      else if (seconds == null)
-        context.paceCopy('unknown')
-      else if (!best)
+      else if (easy.maxSpeed != null)
+        '${context.paceCopy(source)} · ${CardioUnits.pace(easy.maxSpeed, p.units)} ${context.paceCopy('slower')}'
+      else if (p.benchmarkSeconds == null)
         context.paceCopy('noTarget'),
     ];
     return Card(
       child: ListTile(
         key: const ValueKey('edit-running-reference'),
         leading: const Icon(Icons.timer_outlined),
-        title: Text(
-          context.paceCopy(
-            seconds == null
-                ? 'optional'
-                : distance == 5000
-                ? 'fiveKm'
-                : 'other',
-          ),
-        ),
+        title: Text(context.paceCopy('times')),
         subtitle: Text(details.join('\n')),
         trailing: const Icon(Icons.chevron_right_rounded),
         onTap: onEdit,

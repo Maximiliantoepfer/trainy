@@ -346,6 +346,31 @@ class CardioEngineTest {
         assertTrue(e.state.getJSONArray("results").getJSONObject(count).getBoolean("continuation"))
         assertFalse(e.state.getJSONArray("results").getJSONObject(count).getBoolean("partial"))
     }
+    @Test fun easyAndRecoveryRespectOnlyExplicitMinimumsAndKeepGpsTolerance() {
+        for (intensity in listOf("easy", "recovery")) {
+            fun corrections(pace: Double, source: String, minimum: Boolean, maximum: Boolean): List<String> {
+                val cues = mutableListOf<String>()
+                val s = step(intensity, 300.0).put("intensity", intensity)
+                    .put("primaryTarget", "pace").put("targetSource", source)
+                if (minimum) s.put("minSpeed", 1000.0 / 330)
+                if (maximum) s.put("maxSpeed", 1000.0 / 330)
+                val e = engine(listOf(s), cues = cues)
+                val speed = 1000.0 / pace
+                for (second in 0..70) {
+                    e.location(52.0 + second * speed / 111195, 13.0, 3.0, speed, second.toDouble(), second * 1000L, .1)
+                    e.tick(second.toDouble())
+                    if (second < 50) assertTrue(cues.isEmpty())
+                }
+                return cues
+            }
+            assertEquals(listOf("faster"), corrections(410.0, "manual", minimum = true, maximum = true))
+            assertEquals(listOf("faster"), corrections(410.0, "manual", minimum = true, maximum = false))
+            assertTrue(corrections(370.0, "manual", minimum = true, maximum = true).isEmpty())
+            assertTrue(corrections(410.0, "manual", minimum = false, maximum = true).isEmpty())
+            assertTrue(corrections(410.0, "easyReported", minimum = true, maximum = true).isEmpty())
+            assertEquals(listOf("slower"), corrections(250.0, "easyReported", minimum = false, maximum = true))
+        }
+    }
     @Test fun easyPaceCapNeverAsksForAccelerationButWarnsWhenTooFast() {
         for (speed in listOf(1.0, 4.0)) {
             val cues = mutableListOf<String>()

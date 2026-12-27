@@ -308,6 +308,7 @@ void main() {
         tester.widget<TextField>(find.byType(TextField).last).controller!.text,
         '20',
       );
+      expect(find.textContaining('2 RIR bedeutet'), findsOneWidget);
       await tester.tap(find.byKey(const ValueKey('weightSuggestion')));
       await tester.pumpAndSettle();
       await tester.enterText(

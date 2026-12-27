@@ -261,7 +261,9 @@ final class CardioEngine {
         if speed <= 0.35 { outsideSince = nil; return }
         let tolerance = rule("paceToleranceSecondsPerKm", 60)
         let fast = high.map { $0 > 0 && 1000 / speed < 1000 / $0 - tolerance } ?? false
-        let slow = !["easy", "recovery"].contains(current["intensity"] as? String ?? "") && (low.map { $0 > 0 && 1000 / speed > 1000 / $0 + tolerance } ?? false)
+        let checkMinimum = current["targetSource"] as? String == "manual" ||
+            !["easy", "recovery"].contains(current["intensity"] as? String ?? "")
+        let slow = checkMinimum && (low.map { $0 > 0 && 1000 / speed > 1000 / $0 + tolerance } ?? false)
         if !fast && !slow { outsideSince = nil; return }
         if outsideSince == nil || outsideTooFast != fast {
             outsideSince = now

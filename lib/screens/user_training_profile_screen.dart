@@ -12,6 +12,9 @@ import 'cardio_profile_screen.dart';
 import 'cardio_health_screen.dart';
 import '../widgets/health_connection_status.dart';
 import 'strength_profile_screen.dart';
+import 'training_plan_screen.dart';
+import 'running_replan_screen.dart';
+import '../l10n/planning_l10n.dart';
 
 class UserTrainingProfileScreen extends StatefulWidget {
   const UserTrainingProfileScreen({
@@ -69,6 +72,55 @@ class _UserTrainingProfileScreenState extends State<UserTrainingProfileScreen> {
     } finally {
       if (mounted) setState(() => _busy = false);
     }
+  }
+
+  Future<void> _editSport(String sport) async {
+    final running = sport == 'running';
+    final saved = await Navigator.push<bool>(
+      context,
+      MaterialPageRoute(
+        builder:
+            (c) =>
+                running
+                    ? CardioProfileScreen(
+                      provider: c.read<CardioProvider>(),
+                      offerReplan: false,
+                    )
+                    : const StrengthProfileScreen(),
+      ),
+    );
+    if (saved != true || !mounted) return;
+    await _load();
+    if (!mounted) return;
+    final plan = context.read<TrainingProgramProvider>().active;
+    final relevant =
+        plan != null &&
+        (running ? plan.hasRunning : plan.strengthSeries.isNotEmpty);
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(context.planning('profileSaved')),
+        action:
+            !relevant
+                ? null
+                : SnackBarAction(
+                  label: context.planning('reviewPlan'),
+                  onPressed: () {
+                    if (!mounted) return;
+                    if (running &&
+                        plan.strengthSettings['manualRunning'] != true) {
+                      Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (_) => RunningReplanScreen(plan: plan),
+                        ),
+                      );
+                    } else {
+                      openPlanSetup(context, plan: plan, section: sport);
+                    }
+                  },
+                ),
+      ),
+    );
   }
 
   @override
@@ -171,32 +223,13 @@ class _UserTrainingProfileScreenState extends State<UserTrainingProfileScreen> {
                             leading: const Icon(Icons.directions_run),
                             title: Text(context.plan('runningProfile')),
                             trailing: const Icon(Icons.chevron_right),
-                            onTap:
-                                () => Navigator.push(
-                                  context,
-                                  MaterialPageRoute(
-                                    builder:
-                                        (_) => CardioProfileScreen(
-                                          provider:
-                                              context.read<CardioProvider>(),
-                                        ),
-                                  ),
-                                ),
+                            onTap: () => _editSport('running'),
                           ),
                           ListTile(
                             leading: const Icon(Icons.fitness_center),
                             title: Text(context.plan('strengthProfile')),
                             trailing: const Icon(Icons.chevron_right),
-                            onTap:
-                                () => Navigator.push(
-                                  context,
-                                  MaterialPageRoute(
-                                    builder:
-                                        (_) => const UserTrainingProfileScreen(
-                                          strengthOnly: true,
-                                        ),
-                                  ),
-                                ),
+                            onTap: () => _editSport('strength'),
                           ),
                         ],
                       ),

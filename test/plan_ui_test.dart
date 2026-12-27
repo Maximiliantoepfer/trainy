@@ -120,7 +120,7 @@ class MemoryPrograms extends TrainingProgramRepository {
   Future<Map<String, dynamic>?> draft(String id) async => drafts[id];
   @override
   Future<void> saveDraft(String id, Map<String, dynamic> data) async {
-    if (failProfileDrafts && id == 'strength-profile') {
+    if (failProfileDrafts && (id == 'strength-profile' || id == 'plan:new')) {
       throw StateError('Storage unavailable');
     }
     drafts[id] = data;
@@ -640,22 +640,28 @@ void main() {
       await tester.tap(find.text('Anfänger'));
       await tester.tap(find.text('Weiter'));
       await tester.pumpAndSettle();
+      expect(find.text('Home Gym'), findsOneWidget);
       expect(
         find.text('Was möchtest du mit Krafttraining erreichen?'),
-        findsOneWidget,
+        findsNothing,
       );
       expect(programs.user.strengthSetupVersion, 0);
-      await tester.tap(find.byTooltip('Diesen Sport später einrichten'));
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      await tester.binding.handlePopRoute();
       await tester.pumpAndSettle();
       expect(programs.user.strengthSetupVersion, 0);
-      expect(programs.drafts['strength-profile']?['step'], 1);
-      // Leaving the profile returns to the selected activity without dropping it.
+      expect(programs.drafts['strength-profile'], isNull);
+      expect(
+        programs
+            .drafts['plan:new']!['profiles']['answers']['strength-profile']['level'],
+        'beginner',
+      );
       expect(find.byType(StrengthProfileScreen), findsNothing);
       expect(find.byType(PlanDayPicker), findsOneWidget);
       await tester.tap(find.text('Weiter'));
       await tester.pumpAndSettle();
       expect(find.byType(StrengthProfileScreen), findsOneWidget);
-      await tester.tap(find.text('Fit bleiben'));
       await tester.tap(find.text('Weiter'));
       await tester.pumpAndSettle();
       expect(find.text('Home Gym'), findsOneWidget);
@@ -670,10 +676,13 @@ void main() {
         find.byType(StrengthProfileScreen),
         matchesGoldenFile('goldens/strength_equipment_dark.png'),
       );
-      await tester.tap(find.text('Profil bestätigen'));
+      await tester.tap(find.text('Weiter'));
       await tester.pumpAndSettle();
-      expect(programs.user.strengthSetupVersion, 2);
-      expect(programs.user.strengthProfileId, 'home');
+      expect(programs.user.strengthSetupVersion, 0);
+      final staged = programs.drafts['plan:new']!['profiles']['values']['user'];
+      expect(staged['strengthSetupVersion'], 2);
+      expect(staged['strengthProfileId'], 'home');
+      expect(find.text('Mein Ziel'), findsOneWidget);
       expect(programs.drafts['strength-profile'], isNull);
       expect(find.byType(CardioProfileScreen), findsNothing);
       expect(tester.takeException(), isNull);
@@ -899,7 +908,7 @@ void main() {
       await plans.load();
       await mount(tester, const WelcomeSetupScreen());
       expect(find.byType(AppearancePicker), findsNothing);
-      expect(find.text('Neu beginnen'), findsOneWidget);
+      expect(find.text('Entwurf verwerfen'), findsOneWidget);
       expect(programs.drafts['plan:new'], isNotNull);
       expect(find.byIcon(Icons.cloud_outlined), findsOneWidget);
       expect(tester.takeException(), isNull);
@@ -1019,8 +1028,6 @@ void main() {
         await tester.tap(find.text(text).first);
       }
 
-      await choose('Tempo verbessern');
-      await next();
       await next();
       expect(find.text('Bitte wähle eine Antwort.'), findsOneWidget);
       await choose('Keine');
@@ -1033,6 +1040,30 @@ void main() {
       );
       await next();
       await choose('3');
+      await next();
+      await tester.enterText(find.byKey(const ValueKey('running-time')), '0');
+      await tester.pumpAndSettle();
+      await next();
+      expect(
+        tester
+            .state<FormFieldState<String>>(
+              find.byKey(const ValueKey('running-time')),
+            )
+            .errorText,
+        contains('Prüfe Strecke'),
+      );
+      await tester.enterText(
+        find.byKey(const ValueKey('running-time')),
+        '32:30',
+      );
+      await tester.pumpAndSettle();
+      final date = find.byKey(const ValueKey('running-date'));
+      await tester.ensureVisible(date);
+      await tester.pumpAndSettle();
+      await tester.tap(date);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('OK'));
+      await tester.pumpAndSettle();
       await next();
       await choose('3×');
       await tester.enterText(
@@ -1055,18 +1086,6 @@ void main() {
       await tester.pumpAndSettle();
       await next();
       await tester.enterText(find.byKey(const ValueKey('longestEffort')), '4');
-      await next();
-      await choose('Referenzzeit');
-      await tester.pumpAndSettle();
-      await tester.enterText(find.byKey(const ValueKey('running-time')), '0');
-      await next();
-      expect(find.textContaining('Zeit über 0'), findsOneWidget);
-      await tester.enterText(
-        find.byKey(const ValueKey('running-time')),
-        '32:30',
-      );
-      await next();
-      await choose('Normaler Trainingslauf');
       await next();
       await choose('Weitere Angaben (optional)');
       await tester.pumpAndSettle();
@@ -1154,7 +1173,7 @@ void main() {
       expect(programs.drafts['plan:new']!['strengthMoves'], {
         'one:2030-03-04': '2030-03-06',
       });
-      expect(find.text('Plan verwenden'), findsOneWidget);
+      expect(find.text('Plan aktivieren'), findsOneWidget);
       await tester.tap(find.byType(SnackBarAction));
       await tester.pumpAndSettle();
       expect(find.text('Termine prüfen'), findsOneWidget);
@@ -1188,8 +1207,8 @@ void main() {
     await tester.tap(find.text('Continue'));
     await tester.pumpAndSettle();
     expect(find.byType(StrengthProfileScreen), findsOneWidget);
-    expect(find.text('Use plan'), findsNothing);
-    await tester.tap(find.byTooltip('Set up this activity later'));
+    expect(find.text('Activate plan'), findsNothing);
+    await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
     expect(programs.user.strengthSetupVersion, 0);
     expect(programs.saved, isEmpty);
@@ -1215,7 +1234,7 @@ void main() {
         await tester.pumpAndSettle();
       }
 
-      for (final answer in ['Tempo verbessern', 'Keine', 'Anfänger']) {
+      for (final answer in ['Keine', 'Anfänger']) {
         await tester.tap(find.text(answer));
         await next();
       }
@@ -1225,6 +1244,11 @@ void main() {
       );
       await next();
       await tester.tap(find.text('2'));
+      await next();
+      final unknown = find.text('Weiß ich nicht');
+      await tester.ensureVisible(unknown);
+      await tester.pumpAndSettle();
+      await tester.tap(unknown);
       await next();
       expect(find.text('Dein Laufprofil'), findsOneWidget);
       expect(find.byKey(const ValueKey('minutesPerSession')), findsNothing);
@@ -1376,8 +1400,8 @@ void main() {
 
     await tap(find.text('Kraft'));
     await tap(find.text('Weiter'));
-    await tap(find.text('Weiter'));
-    expect(find.text('Plan verwenden'), findsOneWidget);
+    await tap(find.text('Vorschau'));
+    expect(find.text('Plan aktivieren'), findsOneWidget);
     for (
       var i = 0;
       i < 5 && find.byType(PlanWorkoutTile).evaluate().isEmpty;
@@ -1404,7 +1428,7 @@ void main() {
     await tap(find.text('Workout bestätigen'));
     expect(count(), before - 1, reason: 'updated in parent draft');
     await tap(find.byType(BackButton));
-    await tap(find.text('Weiter'));
+    await tap(find.text('Vorschau'));
     expect(count(), before - 1, reason: 'back next discarded the change');
   });
   testWidgets('free training from welcome and home keeps one tab bar', (
@@ -1452,6 +1476,67 @@ void main() {
     await tester.pumpAndSettle();
     expect(selectedTab(), 2);
   });
+  for (final dark in [true, false]) {
+    testWidgets(
+      'navigation stays label-free without a selected background (dark=$dark)',
+      (tester) async {
+        await mount(tester, const MainNavigation(), dark: dark);
+        final nav = tester.widget<NavigationBar>(find.byType(NavigationBar));
+        expect(nav.indicatorColor, Colors.transparent);
+        expect(
+          nav.labelBehavior,
+          NavigationDestinationLabelBehavior.alwaysHide,
+        );
+        expect(nav.destinations.length, 4);
+        for (final destination
+            in nav.destinations.cast<NavigationDestination>()) {
+          expect(destination.label, isNotEmpty);
+          expect(destination.selectedIcon, isNotNull);
+        }
+      },
+    );
+  }
+
+  testWidgets('closing an untouched new plan creates no draft', (tester) async {
+    await mount(tester, const WelcomeSetupScreen());
+    await tester.tap(find.text('Trainingsplan erstellen'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(CloseButton));
+    await tester.pumpAndSettle();
+    expect(programs.drafts['plan:new'], isNull);
+    expect(find.text('Trainingsplan erstellen'), findsOneWidget);
+  });
+
+  testWidgets(
+    'closing the nested profile retains only a plan draft and resumes it',
+    (tester) async {
+      await mount(tester, const WelcomeSetupScreen());
+      await tester.tap(find.text('Trainingsplan erstellen'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Kraft'));
+      await tester.tap(find.text('Weiter'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Anfänger'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byType(CloseButton));
+      await tester.pumpAndSettle();
+      expect(find.byType(WelcomeSetupScreen), findsOneWidget);
+      expect(programs.user.strengthSetupVersion, 0);
+      expect(
+        programs
+            .drafts['plan:new']!['profiles']['answers']['strength-profile']['level'],
+        'beginner',
+      );
+      await tester.tap(find.text('Entwurf fortsetzen'));
+      await tester.pumpAndSettle();
+      expect(find.byType(StrengthProfileScreen), findsOneWidget);
+      await tester.tap(find.text('Weiter'));
+      await tester.pumpAndSettle();
+      expect(find.text('Home Gym'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   testWidgets('a failed profile draft can be retried or explicitly discarded', (
     tester,
   ) async {
@@ -1470,18 +1555,26 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(StrengthProfileScreen), findsOneWidget);
     programs.failProfileDrafts = false;
-    await tester.tap(find.byTooltip('Diesen Sport später einrichten'));
+    await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
-    expect(programs.drafts['strength-profile']?['level'], 'beginner');
+    expect(
+      programs
+          .drafts['plan:new']!['profiles']['answers']['strength-profile']['level'],
+      'beginner',
+    );
     await tester.tap(find.text('Weiter'));
     await tester.pumpAndSettle();
     programs.failProfileDrafts = true;
-    await tester.tap(find.byTooltip('Diesen Sport später einrichten'));
+    await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
     await tester.tap(find.text('Verwerfen & fortfahren'));
     await tester.pumpAndSettle();
     expect(find.byType(StrengthProfileScreen), findsNothing);
-    expect(programs.drafts['strength-profile']?['level'], 'beginner');
+    expect(
+      programs
+          .drafts['plan:new']!['profiles']['answers']['strength-profile']['level'],
+      'beginner',
+    );
   });
 
   testWidgets('revisiting a gym profile keeps one gym choice preselected', (
@@ -1505,10 +1598,8 @@ void main() {
       ),
     );
     await mount(tester, const StrengthProfileScreen(), profileStore: store);
-    for (var i = 0; i < 2; i++) {
-      await tester.tap(find.text('Weiter'));
-      await tester.pumpAndSettle();
-    }
+    await tester.tap(find.text('Weiter'));
+    await tester.pumpAndSettle();
     expect(find.text('Home Gym'), findsOneWidget);
     final gym = tester.widget<RadioListTile<String>>(
       find.widgetWithText(RadioListTile<String>, 'Gym'),
@@ -1536,8 +1627,8 @@ void main() {
         };
         await plans.load();
         await mount(tester, const PlanHomeScreen());
-        expect(find.text('Neu beginnen'), findsOneWidget);
-        await tester.tap(find.text('Plan fortsetzen'));
+        expect(find.text('Entwurf verwerfen'), findsOneWidget);
+        await tester.tap(find.text('Entwurf fortsetzen'));
         await tester.pumpAndSettle();
         expect(find.byType(AlertDialog), stale ? findsOneWidget : findsNothing);
         expect(

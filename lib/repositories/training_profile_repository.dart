@@ -101,42 +101,97 @@ class TrainingProfileRepository implements TrainingProfilePreferencesStore {
   });
 
   @override
-  Future<void> save(TrainingProfileRecord profile) => _guard('save', () async {
+  Future<void> save(TrainingProfileRecord profile) => _guard(
+    'save',
+    () => _database.transaction((txn) => _writePlace(txn, profile)),
+  );
+
+  static Future<void> _writePlace(
+    DatabaseExecutor txn,
+    TrainingProfileRecord profile,
+  ) async {
     final name = profile.name.trim();
     if (name.isEmpty) throw ArgumentError.value(name, 'name');
     final invalid = profile.equipmentCodes.difference(equipmentCodes);
     if (invalid.isNotEmpty) {
       throw ArgumentError.value(invalid, 'equipmentCodes');
     }
-    await _database.transaction((txn) async {
-      final values = <String, Object?>{
-        'id': profile.id,
-        'name': name,
-        'is_archived': profile.isArchived ? 1 : 0,
-        'sort_order': profile.sortOrder,
-        'created_at_utc': profile.createdAtUtc.toUtc().millisecondsSinceEpoch,
-        'updated_at_utc': profile.updatedAtUtc.toUtc().millisecondsSinceEpoch,
-      };
-      final updated = await txn.update(
-        'training_profiles_v2',
-        {...values}..remove('created_at_utc'),
-        where: 'id = ?',
-        whereArgs: [profile.id],
-      );
-      if (updated == 0) await txn.insert('training_profiles_v2', values);
-      await txn.delete(
-        'training_profile_equipment',
-        where: 'profile_id = ?',
-        whereArgs: [profile.id],
-      );
-      for (final code in profile.equipmentCodes) {
-        await txn.insert('training_profile_equipment', {
-          'profile_id': profile.id,
-          'equipment_code': code,
-        });
+    final values = <String, Object?>{
+      'id': profile.id,
+      'name': name,
+      'is_archived': profile.isArchived ? 1 : 0,
+      'sort_order': profile.sortOrder,
+      'created_at_utc': profile.createdAtUtc.toUtc().millisecondsSinceEpoch,
+      'updated_at_utc': profile.updatedAtUtc.toUtc().millisecondsSinceEpoch,
+    };
+    final updated = await txn.update(
+      'training_profiles_v2',
+      {...values}..remove('created_at_utc'),
+      where: 'id = ?',
+      whereArgs: [profile.id],
+    );
+    if (updated == 0) await txn.insert('training_profiles_v2', values);
+    await txn.delete(
+      'training_profile_equipment',
+      where: 'profile_id = ?',
+      whereArgs: [profile.id],
+    );
+    for (final code in profile.equipmentCodes) {
+      await txn.insert('training_profile_equipment', {
+        'profile_id': profile.id,
+        'equipment_code': code,
+      });
+    }
+  }
+
+  /// Apply only the locations chosen in this plan. A discarded draft must
+  /// neither change the preferred location nor reactivate an archived one.
+  static Future<void> applyPlanPlaces(
+    DatabaseExecutor txn, {
+    required List<TrainingProfileRecord> places,
+    required List<String> selectedIds,
+    required String? preferredId,
+  }) async {
+    final selected = selectedIds.toSet();
+    if (preferredId == null ||
+        !selected.contains(preferredId) ||
+        selected.length != selectedIds.length ||
+        selected.contains('')) {
+      throw StateError('Invalid location selection');
+    }
+    final active = <String>{};
+    final archived = <String>{};
+    for (final row in await txn.query('training_profiles_v2')) {
+      (row['is_archived'] == 1 ? archived : active).add(row['id'] as String);
+    }
+    final written = <String>{};
+    for (final place in places.where((p) => selected.contains(p.id))) {
+      if (place.isArchived ||
+          archived.contains(place.id) ||
+          !written.add(place.id)) {
+        throw StateError('Invalid location in plan');
       }
-    });
-  });
+      await _writePlace(txn, place);
+      active.add(place.id);
+    }
+    if (!active.containsAll(selected)) {
+      throw StateError('Missing plan location');
+    }
+    await _finishSetup(txn, preferredId);
+  }
+
+  static Future<void> _finishSetup(
+    DatabaseExecutor txn,
+    String preferredProfileId,
+  ) async {
+    await txn.insert('selected_training_profile', {
+      'id': 0,
+      'profile_id': preferredProfileId,
+    }, conflictAlgorithm: ConflictAlgorithm.replace);
+    await txn.update('user_settings', {
+      'profile_setup_state': 'completed',
+    }, where: 'id = 0');
+  }
 
   @override
   Future<void> select(String? profileId) => _guard('select', () async {
@@ -241,13 +296,7 @@ class TrainingProfileRepository implements TrainingProfilePreferencesStore {
         whereArgs: [preferredProfileId],
       );
       if (active.isEmpty) throw StateError('Choose an active profile.');
-      await txn.insert('selected_training_profile', {
-        'id': 0,
-        'profile_id': preferredProfileId,
-      }, conflictAlgorithm: ConflictAlgorithm.replace);
-      await txn.update('user_settings', {
-        'profile_setup_state': 'completed',
-      }, where: 'id = 0');
+      await _finishSetup(txn, preferredProfileId);
     });
   });
 }

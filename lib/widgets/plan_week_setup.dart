@@ -5,6 +5,31 @@ import '../l10n/planning_l10n.dart';
 import '../models/training_program.dart';
 import '../services/running_week_schedule.dart';
 
+class PlanModeChoice extends StatelessWidget {
+  const PlanModeChoice({
+    super.key,
+    required this.manual,
+    required this.onChanged,
+  });
+  final bool manual;
+  final ValueChanged<bool> onChanged;
+
+  @override
+  Widget build(BuildContext context) => Wrap(
+    spacing: 8,
+    children: [
+      for (final own in [false, true])
+        ChoiceChip(
+          label: Text(context.planning(own ? 'planManually' : 'generatePlan')),
+          selected: manual == own,
+          onSelected: (selected) {
+            if (selected) onChanged(own);
+          },
+        ),
+    ],
+  );
+}
+
 class SportScheduleField extends StatelessWidget {
   const SportScheduleField({
     super.key,
@@ -47,21 +72,7 @@ class SportScheduleField extends StatelessWidget {
         ],
       ),
       const SizedBox(height: 4),
-      Wrap(
-        spacing: 8,
-        children: [
-          for (final own in [false, true])
-            ChoiceChip(
-              label: Text(
-                context.planning(own ? 'planManually' : 'generatePlan'),
-              ),
-              selected: manual == own,
-              onSelected: (selected) {
-                if (selected) onManual(own);
-              },
-            ),
-        ],
-      ),
+      PlanModeChoice(manual: manual, onChanged: onManual),
       if (!manual || sport == 'strength') ...[
         const SizedBox(height: 10),
         Text(context.planning('sessionsWeekly')),

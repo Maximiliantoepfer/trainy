@@ -4,7 +4,9 @@ import '../widgets/page_heading.dart';
 import '../widgets/trainy_icon.dart';
 import '../l10n/planning_l10n.dart';
 import '../providers/exercise_provider.dart';
-import '../services/catalog_repository.dart';
+import '../widgets/workout_search.dart';
+import '../l10n/running_editor_l10n.dart';
+import 'running_workout_picker.dart';
 import '../utils/catalog_localization.dart';
 import '../utils/exercise_localization.dart';
 import '../services/strength_templates.dart';
@@ -101,14 +103,15 @@ class _TrainingLibraryScreenState extends State<TrainingLibraryScreen> {
 
   Widget _workouts() {
     final cardio = context.watch<CardioProvider>();
-    final query = _query(_search.text);
+    final query = workoutQuery(_search.text);
     final searching = query.isNotEmpty;
     final exercises = context.watch<ExerciseProvider?>()?.exercises;
     final names = {
       if (searching && exercises != null)
         for (final e in exercises) e.id: displayExerciseName(context, e),
     };
-    bool matches(String value) => !searching || _query(value).contains(query);
+    bool matches(String value) =>
+        !searching || workoutQuery(value).contains(query);
     final mine =
         context
             .watch<WorkoutProvider>()
@@ -133,9 +136,7 @@ class _TrainingLibraryScreenState extends State<TrainingLibraryScreen> {
                   (_sport == 'all' ||
                       (_sport == 'running' && w.sport == CardioSport.running) ||
                       (_sport == 'cardio' && w.sport != CardioSport.running)) &&
-                  (matches(w.name) ||
-                      matches(context.cardio(w.sport.name)) ||
-                      matches(w.routeName ?? '')),
+                  matchesRunningWorkout(context, w, query),
             )
             .toList();
     final templates = [
@@ -169,7 +170,7 @@ class _TrainingLibraryScreenState extends State<TrainingLibraryScreen> {
       keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
       padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
       children: [
-        _LibrarySearch(controller: _search, onChanged: () => setState(() {})),
+        WorkoutSearch(controller: _search, onChanged: () => setState(() {})),
         const SizedBox(height: 8),
         if (widget.pickWorkout)
           Text(
@@ -227,7 +228,7 @@ class _TrainingLibraryScreenState extends State<TrainingLibraryScreen> {
             ),
           ),
         if (searching && !hasMine && !hasTemplates)
-          _NoMatches(
+          NoWorkoutMatches(
             onReset:
                 () => setState(() {
                   _search.clear();
@@ -427,57 +428,6 @@ class _TrainingLibraryScreenState extends State<TrainingLibraryScreen> {
   );
 }
 
-String _query(String value) {
-  final normalized = CatalogRepository.normalizeSearchText(value);
-  return normalized.isEmpty ? value.trim().toLowerCase() : normalized;
-}
-
-class _LibrarySearch extends StatelessWidget {
-  const _LibrarySearch({required this.controller, required this.onChanged});
-  final TextEditingController controller;
-  final VoidCallback onChanged;
-
-  @override
-  Widget build(BuildContext context) => TextField(
-    controller: controller,
-    textInputAction: TextInputAction.search,
-    onChanged: (_) => onChanged(),
-    decoration: InputDecoration(
-      hintText: context.planning('searchWorkouts'),
-      prefixIcon: const Icon(Icons.search_rounded),
-      suffixIcon:
-          controller.text.isEmpty
-              ? null
-              : IconButton(
-                tooltip: context.planning('clearSearch'),
-                icon: const Icon(Icons.close_rounded),
-                onPressed: () {
-                  controller.clear();
-                  onChanged();
-                },
-              ),
-    ),
-  );
-}
-
-class _NoMatches extends StatelessWidget {
-  const _NoMatches({required this.onReset});
-  final VoidCallback onReset;
-  @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.symmetric(vertical: 24),
-    child: Column(
-      children: [
-        Text(context.planning('noResults')),
-        TextButton(
-          onPressed: onReset,
-          child: Text(context.planning('resetSearch')),
-        ),
-      ],
-    ),
-  );
-}
-
 class CardioTemplatePicker extends StatefulWidget {
   const CardioTemplatePicker({super.key, required this.sport, this.activity});
   final String sport;
@@ -500,26 +450,36 @@ class _CardioTemplatePickerState extends State<CardioTemplatePicker> {
     final selected =
         widget.activity ??
         (widget.sport == 'running' ? CardioSport.running : CardioSport.cycling);
-    final query = _query(_search.text);
+    if (selected == CardioSport.running) {
+      return RunningWorkoutPicker(
+        creatingTemplate: true,
+        saveLabel: context.runEdit('saveWorkout'),
+        onSave: (workout) async {
+          await p.repository.saveWorkout(workout);
+          await p.load();
+        },
+      );
+    }
+    final query = workoutQuery(_search.text);
     final chooseSport = widget.sport == 'cardio' && widget.activity == null;
     final sports = CardioSport.values.where(
       (s) =>
           s != CardioSport.running &&
-          _query(context.cardio(s.name)).contains(query),
+          workoutQuery(context.cardio(s.name)).contains(query),
     );
-    final templates = (selected == CardioSport.running
-            ? CardioTraining.templateCodes
-            : ['easySession', 'intervalSession'])
-        .where((code) => _query(context.cardio(code)).contains(query));
+    final templates = [
+      'easySession',
+      'intervalSession',
+    ].where((code) => workoutQuery(context.cardio(code)).contains(query));
     return Scaffold(
       appBar: AppBar(title: Text(context.plan('templates'))),
       body: ListView(
         padding: const EdgeInsets.all(20),
         children: [
-          _LibrarySearch(controller: _search, onChanged: () => setState(() {})),
+          WorkoutSearch(controller: _search, onChanged: () => setState(() {})),
           if (query.isNotEmpty &&
               (chooseSport ? sports.isEmpty : templates.isEmpty))
-            _NoMatches(onReset: () => setState(_search.clear)),
+            NoWorkoutMatches(onReset: () => setState(_search.clear)),
           if (query.isEmpty)
             ListTile(
               title: Text(context.plan('emptyWorkout')),
@@ -533,25 +493,18 @@ class _CardioTemplatePickerState extends State<CardioTemplatePicker> {
                           workout: CardioWorkout(
                             name: context.cardio(selected.name),
                             sport: selected,
-                            steps: [CardioStep(amount: 1800)],
+                            steps: const [],
                           ),
                           units: p.profile.units,
+                          saveLabel: context.runEdit('saveWorkout'),
+                          onSave: (workout) async {
+                            await p.repository.saveWorkout(workout);
+                            await p.load();
+                          },
                         ),
                   ),
                 );
-                if (edited != null) {
-                  try {
-                    await p.repository.saveWorkout(edited);
-                    await p.load();
-                    if (context.mounted) Navigator.pop(context);
-                  } catch (_) {
-                    if (context.mounted) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(content: Text(context.plan('savingError'))),
-                      );
-                    }
-                  }
-                }
+                if (edited != null && context.mounted) Navigator.pop(context);
               },
             ),
           if (chooseSport)
@@ -621,41 +574,64 @@ class _CardioWorkoutDetailState extends State<CardioWorkoutDetail> {
   late CardioWorkout _workout = widget.workout;
   bool _saved = false, _busy = false;
   String? _error;
+
+  Future<void> _store(CardioWorkout value) async {
+    final p = context.read<CardioProvider>();
+    await p.repository.saveWorkout(value);
+    await p.load();
+    if (mounted) {
+      setState(() {
+        _workout = value;
+        _saved = true;
+        _error = null;
+      });
+    }
+  }
+
+  Future<void> _saveTemplate() async {
+    if (_busy || _saved) return;
+    setState(() => _busy = true);
+    try {
+      await _store(
+        CardioTraining.effectiveWorkout(
+          _workout,
+          context.read<CardioProvider>().profile,
+        ),
+      );
+    } catch (_) {
+      if (mounted) setState(() => _error = 'savingError');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   Future<void> _edit() async {
     final p = context.read<CardioProvider>();
-    final value = await Navigator.push<CardioWorkout>(
+    await Navigator.push<CardioWorkout>(
       context,
       MaterialPageRoute(
         builder:
-            (_) =>
-                CardioEditorScreen(workout: _workout, units: p.profile.units),
+            (_) => CardioEditorScreen(
+              workout: CardioTraining.effectiveWorkout(_workout, p.profile),
+              units: p.profile.units,
+              saveLabel: context.runEdit('saveWorkout'),
+              onSave: _store,
+            ),
       ),
     );
-    if (value == null || !mounted) return;
-    try {
-      await p.repository.saveWorkout(value);
-      await p.load();
-      if (mounted) {
-        setState(() {
-          _workout = value;
-          _saved = true;
-        });
-      }
-    } catch (_) {
-      if (mounted) setState(() => _error = 'savingError');
-    }
   }
 
   @override
   Widget build(BuildContext context) {
     final p = context.watch<CardioProvider>();
+    final effective = CardioTraining.effectiveWorkout(_workout, p.profile);
     return Scaffold(
       appBar: AppBar(
         title: Text(_workout.name),
         actions: [
           IconButton(
             tooltip: context.plan('edit'),
-            onPressed: _edit,
+            onPressed: _busy ? null : _edit,
             icon: const Icon(Icons.edit_outlined),
           ),
         ],
@@ -668,7 +644,7 @@ class _CardioWorkoutDetailState extends State<CardioWorkoutDetail> {
                   ? null
                   : () async {
                     setState(() => _busy = true);
-                    await startCardioWorkout(context, _workout);
+                    await startCardioWorkout(context, effective);
                     if (mounted) setState(() => _busy = false);
                   },
           icon: const Icon(Icons.play_arrow),
@@ -682,7 +658,7 @@ class _CardioWorkoutDetailState extends State<CardioWorkoutDetail> {
             '${context.cardio(_workout.sport.name)} · ${context.cardio(_workout.indoor ? 'indoor' : 'outdoor')}',
           ),
           const SizedBox(height: 20),
-          for (final step in _workout.steps)
+          for (final step in effective.steps)
             ListTile(
               contentPadding: EdgeInsets.zero,
               title: Text(
@@ -695,7 +671,10 @@ class _CardioWorkoutDetailState extends State<CardioWorkoutDetail> {
               ),
             ),
           if (widget.template && !_saved)
-            OutlinedButton(onPressed: _edit, child: Text(context.plan('save'))),
+            OutlinedButton(
+              onPressed: _busy ? null : _saveTemplate,
+              child: Text(context.runEdit('saveAsWorkout')),
+            ),
           if (!widget.template || _saved)
             TextButton(
               onPressed: () async {

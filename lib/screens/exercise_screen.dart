@@ -28,9 +28,11 @@ import '../repositories/training_profile_repository.dart';
 import '../l10n/l10n.dart';
 import '../l10n/plan_l10n.dart';
 import '../l10n/cardio_l10n.dart';
+import '../l10n/running_editor_l10n.dart';
 import '../models/cardio.dart';
 import '../providers/cardio_provider.dart';
 import '../services/cardio_training.dart';
+import '../services/running_workout_edit.dart';
 import 'cardio_editor_screen.dart';
 import 'training_library_screen.dart' show CardioWorkoutDetail;
 
@@ -48,6 +50,81 @@ class _ExerciseScreenState extends State<ExerciseScreen>
   CatalogQuery _catalogQuery = const CatalogQuery();
   List<TrainingProfileRecord> _profiles = const [];
   bool _runningOnly = false;
+
+  void _newExercise() {
+    if (!_runningOnly) {
+      _openEditor(context);
+      return;
+    }
+    final athlete = context.read<CardioProvider>().profile;
+    editRunningBlock(
+      context,
+      CardioTraining.prescribe(athlete, CardioIntensity.easy),
+    );
+  }
+
+  Future<void> _blockActions(CardioWorkout block) async {
+    final p = context.read<CardioProvider>();
+    final action = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      builder:
+          (ctx) => SafeArea(
+            child: ListView(
+              shrinkWrap: true,
+              children: [
+                for (final (label, icon, key) in [
+                  (ctx.runEdit('insert'), Icons.add_rounded, 'insert'),
+                  (ctx.cardio('edit'), Icons.edit_outlined, 'edit'),
+                  (ctx.cardio('delete'), Icons.delete_outline, 'delete'),
+                ])
+                  ListTile(
+                    title: Text(label),
+                    leading: Icon(icon),
+                    onTap: () => Navigator.pop(ctx, key),
+                  ),
+              ],
+            ),
+          ),
+    );
+    if (action == null || !mounted) return;
+    final current = CardioTraining.effectiveWorkout(block, p.profile);
+    if (action == 'insert') {
+      await _insertStep(RunningBlock.copy(current), saved: true);
+    } else if (action == 'edit') {
+      await editRunningBlock(context, current.steps.single, blockId: block.id);
+    } else {
+      final remove = await showDialog<bool>(
+        context: context,
+        builder:
+            (ctx) => AlertDialog(
+              title: Text(block.name),
+              content: Text(ctx.runEdit('deleteBlock')),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(ctx),
+                  child: Text(ctx.cardio('cancel')),
+                ),
+                FilledButton(
+                  onPressed: () => Navigator.pop(ctx, true),
+                  child: Text(ctx.cardio('delete')),
+                ),
+              ],
+            ),
+      );
+      if (remove != true || !mounted) return;
+      try {
+        await p.repository.deleteWorkout(block.id);
+        await p.load();
+      } catch (_) {
+        if (mounted) {
+          ScaffoldMessenger.of(
+            context,
+          ).showSnackBar(SnackBar(content: Text(context.plan('savingError'))));
+        }
+      }
+    }
+  }
 
   Future<void> _addRunningBlock(String code) async {
     final p = context.read<CardioProvider?>();
@@ -78,6 +155,11 @@ class _ExerciseScreenState extends State<ExerciseScreen>
       ),
     );
     if (step == null || !mounted) return;
+    await _insertStep(step);
+  }
+
+  Future<void> _insertStep(CardioStep step, {bool saved = false}) async {
+    final p = context.read<CardioProvider>();
     final running =
         p.workouts.where((w) => w.sport == CardioSport.running).toList();
     final choice = await showModalBottomSheet<String>(
@@ -90,6 +172,12 @@ class _ExerciseScreenState extends State<ExerciseScreen>
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
+                  if (!saved)
+                    ListTile(
+                      leading: const Icon(Icons.bookmark_border_rounded),
+                      title: Text(c.runEdit('saveBlock')),
+                      onTap: () => Navigator.pop(c, 'block'),
+                    ),
                   ListTile(
                     leading: const Icon(Icons.add),
                     title: Text(c.plan('createWorkout')),
@@ -106,6 +194,10 @@ class _ExerciseScreenState extends State<ExerciseScreen>
           ),
     );
     if (choice == null || !mounted) return;
+    if (choice == 'block') {
+      await editRunningBlock(context, step);
+      return;
+    }
     final old = running.where((w) => w.id == choice).firstOrNull;
     final workout =
         old == null
@@ -118,28 +210,23 @@ class _ExerciseScreenState extends State<ExerciseScreen>
       context,
       MaterialPageRoute(
         builder:
-            (_) => CardioEditorScreen(workout: workout, units: p.profile.units),
+            (_) => CardioEditorScreen(
+              workout: CardioTraining.effectiveWorkout(workout, p.profile),
+              units: p.profile.units,
+              lockSport: true,
+              saveLabel: context.runEdit('saveWorkout'),
+              onSave: (value) async {
+                await p.repository.saveWorkout(value);
+                await p.load();
+              },
+            ),
       ),
     );
     if (edited == null || !mounted) return;
-    try {
-      await p.repository.saveWorkout(edited);
-      await p.load();
-      if (mounted) {
-        await Navigator.push(
-          context,
-          MaterialPageRoute(
-            builder: (_) => CardioWorkoutDetail(workout: edited),
-          ),
-        );
-      }
-    } catch (_) {
-      if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text(context.plan('savingError'))));
-      }
-    }
+    await Navigator.push(
+      context,
+      MaterialPageRoute(builder: (_) => CardioWorkoutDetail(workout: edited)),
+    );
   }
 
   @override
@@ -267,13 +354,27 @@ class _ExerciseScreenState extends State<ExerciseScreen>
         LibraryExerciseItem.custom(exercise),
     ];
     if (_runningOnly) libraryItems.clear();
-    final runningBlocks =
+    final cardio = context.watch<CardioProvider?>();
+    final showRunning =
         (_runningOnly ||
-                    _catalogQuery.goalCode == null ||
-                    _catalogQuery.goalCode == 'cardio') &&
-                _catalogQuery.source != ExerciseSourceFilter.custom &&
-                _catalogQuery.profileId == null &&
-                context.read<CardioProvider?>() != null
+            _catalogQuery.goalCode == null ||
+            _catalogQuery.goalCode == 'cardio') &&
+        _catalogQuery.profileId == null &&
+        cardio != null;
+    final savedBlocks =
+        showRunning && _catalogQuery.source != ExerciseSourceFilter.standard
+            ? cardio.runningBlocks
+                .where(
+                  (w) => CatalogRepository.normalizeSearchText(
+                    '${w.name} ${context.cardio(w.steps.single.intensity.name)} ${context.plan('running')}',
+                  ).contains(normalizedQuery),
+                )
+                .toList()
+            : <CardioWorkout>[];
+    final newLabel =
+        _runningOnly ? context.runEdit('newBlock') : context.l10n.newExercise;
+    final runningBlocks =
+        showRunning && _catalogQuery.source != ExerciseSourceFilter.custom
             ? ['easy', 'steady', 'interval', 'walk', 'recovery']
                 .where(
                   (key) =>
@@ -423,15 +524,15 @@ class _ExerciseScreenState extends State<ExerciseScreen>
                 if (MediaQuery.sizeOf(context).width < 380 ||
                     MediaQuery.textScalerOf(context).scale(14) > 16)
                   IconButton.filledTonal(
-                    tooltip: context.l10n.newExercise,
+                    tooltip: newLabel,
                     icon: const Icon(Icons.add_rounded),
-                    onPressed: () => _openEditor(context),
+                    onPressed: _newExercise,
                   )
                 else
                   TextButton.icon(
                     icon: const Icon(Icons.add_rounded),
-                    onPressed: () => _openEditor(context),
-                    label: Text(context.l10n.newExercise),
+                    onPressed: _newExercise,
+                    label: Text(newLabel),
                   ),
               ],
             ),
@@ -454,7 +555,9 @@ class _ExerciseScreenState extends State<ExerciseScreen>
             child:
                 provider.isLoading
                     ? const Center(child: CircularProgressIndicator())
-                    : libraryItems.isEmpty && runningBlocks.isEmpty
+                    : libraryItems.isEmpty &&
+                        runningBlocks.isEmpty &&
+                        savedBlocks.isEmpty
                     ? _EmptyState(
                       hasQueryOrFilters:
                           _catalogQuery.text.isNotEmpty ||
@@ -463,9 +566,33 @@ class _ExerciseScreenState extends State<ExerciseScreen>
                     )
                     : ListView.separated(
                       padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
-                      itemCount: libraryItems.length + runningBlocks.length,
+                      itemCount:
+                          libraryItems.length +
+                          runningBlocks.length +
+                          savedBlocks.length,
                       separatorBuilder: (_, __) => const SizedBox(height: 8),
-                      itemBuilder: (_, i) {
+                      itemBuilder: (_, index) {
+                        if (index < savedBlocks.length) {
+                          final block = savedBlocks[index];
+                          return _ExerciseRow(
+                            title: block.name,
+                            cover: const Icon(Icons.bookmark_rounded, size: 30),
+                            details: [
+                              Text(
+                                cardioStepDescription(
+                                  CardioTraining.effectiveWorkout(
+                                    block,
+                                    cardio!.profile,
+                                  ).steps.single,
+                                  cardio.profile.units,
+                                  context,
+                                ),
+                              ),
+                            ],
+                            onTap: () => _blockActions(block),
+                          );
+                        }
+                        final i = index - savedBlocks.length;
                         if (i < runningBlocks.length) {
                           final code = runningBlocks[i];
                           return _ExerciseRow(

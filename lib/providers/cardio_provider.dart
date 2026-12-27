@@ -11,6 +11,7 @@ import '../services/data_operation.dart';
 import '../services/running_fitness.dart';
 import '../services/profile_readiness.dart';
 import '../services/running_rules.dart';
+import '../services/running_workout_edit.dart';
 
 class CardioProvider extends ChangeNotifier {
   CardioProvider({CardioRepository? repository, CardioHostApi? api})
@@ -41,6 +42,7 @@ class CardioProvider extends ChangeNotifier {
 
   AthleteRunningProfile profile = const AthleteRunningProfile();
   List<CardioWorkout> workouts = [];
+  List<CardioWorkout> runningBlocks = [];
   List<ScheduledCardioWorkout> occurrences = [];
   List<Map<String, Object?>> history = [];
   Map<String, dynamic>? runtime;
@@ -103,7 +105,8 @@ class CardioProvider extends ChangeNotifier {
           automatic.isEmpty ? null : await repository.activeProgramId();
       if (epoch != _loadEpoch || _disposed) return;
       profile = nextProfile;
-      workouts = nextWorkouts;
+      workouts = nextWorkouts.where((w) => !RunningBlock.isBlock(w)).toList();
+      runningBlocks = nextWorkouts.where(RunningBlock.isBlock).toList();
       occurrences = nextOccurrences;
       history = nextHistory;
       automaticAdjustment =

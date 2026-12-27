@@ -4,6 +4,32 @@ import 'package:trainy/services/running_week_schedule.dart';
 import 'support/confirmed_profiles.dart';
 
 void main() {
+  test(
+    'manual switch keeps saved runs and selected edits, drops untouched suggestions',
+    () {
+      final proposal = RunningPlanGenerator().generate(
+        confirmedRunner({
+          'weekdays': [1, 3, 5],
+        }),
+        RunningPlanRequest(targetMeters: 5000, startDate: DateTime(2030, 1, 7)),
+        (key) => key,
+      );
+      final first = proposal.occurrences.first;
+      final edit = proposal.occurrences[1];
+      expect(RunningWeekSchedule.manualProposal(proposal, [first], {}), isNull);
+      final manual =
+          RunningWeekSchedule.manualProposal(
+            proposal,
+            [first],
+            {first.id, edit.id},
+          )!;
+      expect(manual.occurrences.map((o) => o.id), [first.id, edit.id]);
+      expect(manual.occurrences.last.locked, isTrue);
+      expect(manual.occurrences.last.workout.id, edit.workout.id);
+      expect(proposal.occurrences.length, greaterThan(2));
+    },
+  );
+
   test('quality gets the only suitable day beside Friday leg training', () {
     final days = [2, 4, 6];
     final assignment = RunningWeekSchedule.assign(days, {

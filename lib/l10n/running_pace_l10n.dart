@@ -1,11 +1,59 @@
 import 'package:flutter/widgets.dart';
 
 extension RunningPaceL10n on BuildContext {
+  String paceSource(String source) => paceCopy('source-$source');
   String paceCopy(String key) =>
       _copy[key]![Localizations.localeOf(this).languageCode == 'de' ? 0 : 1];
 }
 
 const _copy = <String, List<String>>{
+  'source-easyReported': ['Gesprächslauf', 'Conversational run'],
+  'source-easyHistory': ['Trainingsdaten', 'Training history'],
+  'source-manual': ['Eigene Vorgabe', 'Custom target'],
+  'source-estimated': ['Geschätzt', 'Estimated'],
+  'source-benchmark': ['Aus Testzeit geschätzt', 'Estimated from test'],
+  'source-effort': ['Nach Gefühl', 'By effort'],
+  'times': ['Deine Laufzeiten', 'Your running times'],
+  'easyQuestion': ['Locker im Gesprächstempo', 'Easy conversational pace'],
+  'bestQuestion': ['Wettkampf oder Test', 'Race or time trial'],
+  'easyHint': [
+    'Beim lockeren Lauf konntest du dich gut unterhalten.',
+    'Use a relaxed run where you could talk comfortably.',
+  ],
+  'bestHint': [
+    'Eine schnelle Zeit hilft bei Intervallen. Du brauchst keinen neuen Test.',
+    'A recent hard effort helps us estimate interval targets. No new test needed.',
+  ],
+  'none': ['Weiß ich nicht', 'I don’t know'],
+  'effortHelp': [
+    'Ohne aktuelle Testzeit läufst du intensive Abschnitte nach Gefühl. Eine eigene Pace kannst du immer festlegen.',
+    'Without a recent race or test, run hard sections by effort. You can always set your own pace.',
+  ],
+  'date': ['Laufdatum wählen', 'Choose run date'],
+  'dateRequired': ['Wähle das Datum des Laufs.', 'Choose the date of the run.'],
+  'distance': ['Strecke', 'Distance'],
+  'different': ['Andere Strecke', 'Other distance'],
+  'use5': ['5 km wählen', 'Use 5 km'],
+  'stale': [
+    'Älter als 90 Tage. Für neue Paces zählt nur ein aktueller Lauf.',
+    'Over 90 days old. Only recent runs inform new targets.',
+  ],
+  'legacy': [
+    'Bisheriger Trainingslauf. Wenn du dich dabei gut unterhalten konntest, ergänze das Datum.',
+    'Previous training run. Add its date if you could talk comfortably throughout.',
+  ],
+  'compare': [
+    'Prüfe die Zeiten. Bei gleicher Strecke sollte der Test schneller als der lockere Lauf sein.',
+    'Check both times. On the same distance the test should be faster than the easy run.',
+  ],
+  'otherLegacy': [
+    'Der Lauf mit Gehpausen bleibt ohne Tempovorgabe.',
+    'The run with walk breaks has no pace target.',
+  ],
+  'easyReported': [
+    'Locker · aus Gesprächslauf',
+    'Easy · from conversational run',
+  ],
   'fiveKm': ['Deine 5-km-Zeit', 'Your 5 km time'],
   'optional': ['5-km-Zeit eintragen (optional)', 'Add a 5 km time (optional)'],
   'other': ['Deine Laufzeit', 'Your running time'],

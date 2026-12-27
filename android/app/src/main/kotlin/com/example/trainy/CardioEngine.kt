@@ -299,7 +299,9 @@ class CardioEngine(val state: JSONObject, private val speak: (String) -> Unit) {
         val pace = 1000 / speed
         val tolerance = rule("paceToleranceSecondsPerKm", 60.0)
         val tooFast = !s.isNull("maxSpeed") && s.optDouble("maxSpeed") > 0 && pace < 1000 / s.getDouble("maxSpeed") - tolerance
-        val tooSlow = s.optString("intensity") !in listOf("easy", "recovery") && !s.isNull("minSpeed") && s.optDouble("minSpeed") > 0 && pace > 1000 / s.getDouble("minSpeed") + tolerance
+        val checkMinimum = s.optString("targetSource") == "manual" || s.optString("intensity") !in listOf("easy", "recovery")
+        val minimum = s.optDouble("minSpeed", 0.0)
+        val tooSlow = checkMinimum && minimum > 0 && pace > 1000 / minimum + tolerance
         if (!tooFast && !tooSlow) { outsideSince = null; return }
         if (outsideSince == null || outsideTooFast != tooFast) {
             outsideSince = now

@@ -25,12 +25,16 @@ extension CardioL10n on BuildContext {
                 ? 'hillsWorkout'
                 : key,
           )
-          : ['notFaster', 'notSlower'].contains(key)
+          : ['notFaster', 'notSlower', 'effort'].contains(key)
           ? l10n.refinementText('k_$key')
           : l10n.cardioText('k_$key');
 }
 
 const _session = <String, List<String>>{
+  'distanceNeedsTime': [
+    'Für diesen Abschnitt fehlt eine Pace. Wähle im Workout eine Dauer oder gib eine eigene Pace an.',
+    'This section has no pace. Edit the workout to set a duration or enter your own pace.',
+  ],
   'routineAudio': ['Ansagen für die Übungen', 'Spoken exercise cues'],
   'listen': ['Hörprobe', 'Play sample'],
   'gpsStart': ['Auf GPS warten', 'Wait for GPS'],

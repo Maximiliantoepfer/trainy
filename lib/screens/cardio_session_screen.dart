@@ -23,7 +23,7 @@ Future<void> startCardioWorkout(
   String? occurrenceId,
 }) async {
   final provider = context.read<CardioProvider>();
-  var workout = original;
+  var workout = CardioTraining.effectiveWorkout(original, provider.profile);
   try {
     if (provider.active) {
       await Navigator.of(
@@ -33,6 +33,12 @@ Future<void> startCardioWorkout(
     }
     if (workout.indoor &&
         workout.steps.any((s) => s.goal == StepGoal.distance)) {
+      if (workout.steps.any((s) => s.goal == StepGoal.distance && !s.hasPace)) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(context.session('distanceNeedsTime'))),
+        );
+        return;
+      }
       final convert = await showDialog<bool>(
         context: context,
         builder:
@@ -892,7 +898,7 @@ class _SessionState extends State<CardioSessionScreen> {
             if (!continuing) ...[
               const SizedBox(height: 8),
               Text(
-                '${step.primaryTarget == 'pace' && r['sport'] != 'cycling' ? context.recording('targetPace') : context.cardio('target')} · ${CardioTraining.targetDescription(step, units, context.cardio, cycling: r['sport'] == 'cycling')}',
+                '${step.hasPace && r['sport'] != 'cycling' ? context.recording('targetPace') : context.cardio('target')} · ${CardioTraining.targetDescription(step, units, context.cardio, cycling: r['sport'] == 'cycling')}',
                 style: Theme.of(context).textTheme.titleLarge,
               ),
               if (step.minHeartRate != null && step.maxHeartRate != null)

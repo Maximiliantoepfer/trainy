@@ -69,7 +69,9 @@ void main() {
         CardioIntensity.interval,
         now: now,
       );
-      expect(interval.minSpeed, closeTo(5000 / 2100, .0001));
+      expect(interval.primaryTarget, 'effort');
+      expect(interval.minSpeed, isNull);
+      expect(interval.maxSpeed, isNull);
       final manual = target.copyWith(targetSource: 'manual', maxSpeed: 1);
       expect(CardioTraining.refreshTarget(manual, p), same(manual));
       expect(

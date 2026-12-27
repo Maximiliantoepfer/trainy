@@ -534,7 +534,6 @@ class RunningFitness {
   ) {
     final now = fitness.asOf, planning = profile.planning;
     final previous =
-        planning.easySpeed ??
         CardioTraining.prescribe(
           profile,
           CardioIntensity.easy,
@@ -565,7 +564,7 @@ class RunningFitness {
               );
       // An easy update does not silently turn an old normal reference into
       // a faster performance test or invert progression targets.
-      if (profile.easySpeed != null) {
+      if (profile.referenceKind == 'normal' && profile.easySpeed != null) {
         speed = math.min(speed!, profile.easySpeed!);
       }
       if (previous == null || (speed! - previous).abs() / previous > .005) {
@@ -768,24 +767,19 @@ class RunningFitness {
         minHeartRate: s.minHeartRate,
         maxHeartRate: s.maxHeartRate,
         primaryTarget: 'pace',
-        targetSource: 'estimated',
+        targetSource: 'easyHistory',
       );
     }
-    if (s.intensity == CardioIntensity.steady &&
-        s.targetVariant != 'lightInterval' &&
-        s.maxSpeed != null) {
-      final normal =
-          CardioTraining.prescribe(
-            p,
-            CardioIntensity.steady,
-            now: now,
-          ).maxSpeed;
-      if (normal == null) return s;
-      final start = math.min(speed, normal);
-      return s.copyWith(
-        minSpeed: start,
-        maxSpeed:
-            s.targetVariant == 'progressionMid' ? (start + normal) / 2 : normal,
+    if (s.needsPerformanceTest && s.hasPace) {
+      final refreshed = CardioTraining.refreshTarget(s, p, now: now);
+      if (!refreshed.hasPace || s.targetVariant != 'progressionMid') {
+        return refreshed;
+      }
+      return CardioTraining.progressionMid(
+        refreshed.copyWith(
+          maxSpeed: CardioTraining.prescribe(p, s.intensity, now: now).maxSpeed,
+        ),
+        speed,
       );
     }
     return s;

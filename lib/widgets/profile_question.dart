@@ -40,12 +40,14 @@ class ProfileQuestion extends StatelessWidget {
     this.error,
     this.nextLabel,
     this.laterLabel,
+    this.onClose,
   });
   final String title, question;
   final int step, count;
   final GlobalKey<FormState> formKey;
   final List<Widget> children;
   final VoidCallback onNext, onBack, onLater;
+  final VoidCallback? onClose;
   final bool busy;
   final String? error, nextLabel, laterLabel;
   @override
@@ -59,13 +61,16 @@ class ProfileQuestion extends StatelessWidget {
         title: Text(title),
         leading: BackButton(onPressed: busy ? null : onBack),
         actions: [
-          Tooltip(
-            message: laterLabel ?? context.planning('later'),
-            child: TextButton(
-              onPressed: busy ? null : onLater,
-              child: Text(context.planning('later')),
+          if (onClose != null)
+            CloseButton(onPressed: busy ? null : onClose)
+          else
+            Tooltip(
+              message: laterLabel ?? context.planning('later'),
+              child: TextButton(
+                onPressed: busy ? null : onLater,
+                child: Text(context.planning('later')),
+              ),
             ),
-          ),
         ],
       ),
       bottomNavigationBar: SafeArea(

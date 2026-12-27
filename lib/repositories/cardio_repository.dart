@@ -6,6 +6,7 @@ import '../services/running_rules.dart';
 import 'package:sqflite/sqflite.dart';
 import '../models/cardio.dart';
 import '../models/cardio_recording.dart';
+import '../models/run_transfer.dart';
 import '../services/automatic_run_adjustment.dart';
 import 'training_program_repository.dart';
 import '../services/cardio_training.dart';
@@ -397,31 +398,124 @@ class CardioRepository {
     });
   }
 
+  Future<List<RunChange>> matchingRuns(
+    ScheduledCardioWorkout original,
+    CardioWorkout changed,
+  ) => db.transaction((txn) => _matchingRuns(txn, original, changed));
+
+  static Future<List<RunChange>> _matchingRuns(
+    Transaction txn,
+    ScheduledCardioWorkout original,
+    CardioWorkout changed, {
+    bool includeFuture = true,
+  }) async {
+    final planId = original.planId;
+    await TrainingProgramRepository.requireEditablePlan(txn, planId);
+    final started = await _startedOccurrences(txn);
+    final completed = await TrainingProgramRepository.fulfilledCopies(
+      txn,
+      planId,
+    );
+    final plan = await _programJson(txn, planId);
+    final date = dateKey(original.date);
+    final today = dateKey(DateTime.now());
+    final rows = await txn.rawQuery(
+      '''
+      SELECT c.*, o.original_date FROM cardio_occurrences c
+      LEFT JOIN cardio_occurrence_origins o ON o.occurrence_id=c.id
+      WHERE c.plan_id=? AND c.status='planned' AND c.session_id IS NULL
+      AND (c.id=? OR (?=1 AND c.local_date>? AND c.local_date>=? AND c.locked=0))
+      ORDER BY c.local_date, c.id
+    ''',
+      [planId, original.id, includeFuture ? 1 : 0, date, today],
+    );
+    _requireCurrentRun(
+      rows.where((r) => r['id'] == original.id).firstOrNull,
+      original,
+    );
+    if (started.containsKey(original.id) ||
+        completed.containsKey(original.id)) {
+      throw StateError('stale_proposal');
+    }
+    if (!includeFuture || plan?['strengthSettings']?['manualRunning'] == true) {
+      return [];
+    }
+    final transfer = RunTransfer(original.workout, changed);
+    final matches = <RunChange>[];
+    for (final row in rows) {
+      final id = row['id'] as String;
+      final day = row['local_date'] as String;
+      if (id == original.id ||
+          started.containsKey(id) ||
+          completed.containsKey(id) ||
+          row['original_date'] != null && row['original_date'] != day ||
+          plan?['endDate'] != null &&
+              day.compareTo(plan!['endDate'] as String) > 0) {
+        continue;
+      }
+      final workout = CardioWorkout.fromJson(
+        jsonDecode(row['workout_json'] as String) as Map<String, dynamic>,
+      );
+      final projected = transfer.project(workout);
+      if (projected != null) {
+        matches.add((
+          original: ScheduledCardioWorkout(
+            id: id,
+            date: DateTime.parse(day),
+            planId: planId,
+            workout: workout,
+          ),
+          changed: projected,
+        ));
+      }
+    }
+    return matches;
+  }
+
   Future<void> editOccurrence(
     ScheduledCardioWorkout occurrence,
-    CardioWorkout workout,
-  ) async {
+    CardioWorkout workout, {
+    List<ScheduledCardioWorkout> also = const [],
+  }) async {
     workout.validate();
     if (workout.sport != occurrence.workout.sport) {
       throw StateError('Replacement must keep the sport');
     }
     await db.transaction((txn) async {
-      final rows = await txn.query(
-        'cardio_occurrences',
-        where: "id=? AND plan_id=? AND status='planned' AND session_id IS NULL",
-        whereArgs: [occurrence.id, occurrence.planId],
+      final matches = await _matchingRuns(
+        txn,
+        occurrence,
+        workout,
+        includeFuture: also.isNotEmpty,
       );
-      if (rows.length != 1 ||
-          (await _startedOccurrences(txn)).containsKey(occurrence.id)) {
-        throw StateError('Protected or unavailable occurrence');
+      final available = {for (final item in matches) item.original.id: item};
+      final selected = <RunChange>[(original: occurrence, changed: workout)];
+      for (final expected in also) {
+        final item = available.remove(expected.id);
+        if (item == null ||
+            item.original.planId != expected.planId ||
+            dateKey(item.original.date) != dateKey(expected.date) ||
+            jsonEncode(item.original.workout.toJson()) !=
+                jsonEncode(expected.workout.toJson())) {
+          throw StateError('stale_proposal');
+        }
+        selected.add(item);
       }
-      _requireCurrentRun(rows.single, occurrence);
-      await txn.update(
-        'cardio_occurrences',
-        {'workout_json': jsonEncode(workout.toJson()), 'locked': 1},
-        where: 'id=?',
-        whereArgs: [occurrence.id],
-      );
+      for (final item in selected) {
+        final old = item.original;
+        item.changed.validate();
+        final lockDate =
+            old.locked || !isRunTargetChange(old.workout, item.changed);
+        await txn.update(
+          'cardio_occurrences',
+          {
+            'workout_json': jsonEncode(item.changed.toJson()),
+            'locked': lockDate ? 1 : 0,
+          },
+          where: 'id=?',
+          whereArgs: [old.id],
+        );
+      }
     });
   }
 

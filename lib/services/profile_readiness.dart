@@ -79,11 +79,20 @@ abstract final class ProfileReadiness {
               !p.referenceMeters.isFinite ||
               p.referenceMeters <= 0))
         'reference',
-      if (!['none', 'normal', 'runWalk', 'maximal'].contains(p.referenceKind))
+      if (![
+        'none',
+        'normal',
+        'easy',
+        'runWalk',
+        'maximal',
+      ].contains(p.referenceKind))
         'referenceKind',
-      if (p.referenceKind == 'maximal' &&
+      if (['easy', 'maximal'].contains(p.referenceKind) &&
           (p.referenceDate == null ||
               p.referenceDate!.isAfter(now ?? DateTime.now())))
+        'testDate',
+      if (p.bestSeconds != null &&
+          (p.bestDate == null || p.bestDate!.isAfter(now ?? DateTime.now())))
         'testDate',
       if (p.setupVersion < 1) 'confirmProfile',
       if (![

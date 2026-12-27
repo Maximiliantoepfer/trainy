@@ -8,6 +8,7 @@ import '../l10n/cardio_l10n.dart';
 import '../models/cardio.dart';
 import '../providers/cardio_provider.dart';
 import '../services/cardio_training.dart';
+import '../widgets/plan_transfer.dart';
 import 'cardio_editor_screen.dart';
 import 'cardio_health_screen.dart';
 import 'cardio_profile_screen.dart';
@@ -26,7 +27,11 @@ class CardioScreen extends StatelessWidget {
       context,
       MaterialPageRoute(
         builder:
-            (_) => CardioEditorScreen(workout: workout, units: p.profile.units),
+            (_) => CardioEditorScreen(
+              workout: CardioTraining.effectiveWorkout(workout, p.profile),
+              units: p.profile.units,
+              lockSport: occurrence != null,
+            ),
       ),
     );
     if (edited == null) return;
@@ -34,7 +39,10 @@ class CardioScreen extends StatelessWidget {
       if (occurrence == null) {
         await p.repository.saveWorkout(edited);
       } else {
-        await p.repository.editOccurrence(occurrence, edited);
+        if (!context.mounted ||
+            !await applyRunChange(context, occurrence, edited)) {
+          return;
+        }
       }
       await p.load();
     } catch (_) {
@@ -627,11 +635,18 @@ class CardioScreen extends StatelessWidget {
 
   Future<void> _details(
     BuildContext context,
-    CardioWorkout workout, {
+    CardioWorkout original, {
     bool template = false,
     ScheduledCardioWorkout? occurrence,
   }) async {
     final p = context.read<CardioProvider>();
+    final editable =
+        occurrence == null ||
+        occurrence.status == 'planned' && occurrence.sessionId == null;
+    final workout =
+        editable
+            ? CardioTraining.effectiveWorkout(original, p.profile)
+            : original;
     final action = await showModalBottomSheet<String>(
       context: context,
       isScrollControlled: true,
@@ -689,13 +704,13 @@ class CardioScreen extends StatelessWidget {
                           ),
                         ),
                       ),
-                      if (occurrence == null || occurrence.status == 'planned')
+                      if (editable)
                         FilledButton.icon(
                           onPressed: () => Navigator.pop(ctx, 'start'),
                           icon: const Icon(Icons.play_arrow),
                           label: Text(ctx.cardio('start')),
                         ),
-                      if (occurrence == null || occurrence.status == 'planned')
+                      if (editable)
                         OutlinedButton(
                           onPressed: () => Navigator.pop(ctx, 'edit'),
                           child: Text(ctx.cardio('edit')),
@@ -716,7 +731,7 @@ class CardioScreen extends StatelessWidget {
     }
     if (action == 'edit') {
       if (!context.mounted) return;
-      await _edit(context, workout, occurrence: occurrence);
+      await _edit(context, original, occurrence: occurrence);
     }
     if (action == 'save') {
       try {

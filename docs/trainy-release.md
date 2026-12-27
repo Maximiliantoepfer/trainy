@@ -4,7 +4,7 @@
 
 ## Änderungen integrieren
 
-1. Den Arbeitszweig `codex/trainy-planning-v8` mit dem aktuellen `origin/main` vergleichen. Der [Bestandsaufnahme](trainy-bestandsaufnahme.md) lag `codex/workout-flow-v7` bei `5e15fec` zugrunde. Die dort genannten Commit-Abstände sind eine Momentaufnahme.
+1. Den jeweiligen Arbeitszweig mit dem aktuellen `origin/main` vergleichen. [Sportprofile und Einzeltermine](trainy-update-v9.md) beschreibt die Abnahme ab dem Stand `ca7e6ed`. Der [Bestandsaufnahme](trainy-bestandsaufnahme.md) lag `codex/workout-flow-v7` bei `5e15fec` zugrunde. Die dort genannten Commit-Abstände sind eine Momentaufnahme.
 2. Den abweichenden Übungskatalog aus `codex/exercise-tracking-translations` separat prüfen. Bei der Übernahme insbesondere Zusatzgewicht, deutsche Namen und bestehende Trainingshistorie testen.
 3. Beide Jobs auf GitHub prüfen und die Geräteabnahme dokumentieren. Die Prüfungen starten bei Pull Requests und bei Pushes auf `codex/**` und `main`. Liegt `main` vollständig im geprüften Zweig, kann der getestete Commit per Fast-Forward integriert werden. Bei abweichender Historie die Unterschiede vorab im Pull Request prüfen.
 

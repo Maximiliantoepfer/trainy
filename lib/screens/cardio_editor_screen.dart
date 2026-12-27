@@ -1,10 +1,16 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../providers/cardio_provider.dart';
 import '../l10n/refinement_l10n.dart';
 import '../l10n/cardio_l10n.dart';
+import '../l10n/plan_l10n.dart';
+import '../l10n/running_editor_l10n.dart';
+import '../l10n/running_pace_l10n.dart';
 import '../models/cardio.dart';
 import '../services/cardio_training.dart';
+import '../services/running_workout_edit.dart';
 import '../utils/uuid_v4.dart';
 
 /// Edits a detached value. Saving an occurrence never mutates its template.
@@ -14,10 +20,16 @@ class CardioEditorScreen extends StatefulWidget {
     required this.workout,
     required this.units,
     this.lockSport = false,
+    this.profile,
+    this.saveLabel,
+    this.onSave,
   });
   final CardioWorkout workout;
   final DistanceSystem units;
   final bool lockSport;
+  final AthleteRunningProfile? profile;
+  final String? saveLabel;
+  final Future<void> Function(CardioWorkout)? onSave;
   @override
   State<CardioEditorScreen> createState() => _CardioEditorState();
 }
@@ -28,9 +40,14 @@ class _CardioEditorState extends State<CardioEditorScreen> {
   late bool _indoor = widget.workout.indoor,
       _autoPause = widget.workout.autoPause;
   late final _steps = [...widget.workout.steps];
-  late List<RoutineStep> _warmup = [...widget.workout.warmup],
-      _cooldown = [...widget.workout.cooldown];
+  late List<RoutineStep> _warmup = widget.workout.warmup,
+      _cooldown = widget.workout.cooldown;
   String? _error;
+  bool _saving = false;
+  AthleteRunningProfile get _profile =>
+      widget.profile ??
+      context.read<CardioProvider?>()?.profile ??
+      const AthleteRunningProfile();
   @override
   void dispose() {
     _name.dispose();
@@ -45,14 +62,17 @@ class _CardioEditorState extends State<CardioEditorScreen> {
               step:
                   index == null
                       ? CardioTraining.prescribe(
-                        context.read<CardioProvider?>()?.profile ??
-                            const AthleteRunningProfile(),
+                        _profile,
                         CardioIntensity.easy,
                         sport: _sport,
                       )
                       : _steps[index],
               units: widget.units,
               sport: _sport,
+              profile: _profile,
+              workout: widget.workout,
+              siblings: _steps,
+              index: index,
             ),
       ),
     );
@@ -65,6 +85,45 @@ class _CardioEditorState extends State<CardioEditorScreen> {
         }
       });
     }
+  }
+
+  Future<void> _insertBlock() async {
+    final block = await showModalBottomSheet<CardioWorkout>(
+      context: context,
+      showDragHandle: true,
+      builder:
+          (ctx) => SafeArea(
+            child: ListView(
+              shrinkWrap: true,
+              children: [
+                for (final item in ctx.read<CardioProvider>().runningBlocks)
+                  ListTile(
+                    title: Text(item.name),
+                    subtitle: Text(
+                      cardioStepDescription(
+                        CardioTraining.effectiveWorkout(
+                          item,
+                          _profile,
+                        ).steps.single,
+                        widget.units,
+                        ctx,
+                      ),
+                    ),
+                    onTap: () => Navigator.pop(ctx, item),
+                  ),
+              ],
+            ),
+          ),
+    );
+    if (block == null || !mounted) return;
+    final step = RunningBlock.copy(
+      CardioTraining.effectiveWorkout(block, _profile),
+    );
+    setState(() => _steps.add(step));
+  }
+
+  Future<void> _saveBlock(CardioStep step) async {
+    await editRunningBlock(context, step, profile: _profile);
   }
 
   Future<void> _routine(bool cooling) async {
@@ -88,7 +147,42 @@ class _CardioEditorState extends State<CardioEditorScreen> {
     }
   }
 
-  void _save() {
+  Future<void> _save() async {
+    if (_saving) return;
+    if (_name.text.trim().isEmpty || _steps.isEmpty) {
+      setState(
+        () =>
+            _error = context.runEdit(
+              _name.text.trim().isEmpty ? 'nameNeeded' : 'stepNeeded',
+            ),
+      );
+      return;
+    }
+    final original = widget.workout;
+    final unchanged =
+        _sport == original.sport && sameRunStructure(original.steps, _steps);
+    if (!unchanged &&
+        (original.routeMeters != null ||
+            original.steps.any((s) => s.routeTotalMeters != null))) {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder:
+            (ctx) => AlertDialog(
+              content: Text(ctx.runEdit('detachRoute')),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(ctx),
+                  child: Text(ctx.cardio('cancel')),
+                ),
+                FilledButton(
+                  onPressed: () => Navigator.pop(ctx, true),
+                  child: Text(ctx.runEdit('detach')),
+                ),
+              ],
+            ),
+      );
+      if (confirmed != true || !mounted) return;
+    }
     final w = CardioWorkout(
       id: widget.workout.id,
       name: _name.text.trim(),
@@ -101,17 +195,38 @@ class _CardioEditorState extends State<CardioEditorScreen> {
       trainingPhase: widget.workout.trainingPhase,
       targetsUpdatedAt: widget.workout.targetsUpdatedAt,
       targetEvidenceIds: widget.workout.targetEvidenceIds,
-      // Explicit editing leaves a free workout: no hidden whole-route target
-      // may override a distance the user just entered.
-      steps: [for (final step in _steps) step.copyWith(clearRoute: true)],
+      routeMeters: unchanged ? original.routeMeters : null,
+      routeName: unchanged ? original.routeName : null,
+      estimatedSeconds:
+          unchanged &&
+                  _warmup == original.warmup &&
+                  _cooldown == original.cooldown
+              ? original.estimatedSeconds
+              : null,
+      steps: [
+        for (final step in _steps)
+          unchanged ? step : step.copyWith(clearRoute: true),
+      ],
       warmup: _warmup,
       cooldown: _cooldown,
     );
     try {
       w.validate();
-      Navigator.pop(context, w);
-    } catch (_) {
+    } on FormatException {
       setState(() => _error = context.cardio('invalid'));
+      return;
+    }
+    setState(() => _saving = true);
+    try {
+      await widget.onSave?.call(w);
+      if (mounted) Navigator.pop(context, w);
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _saving = false;
+          _error = context.plan('savingError');
+        });
+      }
     }
   }
 
@@ -120,9 +235,20 @@ class _CardioEditorState extends State<CardioEditorScreen> {
     appBar: AppBar(title: Text(context.cardio('edit'))),
     bottomNavigationBar: SafeArea(
       minimum: const EdgeInsets.all(16),
-      child: FilledButton(
-        onPressed: _save,
-        child: Text(context.cardio('save')),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (_error != null)
+            Text(
+              _error!,
+              style: TextStyle(color: Theme.of(context).colorScheme.error),
+            ),
+          FilledButton(
+            onPressed: _saving ? null : _save,
+            child: Text(widget.saveLabel ?? context.cardio('save')),
+          ),
+        ],
       ),
     ),
     body: ListView(
@@ -202,19 +328,29 @@ class _CardioEditorState extends State<CardioEditorScreen> {
                 ),
                 subtitle: Text(cardioStepDescription(s, widget.units, context)),
                 trailing: PopupMenuButton<String>(
-                  onSelected:
-                      (v) => setState(() {
-                        if (v == 'delete') {
-                          _steps.removeAt(i);
-                        } else {
-                          _steps.insert(
-                            i + 1,
-                            s.copyWith(id: UuidV4.generate()),
-                          );
-                        }
-                      }),
+                  onSelected: (v) {
+                    if (v == 'saveBlock') {
+                      _saveBlock(s);
+                      return;
+                    }
+                    setState(() {
+                      if (v == 'delete') {
+                        _steps.removeAt(i);
+                      } else {
+                        _steps.insert(
+                          i + 1,
+                          s.copyWith(id: UuidV4.generate(), clearRoute: true),
+                        );
+                      }
+                    });
+                  },
                   itemBuilder:
                       (_) => [
+                        if (_sport == CardioSport.running)
+                          PopupMenuItem(
+                            value: 'saveBlock',
+                            child: Text(context.runEdit('saveBlock')),
+                          ),
                         for (final k in ['copy', 'delete'])
                           PopupMenuItem(
                             value: k,
@@ -231,6 +367,14 @@ class _CardioEditorState extends State<CardioEditorScreen> {
           icon: const Icon(Icons.add),
           label: Text(context.cardio('add')),
         ),
+        if (_sport == CardioSport.running &&
+            (context.watch<CardioProvider?>()?.runningBlocks.isNotEmpty ??
+                false))
+          TextButton.icon(
+            onPressed: _insertBlock,
+            icon: const Icon(Icons.bookmarks_outlined),
+            label: Text(context.runEdit('addBlock')),
+          ),
         const SizedBox(height: 16),
         Card(
           child: ListTile(
@@ -245,11 +389,6 @@ class _CardioEditorState extends State<CardioEditorScreen> {
             onTap: () => _routine(true),
           ),
         ),
-        if (_error != null)
-          Text(
-            _error!,
-            style: TextStyle(color: Theme.of(context).colorScheme.error),
-          ),
         const SizedBox(height: 24),
       ],
     ),
@@ -269,16 +408,88 @@ String cardioStepDescription(
   return '$goal · $target${s.targetSource == 'estimated' ? ' · ${context.refine('estimated')}' : ''}${s.recoverySeconds > 0 ? ' · ${context.cardio('recovery')} ${CardioUnits.clock(s.recoverySeconds)}' : ''}';
 }
 
+/// Direct plan action. Only the chosen section changes, never the template.
+Future<CardioWorkout?> editRunningPace(
+  BuildContext context,
+  CardioWorkout workout,
+  int index, {
+  AthleteRunningProfile? profile,
+}) async {
+  final source = profile ?? context.read<CardioProvider>().profile;
+  final result = await Navigator.push<CardioStep>(
+    context,
+    MaterialPageRoute(
+      builder:
+          (_) => CardioStepScreen(
+            step: workout.steps[index],
+            sport: workout.sport,
+            units: source.units,
+            profile: source,
+            paceOnly: true,
+            index: index,
+            workout: workout,
+            siblings: workout.steps,
+          ),
+    ),
+  );
+  return result == null ? null : withRunningStep(workout, index, result);
+}
+
+Future<void> editRunningBlock(
+  BuildContext context,
+  CardioStep step, {
+  String? blockId,
+  AthleteRunningProfile? profile,
+}) async {
+  final provider = context.read<CardioProvider>();
+  final athlete = profile ?? provider.profile;
+  final saved = await Navigator.push<CardioStep>(
+    context,
+    MaterialPageRoute(
+      builder:
+          (_) => CardioStepScreen(
+            step: step.copyWith(clearRoute: true),
+            sport: CardioSport.running,
+            profile: athlete,
+            units: athlete.units,
+            onSaveBlock: (value) async {
+              await provider.repository.saveWorkout(
+                RunningBlock.save(value, id: blockId),
+              );
+              await provider.load();
+            },
+          ),
+    ),
+  );
+  if (saved != null && context.mounted) {
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text(context.runEdit('saved'))));
+  }
+}
+
 class CardioStepScreen extends StatefulWidget {
   const CardioStepScreen({
     super.key,
     required this.step,
     required this.units,
     required this.sport,
+    this.profile,
+    this.paceOnly = false,
+    this.siblings = const [],
+    this.workout,
+    this.index,
+    this.onSaveBlock,
   });
   final CardioStep step;
   final DistanceSystem units;
   final CardioSport sport;
+  final AthleteRunningProfile? profile;
+  final bool paceOnly;
+  final List<CardioStep> siblings;
+  final int? index;
+  final CardioWorkout? workout;
+  final Future<void> Function(CardioStep)? onSaveBlock;
   @override
   State<CardioStepScreen> createState() => _CardioStepState();
 }
@@ -287,14 +498,23 @@ class _CardioStepState extends State<CardioStepScreen> {
   late final _name = TextEditingController(text: widget.step.name);
   late StepGoal _goal = widget.step.goal;
   late CardioIntensity _intensity = widget.step.intensity;
-  late String _movement = widget.step.movement,
-      _target = widget.step.primaryTarget;
+  late String _movement = widget.step.movement;
+  late String _target = _mode(widget.step);
+  String _mode(CardioStep step) {
+    if (step.primaryTarget != 'pace' || !_running) return step.primaryTarget;
+    if (step.maxSpeed == null) {
+      return step.minSpeed == null ? 'effort' : 'floor';
+    }
+    if (step.minSpeed == null) return 'cap';
+    return step.minSpeed == step.maxSpeed ? 'single' : 'range';
+  }
+
   late String _recoveryMovement =
       widget.step.standingRecovery ? 'rest' : widget.step.recoveryMovement;
   late CardioStep _suggestion = widget.step;
   late String _source = widget.step.targetSource;
   void _suggest({bool force = false}) {
-    final profile = context.read<CardioProvider?>()?.profile;
+    final profile = widget.profile ?? context.read<CardioProvider?>()?.profile;
     if (profile == null || (!force && _source == 'manual')) return;
     _suggestion = CardioTraining.refreshTarget(
       _suggestion.copyWith(
@@ -313,16 +533,14 @@ class _CardioStepState extends State<CardioStepScreen> {
     _high.text = _speedText(_suggestion.maxSpeed);
     _minHr.text = _suggestion.minHeartRate?.toString() ?? '';
     _maxHr.text = _suggestion.maxHeartRate?.toString() ?? '';
-    _target = _suggestion.primaryTarget;
+    _target = _mode(_suggestion);
+    _error = _cue = null;
   }
 
-  late final _amount = TextEditingController(
-    text: (widget.step.amount /
-            (_goal == StepGoal.time
-                ? 60
-                : CardioUnits.distanceUnit(widget.units)))
-        .toStringAsFixed(2),
-  );
+  late final _originalAmount = (widget.step.amount /
+          (_goal == StepGoal.time ? 60 : _unit))
+      .toStringAsFixed(2);
+  late final _amount = TextEditingController(text: _originalAmount);
   late final _repeat = TextEditingController(text: '${widget.step.repeat}');
   late final _rest = TextEditingController(
     text: '${widget.step.recoverySeconds}',
@@ -339,7 +557,10 @@ class _CardioStepState extends State<CardioStepScreen> {
   late final _maxHr = TextEditingController(
     text: widget.step.maxHeartRate?.toString() ?? '',
   );
-  String? _error;
+  String? _error, _cue;
+  bool _sending = false;
+  CardioProvider? _speaker;
+  bool get _running => widget.sport == CardioSport.running;
   bool get _cycling => widget.sport == CardioSport.cycling;
   double get _unit => CardioUnits.distanceUnit(widget.units);
   String _speedText(double? speed) =>
@@ -351,13 +572,14 @@ class _CardioStepState extends State<CardioStepScreen> {
   double? _parseSpeed(String text) {
     if (text.trim().isEmpty) return null;
     if (_cycling) return double.parse(text.replaceAll(',', '.')) * _unit / 3600;
-    final seconds = CardioUnits.parseDuration(text);
-    if (seconds == null) throw const FormatException('Invalid pace');
-    return _unit / seconds;
+    final speed = parseRunningSpeed(text, widget.units);
+    if (speed == null) throw const FormatException('invalidPace');
+    return speed;
   }
 
   @override
   void dispose() {
+    unawaited(_speaker?.stopPreview());
     for (final c in [
       _name,
       _amount,
@@ -373,197 +595,419 @@ class _CardioStepState extends State<CardioStepScreen> {
     super.dispose();
   }
 
-  void _save() {
+  CardioStep? _readStep() {
     try {
-      final step = CardioStep(
-        id: widget.step.id,
+      final manualPace =
+          _running && _target != 'effort' && _target != 'heart_rate';
+      double? speed(TextEditingController field, double? original) {
+        if (manualPace && field.text.trim().isEmpty) {
+          throw const FormatException('invalidPace');
+        }
+        // Keep canonical m/s and unrounded distances when editing another field.
+        return field.text == _speedText(original)
+            ? original
+            : _parseSpeed(field.text);
+      }
+
+      final high =
+          _running && (!manualPace || _target == 'floor')
+              ? null
+              : speed(_high, _suggestion.maxSpeed);
+      final low =
+          _target == 'single'
+              ? high
+              : _running && (!manualPace || _target == 'cap')
+              ? null
+              : speed(_low, _suggestion.minSpeed);
+      if (low != null && high != null && high < low && _running) {
+        throw const FormatException('invalidRange');
+      }
+      final amount =
+          _goal == widget.step.goal && _amount.text == _originalAmount
+              ? widget.step.amount
+              : _goal == StepGoal.time
+              ? (CardioUnits.parseDuration(_amount.text) ?? 0)
+              : double.parse(_amount.text.replaceAll(',', '.')) * _unit;
+      final repeat = int.parse(_repeat.text);
+      final rest = double.parse(_rest.text.replaceAll(',', '.'));
+      final step = widget.step.copyWith(
         name: _name.text.trim(),
         goal: _goal,
-        amount:
-            _goal == StepGoal.time
-                ? (CardioUnits.parseDuration(_amount.text) ?? 0)
-                : double.parse(_amount.text.replaceAll(',', '.')) * _unit,
+        amount: amount,
+        clearRoute:
+            _goal != widget.step.goal ||
+            repeat != widget.step.repeat ||
+            amount != widget.step.amount,
         intensity: _intensity,
         movement: _movement,
-        repeat: int.parse(_repeat.text),
-        recoverySeconds: double.parse(_rest.text.replaceAll(',', '.')),
-        standingRecovery: false,
+        repeat: repeat,
+        recoverySeconds: rest,
+        standingRecovery: _recoveryMovement == 'rest',
         recoveryMovement: _recoveryMovement,
         targetSource: _source,
         targetVariant:
             _intensity == widget.step.intensity
                 ? widget.step.targetVariant
                 : '',
-        minSpeed:
-            _low.text == _speedText(_suggestion.minSpeed)
-                ? _suggestion.minSpeed
-                : _parseSpeed(_low.text),
-        maxSpeed:
-            _high.text == _speedText(_suggestion.maxSpeed)
-                ? _suggestion.maxSpeed
-                : _parseSpeed(_high.text),
+        clearTargets: true,
+        minSpeed: low,
+        maxSpeed: high,
         minHeartRate: _minHr.text.isEmpty ? null : int.parse(_minHr.text),
         maxHeartRate: _maxHr.text.isEmpty ? null : int.parse(_maxHr.text),
-        primaryTarget: _target,
+        primaryTarget: manualPace ? 'pace' : _target,
       );
       step.validate();
-      Navigator.pop(context, step);
-    } catch (_) {
-      setState(() => _error = context.cardio('invalid'));
+      return step;
+    } on FormatException catch (error) {
+      setState(() {
+        _error =
+            ['invalidPace', 'invalidRange'].contains(error.message)
+                ? context.runEdit(error.message)
+                : context.cardio('invalid');
+        _cue = null;
+      });
+      return null;
     }
   }
 
-  Widget _field(TextEditingController c, String label, {bool numeric = true}) =>
-      Padding(
-        padding: const EdgeInsets.symmetric(vertical: 8),
-        child: TextField(
-          controller: c,
-          onChanged: (_) {
-            if ([_low, _high, _minHr, _maxHr].contains(c)) {
-              setState(() => _source = 'manual');
-            }
-            if (c == _rest) setState(() {});
-          },
-          keyboardType:
-              numeric
-                  ? const TextInputType.numberWithOptions(decimal: true)
-                  : TextInputType.text,
-          decoration: InputDecoration(
-            labelText: label,
-            border: const OutlineInputBorder(),
-          ),
-        ),
-      );
+  Future<void> _save() async {
+    if (_sending) return;
+    if (widget.onSaveBlock != null && _name.text.trim().isEmpty) {
+      setState(() => _error = context.runEdit('nameNeeded'));
+      return;
+    }
+    final step = _readStep();
+    if (step == null) return;
+    if (widget.onSaveBlock != null) {
+      setState(() => _sending = true);
+      try {
+        await widget.onSaveBlock!(step);
+      } catch (_) {
+        if (mounted) {
+          setState(() {
+            _sending = false;
+            _error = context.plan('savingError');
+          });
+        }
+        return;
+      }
+    }
+    if (mounted) Navigator.pop(context, step);
+  }
+
+  Future<void> _listen() async {
+    if (_sending) return;
+    final step = _readStep();
+    if (step == null) return;
+    final speaker = context.read<CardioProvider?>();
+    final siblings = [...widget.siblings];
+    final index = widget.index ?? siblings.length;
+    if (widget.index == null) {
+      siblings.add(step);
+    } else {
+      siblings[index] = step;
+    }
+    final draft = CardioWorkout(
+      name: _name.text,
+      templateCode: widget.workout?.templateCode,
+      steps: siblings,
+    );
+    final profile =
+        widget.profile ?? speaker?.profile ?? const AthleteRunningProfile();
+    final locale = Localizations.localeOf(context).toLanguageTag();
+    final steps = CardioTraining.recordingSteps(
+      CardioTraining.effectiveWorkout(draft, profile),
+      widget.units,
+      context.cardio,
+      locale,
+    );
+    final first = steps.firstWhere((s) => s['id'] == '${step.id}:0');
+    final message = first['startCue'] as String;
+    setState(() {
+      _error = null;
+      _cue = message;
+      _sending = true;
+    });
+    _speaker = speaker;
+    final played = await speaker?.previewSpeech(message, locale) ?? false;
+    if (!mounted) return;
+    setState(() {
+      _sending = false;
+      if (!played) {
+        final reason =
+            speaker?.active == true
+                ? context.runEdit('voiceBusy')
+                : speaker?.profile.planning.audio == false
+                ? context.runEdit('voiceOff')
+                : context.cardio('audioUnavailable');
+        _cue = '$message\n$reason';
+      }
+    });
+  }
+
+  Widget _field(
+    TextEditingController c,
+    String label, {
+    bool numeric = true,
+    String? paceKey,
+  }) => Padding(
+    padding: const EdgeInsets.symmetric(vertical: 8),
+    child: TextField(
+      key: paceKey == null ? null : ValueKey(paceKey),
+      controller: c,
+      onChanged: (_) {
+        setState(() {
+          _cue = _error = null;
+          if ([_low, _high, _minHr, _maxHr].contains(c)) _source = 'manual';
+        });
+      },
+      keyboardType:
+          numeric && paceKey == null
+              ? const TextInputType.numberWithOptions(decimal: true)
+              : TextInputType.text,
+      decoration: InputDecoration(
+        labelText: label,
+        hintText: paceKey == null ? null : '5:30',
+        suffixText:
+            paceKey == null
+                ? null
+                : widget.units == DistanceSystem.metric
+                ? 'min/km'
+                : 'min/mi',
+        border: const OutlineInputBorder(),
+      ),
+    ),
+  );
   @override
   Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: Text(context.cardio('edit'))),
+    appBar: AppBar(
+      title: Text(
+        widget.paceOnly ? context.runEdit('pace') : context.cardio('edit'),
+      ),
+    ),
+    bottomNavigationBar: SafeArea(
+      minimum: const EdgeInsets.all(16),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (_error != null)
+            Text(
+              _error!,
+              style: TextStyle(color: Theme.of(context).colorScheme.error),
+            ),
+          FilledButton(
+            onPressed: _sending ? null : _save,
+            child: Text(
+              context.runEdit(
+                widget.onSaveBlock != null
+                    ? 'saveBlock'
+                    : widget.paceOnly
+                    ? 'applyPace'
+                    : 'apply',
+              ),
+            ),
+          ),
+        ],
+      ),
+    ),
     body: ListView(
       padding: const EdgeInsets.all(20),
       children: [
-        _field(_name, context.cardio('name'), numeric: false),
-        SegmentedButton<StepGoal>(
-          segments: [
-            for (final g in StepGoal.values)
-              ButtonSegment(value: g, label: Text(context.cardio(g.name))),
-          ],
-          selected: {_goal},
-          onSelectionChanged:
-              (v) => setState(() {
-                _goal = v.single;
-                _amount.text = _goal == StepGoal.time ? '5' : '1';
-              }),
-        ),
-        _field(
-          _amount,
-          _goal == StepGoal.time
-              ? context.cardio('minutes')
-              : widget.units == DistanceSystem.metric
-              ? 'km'
-              : 'mi',
-        ),
-        DropdownButtonFormField<CardioIntensity>(
-          isExpanded: true,
-          itemHeight: null,
-          value: _intensity,
-          decoration: InputDecoration(labelText: context.cardio('intensity')),
-          items: [
-            for (final i in CardioIntensity.values)
-              DropdownMenuItem(value: i, child: Text(context.cardio(i.name))),
-          ],
-          onChanged:
-              (v) => setState(() {
-                _intensity = v!;
-                _suggest();
-              }),
-        ),
-        ListTile(
-          contentPadding: EdgeInsets.zero,
-          title: Text(context.refine(_source)),
-          trailing: TextButton(
-            onPressed: () => setState(() => _suggest(force: true)),
-            child: Text(context.refine('resetTarget')),
+        if (!widget.paceOnly) ...[
+          _field(_name, context.cardio('name'), numeric: false),
+          SegmentedButton<StepGoal>(
+            segments: [
+              for (final g in StepGoal.values)
+                ButtonSegment(value: g, label: Text(context.cardio(g.name))),
+            ],
+            selected: {_goal},
+            onSelectionChanged:
+                (v) => setState(() {
+                  if (_goal == v.single) return;
+                  _goal = v.single;
+                  _amount.text =
+                      _goal == widget.step.goal
+                          ? _originalAmount
+                          : _goal == StepGoal.time
+                          ? '5'
+                          : '1';
+                  _cue = null;
+                }),
           ),
-        ),
+          _field(
+            _amount,
+            _goal == StepGoal.time
+                ? context.cardio('minutes')
+                : widget.units == DistanceSystem.metric
+                ? 'km'
+                : 'mi',
+          ),
+          DropdownButtonFormField<CardioIntensity>(
+            isExpanded: true,
+            itemHeight: null,
+            value: _intensity,
+            decoration: InputDecoration(labelText: context.cardio('intensity')),
+            items: [
+              for (final i in CardioIntensity.values)
+                DropdownMenuItem(value: i, child: Text(context.cardio(i.name))),
+            ],
+            onChanged:
+                (v) => setState(() {
+                  _intensity = v!;
+                  _suggest();
+                }),
+          ),
+          DropdownButtonFormField<String>(
+            isExpanded: true,
+            itemHeight: null,
+            value: _movement,
+            decoration: InputDecoration(labelText: context.cardio('movement')),
+            items: [
+              for (final i in {
+                'run',
+                'walk',
+                'rest',
+                if (!_running) widget.sport.name,
+                _movement,
+              })
+                DropdownMenuItem(value: i, child: Text(context.cardio(i))),
+            ],
+            onChanged:
+                (v) => setState(() {
+                  _movement = v!;
+                  _cue = null;
+                  if (_running && _movement != 'run') {
+                    _target = 'effort';
+                    _source = 'effort';
+                  }
+                }),
+          ),
+        ] else ...[
+          Text(
+            widget.step.name.isEmpty
+                ? context.cardio(_intensity.name)
+                : widget.step.name,
+            style: Theme.of(context).textTheme.titleMedium,
+          ),
+          const SizedBox(height: 12),
+        ],
+        const SizedBox(height: 12),
         DropdownButtonFormField<String>(
-          isExpanded: true,
-          itemHeight: null,
-          value: _movement,
-          decoration: InputDecoration(labelText: context.cardio('movement')),
-          items: [
-            for (final i in {
-              'run',
-              'walk',
-              'rest',
-              widget.sport.name,
-              _movement,
-            })
-              DropdownMenuItem(value: i, child: Text(context.cardio(i))),
-          ],
-          onChanged: (v) => setState(() => _movement = v!),
-        ),
-        DropdownButtonFormField<String>(
+          key: const ValueKey('guidance-mode'),
           value: _target,
           isExpanded: true,
           itemHeight: null,
           decoration: InputDecoration(labelText: context.cardio('primary')),
           items: [
-            for (final i in ['pace', 'heart_rate', 'effort'])
+            for (final i in [
+              'effort',
+              if (_running) ...[
+                'single',
+                'range',
+                'cap',
+                if (_target == 'floor') 'floor',
+              ] else
+                'pace',
+              'heart_rate',
+            ])
               DropdownMenuItem(
                 value: i,
-                child: Text(
-                  context.cardio(i == 'heart_rate' ? 'heartRate' : i),
-                ),
+                child: Text(switch (i) {
+                  'heart_rate' => context.cardio('heartRate'),
+                  'effort' => context.paceSource('effort'),
+                  'pace' => context.cardio('pace'),
+                  _ => context.runEdit(i),
+                }),
               ),
           ],
           onChanged:
               (v) => setState(() {
                 _target = v!;
                 _source = 'manual';
+                _error = _cue = null;
               }),
+        ),
+        Wrap(
+          spacing: 8,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            Text(context.paceSource(_source)),
+            if (_movement == 'run' || !_running)
+              TextButton(
+                onPressed: () => setState(() => _suggest(force: true)),
+                child: Text(context.refine('resetTarget')),
+              ),
+          ],
         ),
         if (_target == 'heart_rate')
           Padding(
             padding: const EdgeInsets.symmetric(vertical: 8),
             child: Text(context.cardio('pulseLater')),
           ),
-        _field(
-          _low,
-          '${context.cardio('minSpeed')} (${_cycling ? (widget.units == DistanceSystem.metric ? 'km/h' : 'mph') : 'min:${widget.units == DistanceSystem.metric ? 'sec/km' : 'sec/mi'}'})',
-          numeric: _cycling,
-        ),
-        _field(
-          _high,
-          '${context.cardio('maxSpeed')} (${_cycling ? (widget.units == DistanceSystem.metric ? 'km/h' : 'mph') : 'min:${widget.units == DistanceSystem.metric ? 'sec/km' : 'sec/mi'}'})',
-          numeric: _cycling,
-        ),
-        _field(_minHr, '${context.cardio('minPulse')} (bpm)'),
-        _field(_maxHr, '${context.cardio('maxPulse')} (bpm)'),
-        _field(_repeat, context.cardio('repeat')),
-        _field(
-          _rest,
-          '${context.cardio('recovery')} (${context.cardio('seconds')})',
-        ),
-        if ((double.tryParse(_rest.text.replaceAll(',', '.')) ?? 0) > 0)
-          DropdownButtonFormField<String>(
-            value: _recoveryMovement,
-            decoration: InputDecoration(
-              labelText: context.refine('recoveryMovement'),
+        if (_running) ...[
+          if (['single', 'range', 'cap'].contains(_target))
+            _field(
+              _high,
+              context.runEdit(_target == 'range' ? 'fast' : _target),
+              paceKey: 'pace-fast',
             ),
-            items: [
-              for (final value in ['walk', 'run', 'rest'])
-                DropdownMenuItem(
-                  value: value,
-                  child: Text(context.refine(value)),
-                ),
-            ],
-            onChanged: (v) => setState(() => _recoveryMovement = v!),
+          if (['range', 'floor'].contains(_target))
+            _field(
+              _low,
+              context.runEdit(_target == 'range' ? 'slow' : 'floor'),
+              paceKey: 'pace-slow',
+            ),
+        ] else ...[
+          _field(
+            _low,
+            '${context.cardio('minSpeed')} (${_cycling ? (widget.units == DistanceSystem.metric ? 'km/h' : 'mph') : 'min:${widget.units == DistanceSystem.metric ? 'sec/km' : 'sec/mi'}'})',
+            numeric: _cycling,
           ),
-        if (_error != null)
-          Text(
-            _error!,
-            style: TextStyle(color: Theme.of(context).colorScheme.error),
+          _field(
+            _high,
+            '${context.cardio('maxSpeed')} (${_cycling ? (widget.units == DistanceSystem.metric ? 'km/h' : 'mph') : 'min:${widget.units == DistanceSystem.metric ? 'sec/km' : 'sec/mi'}'})',
+            numeric: _cycling,
           ),
-        FilledButton(onPressed: _save, child: Text(context.cardio('save'))),
+        ],
+        if (!_running || _target == 'heart_rate') ...[
+          _field(_minHr, '${context.cardio('minPulse')} (bpm)'),
+          _field(_maxHr, '${context.cardio('maxPulse')} (bpm)'),
+        ],
+        if (!widget.paceOnly) ...[
+          _field(_repeat, context.cardio('repeat')),
+          _field(
+            _rest,
+            '${context.cardio('recovery')} (${context.cardio('seconds')})',
+          ),
+          if ((double.tryParse(_rest.text.replaceAll(',', '.')) ?? 0) > 0)
+            DropdownButtonFormField<String>(
+              value: _recoveryMovement,
+              decoration: InputDecoration(
+                labelText: context.refine('recoveryMovement'),
+              ),
+              items: [
+                for (final value in ['walk', 'run', 'rest'])
+                  DropdownMenuItem(
+                    value: value,
+                    child: Text(context.refine(value)),
+                  ),
+              ],
+              onChanged:
+                  (v) => setState(() {
+                    _recoveryMovement = v!;
+                    _cue = null;
+                  }),
+            ),
+        ],
+        if (_running) ...[
+          TextButton.icon(
+            onPressed: _sending ? null : _listen,
+            icon: const Icon(Icons.volume_up_rounded),
+            label: Text(context.session('listen')),
+          ),
+          if (_cue != null) Text(_cue!),
+        ],
       ],
     ),
   );

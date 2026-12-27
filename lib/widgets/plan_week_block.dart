@@ -3,6 +3,8 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import '../l10n/planning_l10n.dart';
 import '../l10n/plan_l10n.dart';
+import '../services/cardio_training.dart';
+import '../l10n/running_pace_l10n.dart';
 import '../l10n/cardio_l10n.dart';
 import '../models/cardio.dart';
 import '../models/training_program.dart';
@@ -219,9 +221,11 @@ class PlanWorkoutTile extends StatelessWidget {
     required this.units,
     this.onActions,
     this.detail,
+    this.profile,
   });
   final ProgramEntry entry;
   final String? detail;
+  final AthleteRunningProfile? profile;
   final VoidCallback onTap;
   final VoidCallback? onActions;
   final DistanceSystem units;
@@ -229,7 +233,16 @@ class PlanWorkoutTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme, e = entry;
     final goal = e.kind == 'running' ? 'endurance' : e.kind;
-    final steps = e.cardio?.workout.expandedSteps() ?? <CardioStep>[];
+    final saved = e.cardio?.workout;
+    final workout =
+        profile != null &&
+                saved != null &&
+                !e.completed &&
+                e.sessionId == null &&
+                e.cardio?.sessionId == null
+            ? CardioTraining.effectiveWorkout(saved, profile!)
+            : saved;
+    final steps = workout?.expandedSteps() ?? <CardioStep>[];
     final meters = steps
         .where((s) => s.goal == StepGoal.distance)
         .fold<double>(0, (v, s) => v + s.amount);
@@ -244,7 +257,9 @@ class PlanWorkoutTile extends StatelessWidget {
       _ => 0,
     };
     final targets =
-        steps.where((s) => s.movement != 'walk' && s.maxSpeed != null).toList()
+        steps
+            .where((s) => s.movement != 'walk' && s.movement != 'rest')
+            .toList()
           ..sort(
             (a, b) => priority(b.intensity).compareTo(priority(a.intensity)),
           );
@@ -255,9 +270,9 @@ class PlanWorkoutTile extends StatelessWidget {
         e.sessionId == null &&
         !e.cardio!.locked &&
         !e.date.isBefore(DateUtils.dateOnly(DateTime.now())) &&
-        e.cardio!.workout.steps.any(
-          (s) => s.targetSource != 'manual' && s.maxSpeed != null,
-        );
+        target != null &&
+        target.targetSource != 'manual' &&
+        target.hasPace;
     final info = [
       if (e.sessionId != null && e.cardio?.status == 'skipped')
         context.planning('partialRun'),
@@ -273,12 +288,12 @@ class PlanWorkoutTile extends StatelessWidget {
         '≈ ${CardioUnits.clock(e.cardio!.workout.estimatedSeconds!)}'
       else if (seconds > 0)
         CardioUnits.clock(seconds),
-      if (target != null)
-        target.minSpeed == null
-            ? '${context.planning('paceLimit')} ${CardioUnits.pace(target.maxSpeed, units)}'
-            : '${CardioUnits.pace(target.maxSpeed, units)} – ${CardioUnits.pace(target.minSpeed, units)}',
-      if (steps.isNotEmpty && target == null)
-        context.cardio(steps.first.intensity.name),
+      if (target != null && target.hasPace)
+        CardioTraining.targetDescription(target, units, context.cardio)
+      else if (target != null && target.needsPerformanceTest)
+        context.paceSource('effort')
+      else if (steps.isNotEmpty)
+        context.cardio((target ?? steps.first).intensity.name),
       if (provisional) context.forecast('provisional'),
     ].join(' · ');
     return Material(

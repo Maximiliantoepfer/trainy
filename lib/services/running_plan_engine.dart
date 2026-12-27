@@ -428,14 +428,13 @@ class AdaptiveRunningPlanEngine {
             final normal = prescribe(duration * .2, CardioIntensity.steady);
             steps.addAll([
               easyTarget,
-              normal.copyWith(
-                id: UuidV4.generate(),
-                amount: duration * .15,
-                targetVariant: 'progressionMid',
-                maxSpeed:
-                    easyTarget.maxSpeed == null || normal.maxSpeed == null
-                        ? null
-                        : (easyTarget.maxSpeed! + normal.maxSpeed!) / 2,
+              CardioTraining.progressionMid(
+                normal.copyWith(
+                  id: UuidV4.generate(),
+                  amount: duration * .15,
+                  targetVariant: 'progressionMid',
+                ),
+                easyTarget.maxSpeed,
               ),
               normal,
               prescribe(duration * .15, CardioIntensity.easy),

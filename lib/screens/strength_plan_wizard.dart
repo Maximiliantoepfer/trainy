@@ -7,6 +7,8 @@ import '../l10n/planning_l10n.dart';
 import '../models/strength_plan.dart';
 import '../models/training_program.dart';
 import '../models/training_profile.dart';
+import '../models/plan_profile_draft.dart';
+import '../widgets/plan_week_setup.dart';
 import '../providers/training_profile_provider.dart';
 import '../providers/training_program_provider.dart';
 import '../services/catalog_repository.dart';
@@ -42,12 +44,20 @@ class StrengthPlanWizard extends StatefulWidget {
     this.draft,
     required this.onDraft,
     this.parentBusy = false,
+    required this.profiles,
+    required this.onClose,
+    required this.onManual,
+    required this.nextIsPreview,
+    this.parentError,
   });
   final TrainingProgram program;
   final ValueChanged<StrengthSetupResult> onComplete;
   final VoidCallback onSkip;
   final VoidCallback? onBack;
-  final bool sharedWeek, parentBusy;
+  final PlanProfileDraft profiles;
+  final VoidCallback onClose, onManual;
+  final String? parentError;
+  final bool sharedWeek, parentBusy, nextIsPreview;
   final Map<String, dynamic>? draft;
   final Future<void> Function(Map<String, dynamic>) onDraft;
   @override
@@ -56,6 +66,7 @@ class StrengthPlanWizard extends StatefulWidget {
 
 class _StrengthPlanWizardState extends State<StrengthPlanWizard> {
   final _form = GlobalKey<FormState>();
+  final _goalField = GlobalKey<FormFieldState<String>>();
   final _minutes = TextEditingController(text: '45');
   List<TrainingProfileRecord> _places = [];
   UserTrainingProfile _user = const UserTrainingProfile();
@@ -74,26 +85,54 @@ class _StrengthPlanWizardState extends State<StrengthPlanWizard> {
     WidgetsBinding.instance.addPostFrameCallback((_) => _load());
   }
 
+  UserTrainingProfile _forGoal(UserTrainingProfile profile, String? goal) {
+    final chosen = [
+      goal,
+      widget.program.strengthGoal,
+      profile.strengthGoal,
+      'generalFitness',
+    ].whereType<String>().firstWhere(
+      (g) => ['generalFitness', 'buildMuscle', 'getStronger'].contains(g),
+    );
+    return UserTrainingProfile.fromJson({
+      ...profile.toJson(),
+      'strengthGoal': chosen,
+    });
+  }
+
   Future<void> _load() async {
     try {
       final repo = context.read<TrainingProgramProvider>().repository;
-      _user = await repo.userProfile();
+      _user = _forGoal(
+        widget.profiles.user ?? await repo.userProfile(),
+        widget.draft?['goal'] as String?,
+      );
       if (!mounted) return;
-      _places = await context.read<TrainingProfileProvider>().profiles();
+      _places = widget.profiles.availablePlaces(
+        await context.read<TrainingProfileProvider>().profiles(),
+      );
       if (!mounted) return;
       if (ProfileReadiness.strengthForGeneration(_user, _places).isNotEmpty) {
         final done = await Navigator.push<bool>(
           context,
-          MaterialPageRoute(builder: (_) => const StrengthProfileScreen()),
+          MaterialPageRoute(
+            builder: (_) => StrengthProfileScreen(planDraft: widget.profiles),
+          ),
         );
         if (!mounted) return;
+        if (widget.profiles.closeRequested) {
+          widget.onClose();
+          return;
+        }
         if (done != true) {
           (widget.onBack ?? widget.onSkip)();
           return;
         }
-        _user = await repo.userProfile();
-        if (!mounted) return;
-        _places = await context.read<TrainingProfileProvider>().profiles();
+        _user = _forGoal(
+          widget.profiles.user!,
+          widget.draft?['goal'] as String?,
+        );
+        _places = widget.profiles.availablePlaces(_places);
       }
       if (!await CatalogRepository.instance.load()) {
         throw StateError('Catalog unavailable');
@@ -169,16 +208,22 @@ class _StrengthPlanWizardState extends State<StrengthPlanWizard> {
 
   Future<void> _updateProfile() async {
     final previous = _profileKey;
-    final repo = context.read<TrainingProgramProvider>().repository;
-    final profiles = context.read<TrainingProfileProvider>();
+
     final done = await Navigator.push<bool>(
       context,
-      MaterialPageRoute(builder: (_) => const StrengthProfileScreen()),
+      MaterialPageRoute(
+        builder: (_) => StrengthProfileScreen(planDraft: widget.profiles),
+      ),
     );
-    if (done != true || !mounted) return;
+    if (!mounted) return;
+    if (widget.profiles.closeRequested) {
+      widget.onClose();
+      return;
+    }
+    if (done != true) return;
     try {
-      _user = await repo.userProfile();
-      _places = await profiles.profiles();
+      _user = _forGoal(widget.profiles.user!, _user.strengthGoal);
+      _places = widget.profiles.availablePlaces(_places);
       if (!mounted || previous == _profileKey) return;
       _change(() => _proposal = null);
       await _generate();
@@ -189,6 +234,7 @@ class _StrengthPlanWizardState extends State<StrengthPlanWizard> {
 
   Map<String, dynamic> get _settings => {
     'profileKey': _profileKey,
+    'goal': _user.strengthGoal,
     'version': 1,
     'count': _count,
     'minutes': _time,
@@ -457,10 +503,14 @@ class _StrengthPlanWizardState extends State<StrengthPlanWizard> {
       count: 4,
       formKey: _form,
       busy: _busy || widget.parentBusy,
-      error: null,
+      error: widget.parentError,
+      onClose: widget.onClose,
       onNext: _next,
       onLater: _skip,
-      nextLabel: context.strength('next'),
+      nextLabel:
+          _step == 3 && widget.nextIsPreview
+              ? context.planning('previewPlan')
+              : context.strength('next'),
       laterLabel: context.strength('skipSport'),
       onBack: () {
         if (_step == 0 || widget.sharedWeek) {
@@ -470,6 +520,49 @@ class _StrengthPlanWizardState extends State<StrengthPlanWizard> {
         }
       },
       children: [
+        if (_step == 0 || _step == 3 || _step == 2 && widget.sharedWeek) ...[
+          if (!widget.sharedWeek)
+            PlanModeChoice(manual: false, onChanged: (_) => widget.onManual()),
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.person_outline_rounded),
+            title: Text(context.planning('currentState')),
+            subtitle: Text(
+              [
+                context.planning(_user.strengthLevel),
+                for (final p in _places)
+                  if (_user.strengthPlaces.contains(p.id)) p.name,
+              ].join(' · '),
+            ),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: _updateProfile,
+          ),
+          DropdownButtonFormField<String>(
+            key: _goalField,
+            value: _user.strengthGoal,
+            isExpanded: true,
+            decoration: InputDecoration(labelText: context.planning('myGoal')),
+            items: [
+              for (final g in ['generalFitness', 'buildMuscle', 'getStronger'])
+                DropdownMenuItem(value: g, child: Text(context.strength(g))),
+            ],
+            onChanged: (value) async {
+              if (value == null || value == _user.strengthGoal) return;
+              final refresh = _proposal != null;
+              if (refresh && !await _confirmRegeneration()) {
+                if (mounted) _goalField.currentState?.reset();
+                return;
+              }
+              if (!mounted) return;
+              _change(() {
+                _user = _forGoal(_user, value);
+                _proposal = null;
+              });
+              if (refresh) await _generate();
+            },
+          ),
+          const SizedBox(height: 16),
+        ],
         if (_step == 0) ...[
           Wrap(
             spacing: 8,
@@ -579,14 +672,6 @@ class _StrengthPlanWizardState extends State<StrengthPlanWizard> {
               trailing: const Icon(Icons.edit_outlined),
               onTap: () => _change(() => _step = 1),
             ),
-          ListTile(
-            contentPadding: EdgeInsets.zero,
-            leading: const Icon(Icons.person_outline),
-            title: Text(context.planning('updateBaseline')),
-            subtitle: Text(context.planning('strengthBaseline')),
-            trailing: const Icon(Icons.chevron_right),
-            onTap: _updateProfile,
-          ),
           if (_count >= 3 && _count <= 5) ...[
             Text(
               context.strength('pairBlock'),

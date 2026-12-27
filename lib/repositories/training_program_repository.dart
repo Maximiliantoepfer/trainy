@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'package:crypto/crypto.dart';
 import 'package:sqflite/sqflite.dart';
 
+import '../models/plan_profile_changes.dart';
+import '../models/run_transfer.dart';
 import '../models/training_profile.dart';
 import '../models/strength_plan.dart';
 import '../services/catalog_repository.dart';
@@ -15,6 +17,7 @@ import '../services/training_program_schema.dart';
 import '../services/profile_readiness.dart';
 import '../services/planning_label_migration.dart';
 import '../utils/uuid_v4.dart';
+import 'training_profile_repository.dart';
 
 class TrainingProgramRepository {
   TrainingProgramRepository({DatabaseService? database})
@@ -62,7 +65,27 @@ class TrainingProgramRepository {
       });
   Future<Map<String, dynamic>?> draft(String id) async {
     final rows = await db.query('setup_drafts', where: 'id=?', whereArgs: [id]);
-    return rows.isEmpty ? null : _json(rows.single['payload_json']);
+    if (rows.isEmpty) return null;
+    final data = _json(rows.single['payload_json']);
+    // Pre-profile drafts only tracked the calendar. Do not lose a valid draft
+    // during the upgrade, or authorize an old draft over a changed calendar.
+    final baseline = data['revision'];
+    if (id.startsWith('plan:') &&
+        data['profiles'] == null &&
+        baseline is String &&
+        data['program'] is Map &&
+        data['program']['id'] is String) {
+      final plan = data['program']['id'] as String;
+      await db.transaction((txn) async {
+        if (baseline != await _revision(txn, plan, calendarOnly: true)) return;
+        data['revision'] = await _revision(txn, plan);
+        if (data['runningChanged'] == true && data['manualRunning'] != true) {
+          data['dirtyRunning'] = true;
+          if (data['section'] == 'preview') data['section'] = 'running';
+        }
+      });
+    }
+    return data;
   }
 
   Future<void> saveDraft(String id, Map<String, dynamic> data) async {
@@ -190,7 +213,113 @@ class TrainingProgramRepository {
   Future<String> revision(String planId) =>
       db.transaction((txn) => _revision(txn, planId));
 
-  static Future<String> _revision(DatabaseExecutor txn, String id) async {
+  static Future<Map<String, dynamic>> _profileJson(
+    DatabaseExecutor txn,
+    String table,
+  ) async {
+    final rows = await txn.query(table, where: 'id=0');
+    return rows.isEmpty ? {} : _json(rows.single['profile_json']);
+  }
+
+  static Map<String, dynamic> _strengthAnswers(UserTrainingProfile profile) =>
+      profile.toJson()..removeWhere((key, _) => !key.startsWith('strength'));
+
+  // The plan owns the athlete's answers, never app preferences or the
+  // adjustment log. Merge these fields onto the latest persisted values.
+  static Map<String, dynamic> _runningAnswers(AthleteRunningProfile profile) {
+    final answers =
+        profile.toJson()
+          ..remove('units')
+          ..remove('interests')
+          ..remove('backupSensorData')
+          ..remove('healthEnabled');
+    (answers['planning'] as Map)
+      ..remove('audio')
+      ..remove('healthRoutes')
+      ..remove('adaptationHistory')
+      ..remove('dismissedAdaptations');
+    return answers;
+  }
+
+  static Future<void> _applyProfiles(
+    Transaction txn,
+    TrainingProgram plan,
+    PlanProfileChanges? profiles,
+  ) async {
+    final saved = await _profileJson(txn, 'user_training_profile');
+    final current = UserTrainingProfile.fromJson(saved);
+    final sports = {
+      ...plan.currentSlots.map((s) => s.kind),
+      if (plan.hasRunning) 'running',
+    };
+    final strength = sports.contains('strength') ? profiles?.user : null;
+    if (strength != null) {
+      await TrainingProfileRepository.applyPlanPlaces(
+        txn,
+        places: profiles!.places ?? const [],
+        selectedIds: strength.strengthPlaces,
+        preferredId: strength.strengthProfileId,
+      );
+      saved.addAll(_strengthAnswers(strength));
+      if (const {
+        'generalFitness',
+        'buildMuscle',
+        'getStronger',
+      }.contains(current.strengthGoal)) {
+        saved['strengthGoal'] = current.strengthGoal;
+      }
+    }
+    await txn.insert('user_training_profile', {
+      'id': 0,
+      'profile_json': jsonEncode({
+        ...saved,
+        'interests': {...current.interests, ...sports}.toList(),
+        'interestsVersion': 1,
+      }),
+    }, conflictAlgorithm: ConflictAlgorithm.replace);
+
+    final running = plan.hasRunning ? profiles?.running : null;
+    if (running == null) return;
+    final previous = await _profileJson(txn, 'cardio_preferences');
+    final answers = _runningAnswers(running);
+    final defaults = Map<String, dynamic>.from(
+      previous['planning'] as Map? ?? {},
+    );
+    // Older drafts without the route question must not clear existing routes.
+    // An explicitly confirmed empty list is a genuine removal.
+    if (!running.confirmedAnswers.contains('routes') &&
+        running.planning.favoriteRoutes.isEmpty) {
+      (answers['planning'] as Map).remove('favoriteRoutes');
+    }
+    final merged = {
+      ...previous,
+      ...answers,
+      'planning': {
+        ...defaults,
+        ...answers['planning'] as Map<String, dynamic>,
+        // Existing profile defaults remain independent of this plan's goal.
+        if (const {
+          'runFaster',
+          'runFurther',
+          'firstDistance',
+        }.contains(defaults['goal']))
+          'goal': defaults['goal'],
+        if (defaults['audio'] == null && running.planning.audio != null)
+          'audio': running.planning.audio,
+      },
+    };
+    ProfileReadiness.requireRunning(AthleteRunningProfile.fromJson(merged));
+    await txn.insert('cardio_preferences', {
+      'id': 0,
+      'profile_json': jsonEncode(merged),
+    }, conflictAlgorithm: ConflictAlgorithm.replace);
+  }
+
+  static Future<String> _revision(
+    DatabaseExecutor txn,
+    String id, {
+    bool calendarOnly = false,
+  }) async {
     final active =
         (await txn.query('active_training_plan')).firstOrNull?['plan_id'];
     final state = <Object?>[active, id];
@@ -231,7 +360,64 @@ class TrainingProgramRepository {
         orderBy: 'id',
       ),
     );
+    if (calendarOnly) return _digest(state);
+    final user = UserTrainingProfile.fromJson(
+      await _profileJson(txn, 'user_training_profile'),
+    );
+    final running = AthleteRunningProfile.fromJson(
+      await _profileJson(txn, 'cardio_preferences'),
+    );
+    state.addAll([
+      _strengthAnswers(user),
+      _runningAnswers(running),
+      await txn.query('selected_training_profile', columns: ['profile_id']),
+      await txn.rawQuery('''
+        SELECT p.id, p.name, e.equipment_code
+        FROM training_profiles_v2 p LEFT JOIN training_profile_equipment e
+          ON e.profile_id = p.id
+        WHERE p.is_archived = 0 ORDER BY p.id, e.equipment_code
+      '''),
+    ]);
     return _digest(state);
+  }
+
+  static Future<bool> _alreadyApplied(
+    Transaction txn,
+    String id,
+    String baseline,
+    String operation,
+    Object? receipt,
+  ) async {
+    final current = await _revision(txn, id);
+    if (receipt is Map &&
+        receipt['operation'] == operation &&
+        receipt['revision'] == current) {
+      return true;
+    }
+    if (current != baseline) throw StateError('stale_proposal');
+    return false;
+  }
+
+  static Future<void> _recordSave(
+    Transaction txn,
+    String id,
+    Map<String, dynamic> program,
+    String operation,
+  ) async {
+    await txn.update(
+      'training_programs',
+      {
+        'program_json': jsonEncode({
+          ...program,
+          '_lastSave': {
+            'operation': operation,
+            'revision': await _revision(txn, id),
+          },
+        }),
+      },
+      where: 'id=?',
+      whereArgs: [id],
+    );
   }
 
   static Future<Map<String, String>> _activeRuns(DatabaseExecutor txn) async {
@@ -248,6 +434,7 @@ class TrainingProgramRepository {
 
   Future<void> save(
     TrainingProgram program, {
+    PlanProfileChanges? profiles,
     RunningPlanProposal? running,
     StrengthPlanProposal? strength,
     String locale = 'en',
@@ -290,6 +477,7 @@ class TrainingProgramRepository {
         operation = _digest([
           expectedRevision,
           program.toJson(),
+          profiles?.toJson(),
           strength?.toJson(),
           running?.request.toJson(),
           if (running != null)
@@ -304,14 +492,15 @@ class TrainingProgramRepository {
           manualRunning,
           activate,
         ]);
-        final current = await _revision(txn, program.id);
-        final receipt = previousJson?['_lastSave'];
-        if (receipt is Map &&
-            receipt['operation'] == operation &&
-            receipt['revision'] == current) {
+        if (await _alreadyApplied(
+          txn,
+          program.id,
+          expectedRevision,
+          operation,
+          previousJson?['_lastSave'],
+        )) {
           return;
         }
-        if (current != expectedRevision) throw StateError('stale_proposal');
       }
       final active = await txn.query('active_training_plan', where: 'id=0');
       final newlyActivating =
@@ -329,6 +518,7 @@ class TrainingProgramRepository {
         settings.remove('carryOverOrigins');
       }
       program = program.copyWith(strengthSettings: settings);
+      if (activate) await _applyProfiles(txn, program, profiles);
       await _requireProfiles(
         txn,
         strength:
@@ -673,28 +863,6 @@ class TrainingProgramRepository {
           if (replacement != null) 'workout_id': replacement,
         });
       }
-      if (activate) {
-        final rows = await txn.query('user_training_profile');
-        final user =
-            rows.isEmpty
-                ? const UserTrainingProfile()
-                : UserTrainingProfile.fromJson(
-                  _json(rows.single['profile_json']),
-                );
-        final interests = {
-          ...user.interests,
-          ...program.currentSlots.map((s) => s.kind),
-          if (program.hasRunning) 'running',
-        };
-        await txn.insert('user_training_profile', {
-          'id': 0,
-          'profile_json': jsonEncode({
-            ...user.toJson(),
-            'interests': interests.toList(),
-            'interestsVersion': 1,
-          }),
-        }, conflictAlgorithm: ConflictAlgorithm.replace);
-      }
       final activeRuns = await _activeRuns(txn);
       if (running != null) {
         await txn.insert('cardio_plans', {
@@ -741,6 +909,11 @@ class TrainingProgramRepository {
             throw StateError('Replacement must keep the sport');
           }
           replacement.workout.validate();
+          final lockDate =
+              current['locked'] == 1 ||
+              replacement.locked ||
+              current['local_date'] != dateKey(replacement.date) ||
+              !isRunTargetChange(oldWorkout, replacement.workout);
           await txn.insert(
             'cardio_occurrence_origins',
             {'occurrence_id': id, 'original_date': current['local_date']},
@@ -751,7 +924,7 @@ class TrainingProgramRepository {
             {
               'local_date': dateKey(replacement.date),
               'workout_json': jsonEncode(replacement.workout.toJson()),
-              'locked': 1,
+              'locked': lockDate ? 1 : 0,
             },
             where: 'id=?',
             whereArgs: [id],
@@ -824,7 +997,7 @@ class TrainingProgramRepository {
             'plan_id': program.id,
             'local_date': dateKey(o.date),
             'workout_json': jsonEncode(o.workout.toJson()),
-            'locked': o.locked || runningEdits.contains(o.id) ? 1 : 0,
+            'locked': o.locked ? 1 : 0,
           });
           await txn.insert('cardio_occurrence_origins', {
             'occurrence_id': o.id,
@@ -866,20 +1039,7 @@ class TrainingProgramRepository {
         }
       }
       if (operation != null) {
-        await txn.update(
-          'training_programs',
-          {
-            'program_json': jsonEncode({
-              ...program.toJson(),
-              '_lastSave': {
-                'operation': operation,
-                'revision': await _revision(txn, program.id),
-              },
-            }),
-          },
-          where: 'id=?',
-          whereArgs: [program.id],
-        );
+        await _recordSave(txn, program.id, program.toJson(), operation);
       }
     });
   }
@@ -905,14 +1065,38 @@ class TrainingProgramRepository {
     }
   }
 
-  Future<void> activate(String id) => db.transaction((txn) async {
+  Future<void> activate(
+    String id, {
+    PlanProfileChanges? profiles,
+    String? expectedRevision,
+  }) => db.transaction((txn) async {
     final rows = await txn.query(
       'training_programs',
       where: 'id=?',
       whereArgs: [id],
     );
     if (rows.isEmpty) throw StateError('Plan not found');
-    final p = TrainingProgram.fromJson(_json(rows.single['program_json']));
+    final json = _json(rows.single['program_json']);
+    final p = TrainingProgram.fromJson(json);
+    String? operation;
+    if (expectedRevision != null) {
+      operation = _digest([
+        'activate',
+        id,
+        expectedRevision,
+        profiles?.toJson(),
+      ]);
+      if (await _alreadyApplied(
+        txn,
+        id,
+        expectedRevision,
+        operation,
+        json['_lastSave'],
+      )) {
+        return;
+      }
+    }
+    if (profiles != null) await _applyProfiles(txn, p, profiles);
     await _requireProfiles(
       txn,
       strength: p.currentSlots.any(
@@ -921,6 +1105,12 @@ class TrainingProgramRepository {
       running: p.hasRunning && p.strengthSettings['manualRunning'] != true,
     );
     await _activate(txn, id);
+    await txn.delete(
+      'setup_drafts',
+      where: 'id=?',
+      whereArgs: ['activate:$id'],
+    );
+    if (operation != null) await _recordSave(txn, id, json, operation);
   });
 
   Future<void> addCardioOccurrence(
@@ -936,6 +1126,7 @@ class TrainingProgramRepository {
       throw const FormatException('Date outside plan');
     }
     await db.transaction((txn) async {
+      await requireEditablePlan(txn, program.id);
       final rows = await txn.query(
         'training_programs',
         where: 'id=?',
@@ -1232,7 +1423,7 @@ class TrainingProgramRepository {
 
   /// A copied appointment and its source share completion, never a second
   /// activity row. Preserve this across reactivation and chains of restarts.
-  static Future<Map<String, Map<String, Object?>>> _fulfilledCopies(
+  static Future<Map<String, Map<String, Object?>>> fulfilledCopies(
     DatabaseExecutor txn,
     String planId,
   ) async {
@@ -1281,7 +1472,7 @@ class TrainingProgramRepository {
     from = DateTime(from.year, from.month, from.day);
     to = DateTime(to.year, to.month, to.day);
     final result = <ProgramEntry>[];
-    final fulfilled = await _fulfilledCopies(db, p.id);
+    final fulfilled = await fulfilledCopies(db, p.id);
     final overrides = await db.query(
       'plan_slot_overrides',
       where: 'plan_id=?',
@@ -1563,6 +1754,13 @@ class TrainingProgramRepository {
     if (current == null ||
         current.sessionId != null ||
         current.completed ||
+        current.kind != expected.kind ||
+        (current.originalDate == null
+                ? null
+                : dateKey(current.originalDate!)) !=
+            (expected.originalDate == null
+                ? null
+                : dateKey(expected.originalDate!)) ||
         current.workoutId != expected.workoutId ||
         current.slotId != expected.slotId ||
         current.splitSourceId != expected.splitSourceId ||
@@ -1574,11 +1772,85 @@ class TrainingProgramRepository {
     return plan;
   }
 
+  static const transferWeeks = 12;
+
+  /// A restart can archive a previously selected plan while the chooser is open.
+  static Future<void> requireEditablePlan(
+    DatabaseExecutor txn,
+    String id,
+  ) async {
+    final rows = await txn.query(
+      'training_plans',
+      columns: ['status'],
+      where: 'id=?',
+      whereArgs: [id],
+    );
+    if (rows.isEmpty || rows.single['status'] == 'archived') {
+      throw StateError('stale_proposal');
+    }
+  }
+
+  Future<List<ProgramEntry>> matchingStrengthOccurrences(
+    ProgramEntry original,
+  ) => db.transaction((txn) async {
+    await requireEditablePlan(txn, original.planId);
+    final plan = await _requireCurrentEntry(txn, original);
+    return _matchingStrength(txn, plan, original);
+  });
+
+  static Future<List<ProgramEntry>> _matchingStrength(
+    DatabaseExecutor txn,
+    TrainingProgram plan,
+    ProgramEntry original,
+  ) async {
+    final slot = plan.slots.where((s) => s.id == original.slotId).firstOrNull;
+    if (slot == null ||
+        slot.kind != 'strength' ||
+        slot.workoutId == null ||
+        slot.workoutId != original.workoutId ||
+        original.splitSourceId != null ||
+        (slot.until != null && slot.from == slot.until)) {
+      return [];
+    }
+    final exceptions = {
+      for (final row in await txn.query(
+        'plan_slot_overrides',
+        columns: ['original_date'],
+        where: 'plan_id=? AND slot_id=?',
+        whereArgs: [plan.id, slot.id],
+      ))
+        row['original_date'],
+    };
+    if (exceptions.contains(dateKey(original.originalDate!))) return [];
+    final day = original.date;
+    final today = dateKey(DateTime.now());
+    final entries = await _entries(
+      txn,
+      plan,
+      DateTime(day.year, day.month, day.day + 1),
+      DateTime(day.year, day.month, day.day + 7 * transferWeeks + 1),
+    );
+    return entries
+        .where(
+          (e) =>
+              e.slotId == slot.id &&
+              e.workoutId == slot.workoutId &&
+              e.splitSourceId == null &&
+              !e.completed &&
+              e.sessionId == null &&
+              !exceptions.contains(dateKey(e.originalDate!)) &&
+              dateKey(e.date).compareTo(today) >= 0,
+        )
+        .toList();
+  }
+
   Future<void> replaceStrengthOccurrence(
     TrainingProgram p,
     ProgramEntry e,
-    String workoutId,
-  ) async {
+    String workoutId, {
+    List<ProgramEntry> also = const [],
+    Future<String> Function(DatabaseExecutor txn)? createReplacement,
+  }) async {
     if (e.completed ||
         e.sessionId != null ||
         e.slotId == null ||
@@ -1587,29 +1859,59 @@ class TrainingProgramRepository {
     }
     await db.transaction((txn) async {
       if (p.id != e.planId) throw StateError('stale_proposal');
-      await _requireCurrentEntry(txn, e);
+      await requireEditablePlan(txn, p.id);
+      final current = await _requireCurrentEntry(txn, e);
+      final selected = [e];
+      if (also.isNotEmpty) {
+        final available = {
+          for (final entry in await _matchingStrength(txn, current, e))
+            entry.id: entry,
+        };
+        for (final expected in also) {
+          final entry = available.remove(expected.id);
+          if (entry == null ||
+              entry.planId != expected.planId ||
+              entry.workoutId != expected.workoutId ||
+              dateKey(entry.date) != dateKey(expected.date)) {
+            throw StateError('stale_proposal');
+          }
+          selected.add(entry);
+        }
+      }
+      if (createReplacement != null && workoutId != e.workoutId) {
+        throw StateError('stale_proposal');
+      }
+      // Build a detached workout only after every selected date was checked.
+      // A failure of the copy or any date rolls back the entire operation.
+      final replacementId =
+          createReplacement == null ? workoutId : await createReplacement(txn);
       if ((await txn.query(
         'workout_templates',
         where: 'id=? AND is_archived=0 AND primary_goal_code=?',
-        whereArgs: [workoutId, e.kind],
+        whereArgs: [replacementId, e.kind],
       )).isEmpty) {
         throw StateError('Workout unavailable');
       }
       if (e.splitSourceId != null) {
         await txn.update(
           'strength_occurrence_parts',
-          {'workout_id': workoutId},
+          {'workout_id': replacementId},
           where: 'id=?',
           whereArgs: [e.id],
         );
+        if (e.workoutId case final oldId?) {
+          await _releaseStrengthCopy(txn, oldId);
+        }
       } else {
-        await _writeOverride(txn, {
-          'plan_id': p.id,
-          'slot_id': e.slotId,
-          'original_date': dateKey(e.originalDate!),
-          'local_date': dateKey(e.date),
-          'workout_id': workoutId,
-        });
+        for (final entry in selected) {
+          await _writeOverride(txn, {
+            'plan_id': p.id,
+            'slot_id': entry.slotId,
+            'original_date': dateKey(entry.originalDate!),
+            'local_date': dateKey(entry.date),
+            'workout_id': replacementId,
+          });
+        }
       }
     });
   }
@@ -1882,7 +2184,7 @@ class TrainingProgramRepository {
             (firstSlotIds, entry.date),
             (all.difference(firstSlotIds), secondDate),
           ].indexed) {
-        final workoutId = await _cloneStrengthPart(
+        final workoutId = await cloneStrengthPart(
           txn,
           entry.workoutId!,
           setup,
@@ -1890,7 +2192,8 @@ class TrainingProgramRepository {
           part.$1 + 1,
         );
         await txn.insert('strength_occurrence_parts', {
-          'id': UuidV4.generate(),
+          'id':
+              '${WorkoutPlanningRepository.occurrencePrefix}${UuidV4.generate()}',
           'plan_id': entry.planId,
           'source_occurrence_id': entry.id,
           'slot_id': entry.slotId,
@@ -1902,23 +2205,29 @@ class TrainingProgramRepository {
     });
   }
 
-  static Future<String> _cloneStrengthPart(
+  static Future<String> cloneStrengthPart(
     DatabaseExecutor txn,
     String sourceId,
     Map<String, Object?> setup,
     Set<String> slotIds,
-    int part,
-  ) async {
+    int? part, {
+    ({String slotId, String exerciseId, String? family, bool keepPrescription})?
+    replacement,
+  }) async {
     final original =
         (await txn.query(
           'workout_templates',
           where: 'id=?',
           whereArgs: [sourceId],
         )).single;
-    final id = UuidV4.generate(),
+    final id =
+            '${WorkoutPlanningRepository.occurrencePrefix}${UuidV4.generate()}',
         setupId = UuidV4.generate(),
         localId = DateTime.now().microsecondsSinceEpoch;
-    final name = '${original['name']} · $part';
+    final name =
+        part == null
+            ? original['name'] as String
+            : '${original['name']} · $part';
     await txn.insert('workout_templates', {
       ...original,
       'id': id,
@@ -1992,16 +2301,20 @@ class TrainingProgramRepository {
       });
       for (final slot in selected) {
         final slotId = UuidV4.generate();
+        final swap = replacement?.slotId == slot['id'] ? replacement : null;
         await txn.insert('workout_slots_v2', {
           ...slot,
           'id': slotId,
           'group_variant_id': variantId,
+          if (swap != null) 'exercise_id': swap.exerciseId,
+          if (swap != null) 'movement_family_id': swap.family,
         });
         for (final p in await txn.query(
           'workout_slot_prescriptions',
           where: 'slot_id=?',
           whereArgs: [slot['id']],
         )) {
+          if (swap != null && !swap.keepPrescription) continue;
           await txn.insert('workout_slot_prescriptions', {
             ...p,
             'slot_id': slotId,
@@ -2012,6 +2325,7 @@ class TrainingProgramRepository {
           where: 'workout_slot_id=?',
           whereArgs: [slot['id']],
         )) {
+          if (alt['exercise_id'] == swap?.exerciseId) continue;
           await txn.insert('workout_slot_alternatives_v2', {
             ...alt,
             'id': UuidV4.generate(),
@@ -2022,7 +2336,7 @@ class TrainingProgramRepository {
             (await txn.query(
               'exercise_items',
               where: 'id=?',
-              whereArgs: [slot['exercise_id']],
+              whereArgs: [swap?.exerciseId ?? slot['exercise_id']],
             )).single;
         await txn.insert('exercises_in_workouts', {
           'id': localId + ++order,
@@ -2050,29 +2364,39 @@ class TrainingProgramRepository {
       whereArgs: [sourceId],
     );
     for (final part in parts) {
-      final w = await txn.query(
-        'workout_templates',
-        where: 'id=?',
-        whereArgs: [part['workout_id']],
-      );
-      if (w.isEmpty) continue;
-      await txn.delete(
-        'exercises_in_workouts',
-        where: 'workoutId=?',
-        whereArgs: [w.single['legacy_local_id']],
-      );
-      await txn.delete(
-        'workouts',
-        where: 'id=?',
-        whereArgs: [w.single['legacy_local_id']],
-      );
-      await txn.delete(
-        'workout_templates',
-        where: 'id=?',
-        whereArgs: [part['workout_id']],
-      );
+      await _releaseStrengthCopy(txn, part['workout_id'] as String);
     }
   });
+
+  // A split may now point to a normal library template. Older IDs have no
+  // ownership marker, so keep those rather than deleting someone's workout.
+  static Future<void> _releaseStrengthCopy(
+    DatabaseExecutor txn,
+    String id,
+  ) async {
+    if (!id.startsWith(WorkoutPlanningRepository.occurrencePrefix)) return;
+    final unused = await txn.rawQuery(
+      '''
+      SELECT legacy_local_id FROM workout_templates w WHERE w.id=?
+        AND NOT EXISTS (SELECT 1 FROM strength_occurrence_parts WHERE workout_id=w.id)
+        AND NOT EXISTS (SELECT 1 FROM plan_slot_overrides WHERE workout_id=w.id)
+        AND NOT EXISTS (SELECT 1 FROM training_plan_workouts WHERE workout_id=w.id)
+        AND NOT EXISTS (SELECT 1 FROM training_programs WHERE instr(program_json,w.id)>0)
+        AND NOT EXISTS (SELECT 1 FROM activity_sessions WHERE workout_id=w.id)
+        AND NOT EXISTS (SELECT 1 FROM workout_sessions WHERE workoutId=w.legacy_local_id)
+    ''',
+      [id],
+    );
+    if (unused.isEmpty) return;
+    final local = unused.single['legacy_local_id'];
+    await txn.delete(
+      'exercises_in_workouts',
+      where: 'workoutId=?',
+      whereArgs: [local],
+    );
+    await txn.delete('workouts', where: 'id=?', whereArgs: [local]);
+    await txn.delete('workout_templates', where: 'id=?', whereArgs: [id]);
+  }
 
   Future<List<ProgramEntry>> weekEntries(
     TrainingProgram? p,

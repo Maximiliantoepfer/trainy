@@ -6,12 +6,16 @@ import 'package:provider/provider.dart';
 import '../l10n/l10n.dart';
 import '../models/exercise.dart';
 import '../models/strength_plan.dart';
+import '../models/training_program.dart';
 import '../models/training_profile.dart';
 import '../models/workout.dart';
 import '../models/workout_plan.dart';
 import '../models/workout_planning.dart';
 import '../providers/exercise_provider.dart';
 import '../providers/active_workout_provider.dart';
+import '../providers/training_program_provider.dart';
+import '../widgets/plan_transfer.dart';
+import '../widgets/planned_exercise_list.dart';
 import '../widgets/workout_group_editor.dart';
 import '../widgets/workout_exercise_picker.dart';
 import '../widgets/library_exercise_thumbnail.dart';
@@ -422,8 +426,11 @@ class _WorkoutEditorScreenState extends State<WorkoutEditorScreen> {
 class WorkoutDetailScreen extends StatefulWidget {
   const WorkoutDetailScreen({
     this.plannedOccurrenceId,
+    this.plannedEntry,
     this.trainingProgramId,
     this.planActions,
+    this.planActionsBuilder,
+    this.previewOnly = false,
     super.key,
     required this.workout,
     this.repository,
@@ -431,7 +438,10 @@ class WorkoutDetailScreen extends StatefulWidget {
   });
   final WorkoutPlanningRepository? repository;
   final String? plannedOccurrenceId, trainingProgramId;
+  final ProgramEntry? plannedEntry;
   final Widget? planActions;
+  final Widget Function(ProgramEntry)? planActionsBuilder;
+  final bool previewOnly;
   final TrainingProfileStore? profileStore;
 
   final Workout workout;
@@ -441,6 +451,12 @@ class WorkoutDetailScreen extends StatefulWidget {
 }
 
 class _WorkoutDetailScreenState extends State<WorkoutDetailScreen> {
+  late ProgramEntry? _entry = widget.plannedEntry;
+  bool get _inPlan =>
+      widget.previewOnly ||
+      widget.plannedOccurrenceId != null ||
+      _entry != null ||
+      widget.planActions != null;
   late final WorkoutPlanningRepository _repository =
       widget.repository ?? WorkoutPlanningRepository();
   final ScrollController _scroll = ScrollController();
@@ -461,7 +477,11 @@ class _WorkoutDetailScreenState extends State<WorkoutDetailScreen> {
       context
           .read<WorkoutProvider>()
           .workouts
-          .where((w) => w.id == widget.workout.id)
+          .where(
+            (w) =>
+                w.canonicalId ==
+                (_entry?.workoutId ?? widget.workout.canonicalId),
+          )
           .firstOrNull ??
       widget.workout;
 
@@ -492,7 +512,7 @@ class _WorkoutDetailScreenState extends State<WorkoutDetailScreen> {
   Future<void> _load({bool propagateErrors = false}) async {
     try {
       final setups = await _repository.setupsForWorkout(
-        widget.workout.canonicalId,
+        _entry?.workoutId ?? widget.workout.canonicalId,
       );
       if (!mounted) return;
       setState(() {
@@ -576,6 +596,30 @@ class _WorkoutDetailScreenState extends State<WorkoutDetailScreen> {
   }
 
   Future<void> _addSetup() async {
+    if (_inPlan) {
+      // Selecting a place for this session must not change the default setup.
+      final selected = await showModalBottomSheet<String>(
+        context: context,
+        showDragHandle: true,
+        builder:
+            (c) => SafeArea(
+              child: ListView(
+                shrinkWrap: true,
+                children: [
+                  for (final setup in _setups)
+                    ListTile(
+                      title: Text(_setupLabel(setup)),
+                      trailing:
+                          setup.id == _setupId ? const Icon(Icons.check) : null,
+                      onTap: () => Navigator.pop(c, setup.id),
+                    ),
+                ],
+              ),
+            ),
+      );
+      if (mounted && selected != null) setState(() => _setupId = selected);
+      return;
+    }
     final result = await showModalBottomSheet<_SetupDraft>(
       context: context,
       isScrollControlled: true,
@@ -809,6 +853,81 @@ class _WorkoutDetailScreenState extends State<WorkoutDetailScreen> {
     );
   }
 
+  Future<void> _swapPlannedExercise(WorkoutSetupSlot slot) async {
+    final entry = _entry;
+    final setup = _currentSetup;
+    if (_busy ||
+        entry == null ||
+        setup == null ||
+        setup.workoutId != entry.workoutId) {
+      return;
+    }
+    final programs = context.read<TrainingProgramProvider>();
+    final workouts = context.read<WorkoutProvider>();
+    final exercises = context.read<ExerciseProvider>();
+    final de = Localizations.localeOf(context).languageCode == 'de';
+    setState(() => _busy = true);
+    var committed = false;
+    try {
+      final plan = programs.plans.firstWhere((p) => p.id == entry.planId);
+      final choice = await pickPlannedExercise(context, setup, slot);
+      if (!mounted || choice == null) return;
+      committed = await applyStrengthChange(
+        context,
+        plan,
+        entry,
+        setup.workoutId,
+        changeLabel: choice.label,
+        createReplacement: choice.swap.createReplacement,
+      );
+      if (!committed) return;
+      await workouts.loadWorkouts();
+      if (choice.swap.catalog != null) await exercises.loadExercises();
+      await programs.load();
+      final date = entry.date;
+      final fresh = (await programs.repository.entries(
+        plan,
+        date,
+        DateTime(date.year, date.month, date.day + 1),
+      )).firstWhere((e) => e.id == entry.id);
+      if (!mounted) return;
+      if (fresh.workoutId == null ||
+          !workouts.workouts.any((w) => w.canonicalId == fresh.workoutId)) {
+        throw StateError('Workout unavailable');
+      }
+      _entry = fresh;
+      await _load(propagateErrors: true);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(de ? 'Übung ausgetauscht' : 'Exercise replaced'),
+          ),
+        );
+      }
+    } catch (error, stack) {
+      debugPrint('Replacing planned exercise: $error\n$stack');
+      if (!mounted) return;
+      final message =
+          committed
+              ? (de
+                  ? 'Gespeichert. Bitte öffne den Termin erneut.'
+                  : 'Saved. Please reopen this session.')
+              : context.l10n.workoutEditFailed;
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(message)));
+      // A stale occurrence must not start the old workout or retry a commit.
+      if (committed ||
+          error is StateError && error.message == 'stale_proposal') {
+        Navigator.pop(context);
+      } else {
+        await _load();
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   Future<void> _startSetup(WorkoutSetup setup) async {
     final plan = await _repository.launchPlanForSetup(setup.id);
     if (!mounted) return;
@@ -876,8 +995,8 @@ class _WorkoutDetailScreenState extends State<WorkoutDetailScreen> {
       MaterialPageRoute(
         builder:
             (_) => WorkoutRunScreen(
-              plannedOccurrenceId: widget.plannedOccurrenceId,
-              trainingProgramId: widget.trainingProgramId,
+              plannedOccurrenceId: _entry?.id ?? widget.plannedOccurrenceId,
+              trainingProgramId: _entry?.planId ?? widget.trainingProgramId,
               workout: _workout,
               exercises: exercises,
               autoStart: true,
@@ -971,11 +1090,23 @@ class _WorkoutDetailScreenState extends State<WorkoutDetailScreen> {
     context.watch<WorkoutProvider>();
     final workout = _workout;
     final setup = _currentSetup;
+    final entry = _entry;
+    final canSwap =
+        !widget.previewOnly &&
+        entry != null &&
+        entry.kind == 'strength' &&
+        !entry.completed &&
+        entry.sessionId == null &&
+        calendarDays(entry.date, DateTime.now()) >= 0;
+    final actions =
+        entry != null && widget.planActionsBuilder != null
+            ? widget.planActionsBuilder!(entry)
+            : widget.planActions;
     final selecting = _selectedSlotIds.isNotEmpty;
     final l10n = context.l10n;
     final scheme = Theme.of(context).colorScheme;
     return PopScope(
-      canPop: !selecting,
+      canPop: !selecting && !(_inPlan && _busy),
       onPopInvokedWithResult: (didPop, result) {
         if (!didPop && selecting) setState(_selectedSlotIds.clear);
       },
@@ -990,7 +1121,13 @@ class _WorkoutDetailScreenState extends State<WorkoutDetailScreen> {
                   )
                   : null,
           title:
-              selecting
+              _inPlan
+                  ? Text(
+                    workout.name,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                  )
+                  : selecting
                   ? Text(l10n.selectedExercises(_selectedSlotIds.length))
                   : InkWell(
                     onTap: _busy ? null : _rename,
@@ -1011,7 +1148,7 @@ class _WorkoutDetailScreenState extends State<WorkoutDetailScreen> {
                     ),
                   ),
           actions:
-              selecting
+              selecting || _inPlan
                   ? []
                   : [
                     IconButton(
@@ -1036,7 +1173,8 @@ class _WorkoutDetailScreenState extends State<WorkoutDetailScreen> {
                   controller: _scroll,
                   padding: const EdgeInsets.fromLTRB(16, 8, 16, 20),
                   children: [
-                    if (widget.planActions != null) widget.planActions!,
+                    if (actions != null)
+                      AbsorbPointer(absorbing: _busy, child: actions),
                     Padding(
                       padding: const EdgeInsets.only(bottom: 16),
                       child: Row(
@@ -1051,7 +1189,7 @@ class _WorkoutDetailScreenState extends State<WorkoutDetailScreen> {
                             style: Theme.of(context).textTheme.titleSmall,
                           ),
                           const Spacer(),
-                          if (_busy)
+                          if (_busy && ModalRoute.isCurrentOf(context) == true)
                             const SizedBox.square(
                               dimension: 18,
                               child: CircularProgressIndicator(strokeWidth: 2),
@@ -1067,12 +1205,23 @@ class _WorkoutDetailScreenState extends State<WorkoutDetailScreen> {
                         title: Text(
                           setup == null ? l10n.selectSetup : _setupLabel(setup),
                         ),
-                        trailing: const Icon(Icons.expand_more_rounded),
-                        onTap: _busy ? null : _addSetup,
+                        trailing:
+                            _inPlan && _setups.length < 2
+                                ? null
+                                : const Icon(Icons.expand_more_rounded),
+                        onTap:
+                            _busy || _inPlan && _setups.length < 2
+                                ? null
+                                : _addSetup,
                       ),
                     ),
                     const SizedBox(height: 16),
-                    if (setup != null)
+                    if (_inPlan && setup != null)
+                      PlannedExerciseList(
+                        setup: setup,
+                        onSwap: canSwap && !_busy ? _swapPlannedExercise : null,
+                      )
+                    else if (setup != null)
                       WorkoutGroupEditor(
                         onEditPrescription: (slot) async {
                           final value = await editStrengthPrescription(
@@ -1117,84 +1266,95 @@ class _WorkoutDetailScreenState extends State<WorkoutDetailScreen> {
                       ),
                   ],
                 ),
-        bottomNavigationBar: SafeArea(
-          top: false,
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
-            child:
-                selecting
-                    ? LayoutBuilder(
-                      builder: (context, constraints) {
-                        final compact =
-                            constraints.maxWidth >= 320 &&
-                            MediaQuery.textScalerOf(context).scale(14) <= 18;
-                        Widget action(
-                          IconData icon,
-                          String label,
-                          VoidCallback callback,
-                        ) {
-                          if (!compact) {
-                            return TextButton.icon(
-                              onPressed: _busy ? null : callback,
-                              icon: Icon(icon),
-                              label: Text(label),
-                            );
-                          }
-                          return Expanded(
-                            child: TextButton(
-                              onPressed: _busy ? null : callback,
-                              child: Column(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Icon(icon),
-                                  const SizedBox(height: 4),
-                                  Text(
-                                    label,
-                                    textAlign: TextAlign.center,
-                                    style:
-                                        Theme.of(context).textTheme.labelMedium,
+        bottomNavigationBar:
+            widget.previewOnly
+                ? null
+                : SafeArea(
+                  top: false,
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+                    child:
+                        selecting
+                            ? LayoutBuilder(
+                              builder: (context, constraints) {
+                                final compact =
+                                    constraints.maxWidth >= 320 &&
+                                    MediaQuery.textScalerOf(
+                                          context,
+                                        ).scale(14) <=
+                                        18;
+                                Widget action(
+                                  IconData icon,
+                                  String label,
+                                  VoidCallback callback,
+                                ) {
+                                  if (!compact) {
+                                    return TextButton.icon(
+                                      onPressed: _busy ? null : callback,
+                                      icon: Icon(icon),
+                                      label: Text(label),
+                                    );
+                                  }
+                                  return Expanded(
+                                    child: TextButton(
+                                      onPressed: _busy ? null : callback,
+                                      child: Column(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Icon(icon),
+                                          const SizedBox(height: 4),
+                                          Text(
+                                            label,
+                                            textAlign: TextAlign.center,
+                                            style:
+                                                Theme.of(
+                                                  context,
+                                                ).textTheme.labelMedium,
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  );
+                                }
+
+                                final buttons = [
+                                  action(
+                                    Icons.folder_copy_outlined,
+                                    l10n.group,
+                                    _groupSelected,
                                   ),
-                                ],
+                                  action(
+                                    Icons.tune,
+                                    l10n.exerciseRequirement,
+                                    _chooseStatus,
+                                  ),
+                                  action(
+                                    Icons.delete_outline,
+                                    l10n.remove,
+                                    _removeSelected,
+                                  ),
+                                ];
+                                if (compact) return Row(children: buttons);
+                                return Wrap(
+                                  alignment: WrapAlignment.spaceEvenly,
+                                  children: buttons,
+                                );
+                              },
+                            )
+                            : FilledButton.icon(
+                              onPressed:
+                                  _busy || setup == null ? null : _launch,
+                              icon: const Icon(Icons.play_arrow),
+                              label: Text(
+                                setup?.profile == null
+                                    ? l10n.start
+                                    : l10n.startWithProfile(
+                                      setup!.profile!.name,
+                                    ),
                               ),
                             ),
-                          );
-                        }
-
-                        final buttons = [
-                          action(
-                            Icons.folder_copy_outlined,
-                            l10n.group,
-                            _groupSelected,
-                          ),
-                          action(
-                            Icons.tune,
-                            l10n.exerciseRequirement,
-                            _chooseStatus,
-                          ),
-                          action(
-                            Icons.delete_outline,
-                            l10n.remove,
-                            _removeSelected,
-                          ),
-                        ];
-                        if (compact) return Row(children: buttons);
-                        return Wrap(
-                          alignment: WrapAlignment.spaceEvenly,
-                          children: buttons,
-                        );
-                      },
-                    )
-                    : FilledButton.icon(
-                      onPressed: _busy || setup == null ? null : _launch,
-                      icon: const Icon(Icons.play_arrow),
-                      label: Text(
-                        setup?.profile == null
-                            ? l10n.start
-                            : l10n.startWithProfile(setup!.profile!.name),
-                      ),
-                    ),
-          ),
-        ),
+                  ),
+                ),
       ),
     );
   }

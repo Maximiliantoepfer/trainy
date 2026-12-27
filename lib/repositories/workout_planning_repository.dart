@@ -20,6 +20,9 @@ class WorkoutPlanningRepository {
 
   final DatabaseService _database;
 
+  // Snapshots are launchable in a plan, never editable library templates.
+  static const occurrencePrefix = 'occurrence:';
+
   /// A draft ID identifies the intended slot, not the contents of its workout.
   /// Compare the actual setup used by the runner, including old plans whose
   /// JSON may already contain an edit that never reached the template.
@@ -205,7 +208,7 @@ class WorkoutPlanningRepository {
                       'origin': 'catalog',
                       'isNameCustom': 0,
                     });
-            final exerciseId = await _ensureCanonicalExercise(
+            final exerciseId = await ensureCanonicalExercise(
               txn,
               exerciseLocalId,
               now,
@@ -248,7 +251,9 @@ class WorkoutPlanningRepository {
 
   Future<List<Workout>> workouts() async {
     final rows = await _database.rawQuery('''
-      SELECT template.*, EXISTS(SELECT 1 FROM strength_occurrence_parts p WHERE p.workout_id=template.id) AS occurrence_part
+      SELECT template.*, (template.id LIKE '$occurrencePrefix%' OR
+        EXISTS(SELECT 1 FROM strength_occurrence_parts p WHERE p.workout_id=template.id
+          AND p.id NOT LIKE '$occurrencePrefix%')) AS occurrence_part
       FROM workout_templates template
       WHERE template.is_archived = 0
       ORDER BY template.name COLLATE NOCASE ASC
@@ -381,7 +386,7 @@ class WorkoutPlanningRepository {
         groupId: groupIds[WorkoutGroupKind.core]!,
       );
       for (var index = 0; index < draft.exerciseIds.length; index++) {
-        final canonicalExerciseId = await _ensureCanonicalExercise(
+        final canonicalExerciseId = await ensureCanonicalExercise(
           txn,
           draft.exerciseIds[index],
           now,
@@ -738,7 +743,7 @@ class WorkoutPlanningRepository {
       );
       final now = DateTime.now().toUtc().millisecondsSinceEpoch;
       for (var index = 0; index < exerciseIds.length; index++) {
-        final canonicalId = await _ensureCanonicalExercise(
+        final canonicalId = await ensureCanonicalExercise(
           txn,
           exerciseIds[index],
           now,
@@ -841,7 +846,7 @@ class WorkoutPlanningRepository {
       final now = DateTime.now().toUtc().millisecondsSinceEpoch;
       var sortOrder = (count.single['count'] as num).toInt();
       for (final localId in ids) {
-        final canonicalId = await _ensureCanonicalExercise(txn, localId, now);
+        final canonicalId = await ensureCanonicalExercise(txn, localId, now);
         if (canonicalId == null) continue;
         final duplicate = await txn.query(
           'workout_slots_v2',
@@ -1158,7 +1163,7 @@ class WorkoutPlanningRepository {
     String? profileId,
   }) async {
     await _database.transaction((txn) async {
-      final exerciseId = await _ensureCanonicalExercise(
+      final exerciseId = await ensureCanonicalExercise(
         txn,
         localExerciseId,
         DateTime.now().toUtc().millisecondsSinceEpoch,
@@ -1629,7 +1634,7 @@ class WorkoutPlanningRepository {
     }
   }
 
-  static Future<String?> _ensureCanonicalExercise(
+  static Future<String?> ensureCanonicalExercise(
     DatabaseExecutor db,
     int legacyExerciseId,
     int now,

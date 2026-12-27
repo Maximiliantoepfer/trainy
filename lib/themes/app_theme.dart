@@ -436,14 +436,15 @@ class AppTheme {
   static const double kLgRadius = 20;
 
   static NavigationBarThemeData _navBarTheme(ColorScheme scheme, Color bg) {
+    var selected = scheme.primary;
+    for (var i = 1; i <= 10 && contrast(selected, bg) < 3; i++) {
+      selected = Color.lerp(scheme.primary, scheme.onSurface, i / 10)!;
+    }
     return NavigationBarThemeData(
       backgroundColor: bg,
       elevation: 0,
       surfaceTintColor: Colors.transparent,
-      indicatorColor:
-          scheme.brightness == Brightness.light
-              ? scheme.primary.withValues(alpha: .12)
-              : Colors.transparent,
+      indicatorColor: Colors.transparent,
       indicatorShape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(kRadiusSm),
       ),
@@ -451,9 +452,7 @@ class AppTheme {
         (states) => IconThemeData(
           color:
               states.contains(WidgetState.selected)
-                  ? (scheme.brightness == Brightness.light
-                      ? scheme.onSurface
-                      : accessibleAccent(scheme))
+                  ? selected
                   : scheme.onSurfaceVariant,
           size: states.contains(WidgetState.selected) ? 32 : 28,
         ),

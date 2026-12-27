@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:developer' show TimelineTask;
 import '../services/running_replan.dart';
+import '../services/cardio_training.dart';
 import '../services/plan_calendar_conflicts.dart';
 import '../widgets/plan_conflict_review.dart';
 import '../services/running_week_schedule.dart';
@@ -8,6 +9,7 @@ import '../services/running_plan_engine.dart';
 import '../widgets/plan_week_setup.dart';
 import '../widgets/plan_move_sheet.dart';
 import '../services/strength_planning.dart';
+import 'package:flutter/foundation.dart' show setEquals;
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
@@ -18,13 +20,15 @@ import '../models/training_program.dart';
 import '../providers/cardio_provider.dart';
 import '../providers/training_program_provider.dart';
 import '../providers/workout_provider.dart';
-import '../services/cardio_training.dart';
 import '../widgets/plan_controls.dart';
 import '../widgets/running_forecast_view.dart';
 import 'cardio_profile_screen.dart';
-import 'cardio_editor_screen.dart';
+import 'running_workout_picker.dart';
+import '../models/plan_profile_draft.dart';
+import '../models/run_transfer.dart';
+import '../widgets/running_reference_fields.dart';
+import 'strength_profile_screen.dart';
 import 'training_library_screen.dart';
-import 'user_training_profile_screen.dart';
 import '../l10n/planning_l10n.dart';
 import '../l10n/running_pace_l10n.dart';
 import '../widgets/running_pace_card.dart';
@@ -48,10 +52,13 @@ class TrainingPlanSetupScreen extends StatefulWidget {
     this.existing,
     this.initialSection,
     this.startFresh = false,
+    this.refreshRunning = false,
+    this.onApplied,
   });
   final TrainingProgram? existing;
   final String? initialSection;
-  final bool startFresh;
+  final bool startFresh, refreshRunning;
+  final ValueChanged<DateTime>? onApplied;
   @override
   State<TrainingPlanSetupScreen> createState() =>
       _TrainingPlanSetupScreenState();
@@ -76,6 +83,19 @@ class _TrainingPlanSetupScreenState extends State<TrainingPlanSetupScreen> {
   final _strengthReplacements = <String, String>{};
   Set<String> _runningEdits = {};
   Future<void> _writes = Future.value();
+  bool _hasDraft = false;
+  bool _chooseMode = false;
+  bool _referenceReviewed = false;
+  Map<String, dynamic>? _timeInputs;
+  late final _profiles = PlanProfileDraft(() async {
+    if (!mounted || _saved) throw StateError('editor_closed');
+    _persist();
+    await _writes;
+    if (_writeFailed) throw StateError('draft_failed');
+  });
+  AthleteRunningProfile get _runningProfile =>
+      _profiles.running ?? context.read<CardioProvider>().profile;
+
   String get _draftKey =>
       widget.initialSection == null
           ? 'plan:${widget.existing?.id ?? 'new'}'
@@ -208,8 +228,11 @@ class _TrainingPlanSetupScreenState extends State<TrainingPlanSetupScreen> {
           TrainingProgram(
             name: context.plan('myPlan'),
             start: DateUtils.dateOnly(DateTime.now()),
-            strengthGoal: 'generalFitness',
-            runningGoal: 'runFaster',
+            strengthGoal: previous?.strengthGoal ?? 'generalFitness',
+            runningGoal:
+                previous?.runningGoal ??
+                runningProfile.planning.goal ??
+                'runFaster',
           );
       _sports =
           widget.existing == null
@@ -228,7 +251,8 @@ class _TrainingPlanSetupScreenState extends State<TrainingPlanSetupScreen> {
       if (widget.initialSection != null) {
         _sports.add(widget.initialSection!);
       }
-      _runningChanged = widget.existing == null;
+      _runningChanged = widget.existing == null || widget.refreshRunning;
+      _dirtyRunning = widget.refreshRunning;
       final settings = _program!.strengthSettings;
       _manualRunning = settings['manualRunning'] == true;
       _manualStrength = settings['manualStrength'] == true;
@@ -236,6 +260,14 @@ class _TrainingPlanSetupScreenState extends State<TrainingPlanSetupScreen> {
       _dailyLimit = settings['dailyLimit'] as int? ?? 60;
       _runMinutes = settings['runMinutes'] as int? ?? _runMinutes;
       if (draft != null) {
+        _hasDraft = true;
+        if (draft['profiles'] case final Map values) {
+          _profiles.restore(Map<String, dynamic>.from(values));
+        }
+        _referenceReviewed = draft['referenceReviewed'] == true;
+        if (draft['timeInputs'] case final Map values) {
+          _timeInputs = Map<String, dynamic>.from(values);
+        }
         _reassess = draft['reassess'] == true;
         _dirtyRunning = draft['dirtyRunning'] == true;
         _manualStrength = draft['manualStrength'] == true;
@@ -292,10 +324,8 @@ class _TrainingPlanSetupScreenState extends State<TrainingPlanSetupScreen> {
         }
       }
       if (!mounted) return;
-      if (widget.existing != null || previous != null) {
-        _revision =
-            draft?['revision'] as String? ?? await repo.revision(_program!.id);
-      }
+      _revision =
+          draft?['revision'] as String? ?? await repo.revision(_program!.id);
       if (widget.existing != null) {
         final assigned = {
           for (final slot in widget.existing!.slots) slot.id: slot.workoutId,
@@ -320,6 +350,7 @@ class _TrainingPlanSetupScreenState extends State<TrainingPlanSetupScreen> {
         }
       }
       if (!mounted) return;
+      _pruneRemovedSlotEdits();
       _step = _step.clamp(0, _steps.length - 1);
       if (widget.initialSection == 'running' && !_program!.hasRunning) {
         _program = _program!.copyWith(
@@ -349,6 +380,20 @@ class _TrainingPlanSetupScreenState extends State<TrainingPlanSetupScreen> {
           _step = _steps.indexOf('running');
         }
       }
+      if (!_sharedWeek && draft == null) {
+        final section = widget.initialSection;
+        if (section == 'running' && !_manualRunning) {
+          _chooseMode = ProfileReadiness.running(_runningProfile).isNotEmpty;
+        } else if (section == 'strength' && !_manualStrength) {
+          final places = context.read<TrainingProfileProvider>();
+          _chooseMode =
+              ProfileReadiness.strengthForGeneration(
+                await repo.userProfile(),
+                await places.profiles(),
+              ).isNotEmpty;
+        }
+      }
+      if (!mounted) return;
       _name.text = _program!.name;
       _target.text =
           draft?['targetText'] as String? ??
@@ -358,11 +403,16 @@ class _TrainingPlanSetupScreenState extends State<TrainingPlanSetupScreen> {
       _name.addListener(_persist);
       _target.addListener(_targetChanged);
       setState(() => _ready = true);
-      if (_steps[_step] == 'running' &&
+      if (!_chooseMode &&
+          _steps[_step] == 'running' &&
           !_manualRunning &&
           !await _ensureProfiles({'running'}) &&
           mounted) {
-        _back();
+        if (_profiles.closeRequested) {
+          await _closeDraft();
+        } else {
+          _back();
+        }
       }
     } catch (_) {
       if (mounted) setState(() => _error = 'error');
@@ -375,8 +425,31 @@ class _TrainingPlanSetupScreenState extends State<TrainingPlanSetupScreen> {
     _persist();
   }
 
+  void _pruneRemovedSlotEdits() {
+    if (_strengthMoves.isEmpty && _strengthReplacements.isEmpty) return;
+    final slots = {for (final slot in _program!.slots) slot.id: slot};
+    bool removed(String key, String _) {
+      final sep = key.lastIndexOf(':');
+      if (sep < 0) return true;
+      final slot = slots[key.substring(0, sep)];
+      final date = DateTime.tryParse(key.substring(sep + 1));
+      return slot == null || date == null || !_occursOn(slot, date);
+    }
+
+    _strengthMoves.removeWhere((key, target) {
+      final date = DateTime.tryParse(target);
+      return removed(key, target) ||
+          date == null ||
+          date.isBefore(_start) ||
+          (_program!.endDate?.isBefore(date) ?? false);
+    });
+    _strengthReplacements.removeWhere(removed);
+  }
+
   void _persist() {
     if (!_ready || _saved) return;
+    _hasDraft = true;
+    _pruneRemovedSlotEdits();
     _program = _program!.copyWith(
       name: _name.text,
       availableDays: _available.toList()..sort(),
@@ -384,6 +457,9 @@ class _TrainingPlanSetupScreenState extends State<TrainingPlanSetupScreen> {
     final repo = context.read<TrainingProgramProvider>().repository;
     final data = {
       'wizardVersion': 4,
+      'profiles': _profiles.toJson(),
+      'referenceReviewed': _referenceReviewed,
+      'timeInputs': _timeInputs,
       if (_strengthDraft != null) 'strengthDraft': _strengthDraft,
       'section': _steps.elementAtOrNull(_step),
       'revision': _revision,
@@ -434,6 +510,53 @@ class _TrainingPlanSetupScreenState extends State<TrainingPlanSetupScreen> {
       }
     });
     _persist();
+  }
+
+  void _switchStrengthMode(bool manual) {
+    if (_manualStrength == manual) return;
+    _change(() {
+      _manualStrength = manual;
+      _strength = null;
+      final p = _program!;
+      final settings = {...p.strengthSettings, 'manualStrength': manual};
+      if (manual) settings.remove('proposal');
+      _program = p.copyWith(strengthSettings: settings);
+      if (manual && !_sharedWeek && _program!.strengthSeries.isEmpty) {
+        _setStrengthDays(
+          ProgramSplits.suggestedDays(_available, _strengthCount).toSet(),
+        );
+      }
+    });
+  }
+
+  void _switchRunningMode(bool manual) {
+    if (_manualRunning == manual) return;
+    _change(() {
+      _manualRunning = manual;
+      final p = _program!;
+      _program = p.copyWith(
+        strengthSettings: {...p.strengthSettings, 'manualRunning': manual},
+      );
+      if (manual) {
+        final saved = context.read<CardioProvider>().occurrences.where(
+          (o) => o.planId == p.id,
+        );
+        final known = saved.map((o) => o.id).toSet();
+        _addedRuns.addAll(_runningEdits.difference(known));
+        _running = RunningWeekSchedule.manualProposal(
+          _running,
+          saved,
+          _runningEdits,
+        );
+        _fixedRuns.clear();
+      }
+      // Preserve hand-picked dates so automatic scheduling can plan around them.
+      if (!manual && !_program!.hasRunning) {
+        _program = _program!.copyWith(
+          runningDays: ProgramSplits.suggestedDays(_available, _runningCount),
+        );
+      }
+    }, running: true);
   }
 
   void _setStrengthDays(Set<int> days, {String? split}) {
@@ -717,7 +840,7 @@ class _TrainingPlanSetupScreenState extends State<TrainingPlanSetupScreen> {
     if (!await _ensureProfiles({'running'})) return;
     if (!mounted) return;
     final cardio = context.read<CardioProvider>();
-    final p = cardio.profile;
+    final p = _runningProfile;
     if (!mounted) return;
     final profile = AthleteRunningProfile.fromJson({
       ...p.toJson(),
@@ -751,9 +874,14 @@ class _TrainingPlanSetupScreenState extends State<TrainingPlanSetupScreen> {
       cardio.repository,
     ).constraints(_program!, effectiveFrom: _start);
     if (!mounted) return;
+    final edited = {
+      for (final run
+          in _running?.occurrences ?? const <ScheduledCardioWorkout>[])
+        if (_runningEdits.contains(run.id)) run.id: run,
+    };
     _fixedRuns
       ..clear()
-      ..addAll(constraints.fixed);
+      ..addAll(constraints.fixed.map((run) => edited[run.id] ?? run));
     final added =
         _running?.occurrences
             .where((o) => _addedRuns.contains(o.id))
@@ -785,7 +913,7 @@ class _TrainingPlanSetupScreenState extends State<TrainingPlanSetupScreen> {
       endDate: _program!.endDate,
       fixed: [
         ...added,
-        ...constraints.fixed,
+        ..._fixedRuns,
         for (final e in _carry)
           if (e.cardio != null) e.cardio!,
       ],
@@ -806,19 +934,35 @@ class _TrainingPlanSetupScreenState extends State<TrainingPlanSetupScreen> {
       request: generated.request,
       baseWeeks: generated.baseWeeks,
       warnings: generated.warnings,
-      occurrences: [...generated.occurrences, ...added]
-        ..sort((a, b) => a.date.compareTo(b.date)),
+      occurrences: [
+        ...generated.occurrences,
+        ...added,
+        for (final run in _fixedRuns)
+          if (edited.containsKey(run.id) && !_addedRuns.contains(run.id)) run,
+      ]..sort((a, b) => a.date.compareTo(b.date)),
     );
-    final old = _running;
-    _running =
-        old == null
-            ? refreshed
-            : RunningWeekSchedule.reconcileEdits(
-              old,
-              refreshed,
-              _runningEdits,
-              origins: _origins,
-            );
+    final previous =
+        _running ??
+        RunningPlanProposal(
+          id: _program!.id,
+          request: generated.request,
+          baseWeeks: 0,
+          warnings: const [],
+          occurrences:
+              cardio.occurrences
+                  .where(
+                    (o) =>
+                        o.planId == _program!.id &&
+                        !RunningReplan.isProtected(o),
+                  )
+                  .toList(),
+        );
+    _running = RunningWeekSchedule.reconcileEdits(
+      previous,
+      refreshed,
+      _runningEdits,
+      origins: _origins,
+    );
     _dirtyRunning = false;
     if (mounted) setState(() {});
   }
@@ -858,6 +1002,7 @@ class _TrainingPlanSetupScreenState extends State<TrainingPlanSetupScreen> {
                 sessionId: o.sessionId,
               ),
               preview: true,
+              profile: _runningProfile,
               onSave: (workout) async {
                 final proposal = _running;
                 final items =
@@ -888,7 +1033,9 @@ class _TrainingPlanSetupScreenState extends State<TrainingPlanSetupScreen> {
                               planId: e.planId,
                               date: e.date,
                               workout: workout,
-                              locked: true,
+                              locked:
+                                  e.locked ||
+                                  !isRunTargetChange(e.workout, workout),
                               status: e.status,
                               sessionId: e.sessionId,
                             )
@@ -907,20 +1054,40 @@ class _TrainingPlanSetupScreenState extends State<TrainingPlanSetupScreen> {
     if (_step > 0) {
       _change(() => _step--);
     } else {
-      Navigator.pop(context, false);
+      _closeDraft();
     }
   }
 
   Future<void> _closeDraft() async {
+    _profiles.closeRequested = false;
     if (_busy) return;
+    if (!_hasDraft || _saved) {
+      Navigator.pop(context, _saved);
+      return;
+    }
     _persist();
     setState(() => _busy = true);
     await _writes;
     if (!mounted) return;
     if (_writeFailed) {
-      setState(() => _busy = false);
+      setState(() {
+        _busy = false;
+        _error = 'savingError';
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(context.planning('savingError')),
+          action: SnackBarAction(
+            label: context.plan('retry'),
+            onPressed: _closeDraft,
+          ),
+        ),
+      );
       return;
     }
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text(context.planning('draftSaved'))));
     Navigator.pop(context, false);
   }
 
@@ -929,6 +1096,11 @@ class _TrainingPlanSetupScreenState extends State<TrainingPlanSetupScreen> {
     final workouts = context.read<WorkoutProvider>();
     final cardio = context.read<CardioProvider>();
     final exercises = context.read<ExerciseProvider?>();
+    final places = context.read<TrainingProfileProvider?>();
+    if (_profiles.places != null) await places?.reload();
+    if (places?.error != null && _profiles.places != null) {
+      throw StateError('reload');
+    }
     await store.load();
     if (store.error != null || store.active?.id != _program!.id) {
       throw StateError('reload');
@@ -939,7 +1111,13 @@ class _TrainingPlanSetupScreenState extends State<TrainingPlanSetupScreen> {
     if (workouts.error != null || cardio.error != null) {
       throw StateError('reload');
     }
-    if (mounted) Navigator.pop(context, true);
+    if (mounted) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(context.plan('planSaved'))));
+      widget.onApplied?.call(_start);
+      Navigator.pop(context, true);
+    }
   }
 
   Future<void> _next({bool strengthReady = false}) async {
@@ -1035,7 +1213,7 @@ class _TrainingPlanSetupScreenState extends State<TrainingPlanSetupScreen> {
         if (!mounted) return;
         if (next == 'preview') {
           await _measure('generate', _preview);
-          if (!mounted) return;
+          if (!mounted || _requiresPreview || _profiles.closeRequested) return;
         }
         _change(() => _step++);
         return;
@@ -1087,6 +1265,7 @@ class _TrainingPlanSetupScreenState extends State<TrainingPlanSetupScreen> {
           runningOrigins: _origins,
           manualRunning: _manualRunning,
           carryOver: _carry,
+          profiles: _profiles.changes(_sports),
           expectedRevision: _revision,
           draftId: _draftKey,
           effectiveFrom: _effectiveFrom,
@@ -1111,7 +1290,10 @@ class _TrainingPlanSetupScreenState extends State<TrainingPlanSetupScreen> {
         context,
       ).showSnackBar(SnackBar(content: Text(context.planning(message))));
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted) {
+        setState(() => _busy = false);
+        if (_profiles.closeRequested) await _closeDraft();
+      }
     }
   }
 
@@ -1138,7 +1320,7 @@ class _TrainingPlanSetupScreenState extends State<TrainingPlanSetupScreen> {
 
   Future<void> _skipSport(String sport) async {
     if (widget.existing != null && widget.initialSection == sport) {
-      Navigator.pop(context, false);
+      await _closeDraft();
       return;
     }
     if (sport == 'running') {
@@ -1173,6 +1355,17 @@ class _TrainingPlanSetupScreenState extends State<TrainingPlanSetupScreen> {
   }
 
   void _strengthComplete(StrengthSetupResult result) {
+    final changedLoad =
+        _combined &&
+        !_manualRunning &&
+        _sharedWeek &&
+        !setEquals(
+          _currentSlots
+              .where((s) => s.kind == 'strength' && s.legHeavy)
+              .map((s) => s.weekday)
+              .toSet(),
+          result.slots.where((s) => s.legHeavy).map((s) => s.weekday).toSet(),
+        );
     _change(() {
       _strengthDraft = null;
       _strengthMinutes = result.settings['minutes'] as int;
@@ -1199,7 +1392,7 @@ class _TrainingPlanSetupScreenState extends State<TrainingPlanSetupScreen> {
           ...result.slots,
         ],
       );
-    });
+    }, running: changedLoad);
     _next(strengthReady: true);
   }
 
@@ -1213,16 +1406,16 @@ class _TrainingPlanSetupScreenState extends State<TrainingPlanSetupScreen> {
       final places = context.read<TrainingProfileProvider>();
       Future<bool> ready() async =>
           sport == 'running'
-              ? ProfileReadiness.running(cardio.profile).isEmpty
+              ? ProfileReadiness.running(_runningProfile).isEmpty
               : ProfileReadiness.strength(
-                await repo.userProfile(),
-                await places.profiles(),
+                _profiles.user ?? await repo.userProfile(),
+                _profiles.availablePlaces(await places.profiles()),
               ).isEmpty;
       if (await ready() && !(sport == 'running' && _reassess)) {
         if (sport == 'running' &&
             widget.existing?.hasRunning != true &&
             !_runningProfileApplied) {
-          _useRunningProfile(cardio.profile);
+          _useRunningProfile(_runningProfile);
         }
         continue;
       }
@@ -1236,28 +1429,28 @@ class _TrainingPlanSetupScreenState extends State<TrainingPlanSetupScreen> {
                       ? CardioProfileScreen(
                         provider: cardio,
                         setupRepository: repo,
+                        planDraft: _profiles,
                         reassess: _reassess,
-                        planDays: _sharedWeek ? _available.toList() : null,
-                        planCount: _sharedWeek ? _runningCount : null,
-                        planMinutes: _sharedWeek ? _runMinutes : null,
-                        dailyLimit: _sharedWeek ? _dailyLimit : null,
+                        planDays: _available.toList(),
+                        planCount: _runningCount.clamp(1, _available.length),
+                        planMinutes: _runMinutes,
+                        dailyLimit: _dailyLimit,
                         offerReplan: false,
                       )
-                      : const UserTrainingProfileScreen(
-                        strengthOnly: true,
-                        setup: true,
-                      ),
+                      : StrengthProfileScreen(planDraft: _profiles),
         ),
       );
       if (!mounted) return false;
+      if (_profiles.closeRequested) return false;
       if (completed != true || !await ready()) {
         if (mounted) setState(() => _error = 'profileRequired');
         return false;
       }
       if (sport == 'running') {
         if (_reassess || widget.existing?.hasRunning != true) {
-          _useRunningProfile(cardio.profile);
+          _useRunningProfile(_runningProfile);
         }
+        _referenceReviewed = true;
         _reassess = false;
         _dirtyRunning = true;
         _runningChanged = true;
@@ -1293,15 +1486,17 @@ class _TrainingPlanSetupScreenState extends State<TrainingPlanSetupScreen> {
       }
     }
     _runningProfileApplied = true;
-    _program = _program!.copyWith(
-      runningGoal: profile.planning.goal ?? 'runFaster',
-    );
+    if (widget.existing?.hasRunning != true && _program!.runningGoal.isEmpty) {
+      _program = _program!.copyWith(
+        runningGoal: profile.planning.goal ?? 'runFaster',
+      );
+    }
     _dirtyRunning = true;
   }
 
   Future<void> _editRunningProfile({bool referenceOnly = false}) async {
     final cardio = context.read<CardioProvider>();
-    final oldGoal = cardio.profile.planning.goal;
+    final planDays = _available.toList();
     final changed = await Navigator.push<bool>(
       context,
       MaterialPageRoute(
@@ -1311,15 +1506,22 @@ class _TrainingPlanSetupScreenState extends State<TrainingPlanSetupScreen> {
               setupRepository:
                   context.read<TrainingProgramProvider>().repository,
               initialQuestion: referenceOnly ? 'reference' : null,
+              planDraft: _profiles,
+              planDays: planDays,
+              planCount: _runningCount.clamp(1, planDays.length),
+              planMinutes: _runMinutes,
+              dailyLimit: _dailyLimit,
               offerReplan: false,
             ),
       ),
     );
-    if (changed != true || !mounted) return;
+    if (!mounted) return;
+    if (_profiles.closeRequested) return _closeDraft();
+    if (changed != true) return;
     _change(() {
-      if (!referenceOnly && oldGoal != cardio.profile.planning.goal) {
-        _useRunningProfile(cardio.profile);
-      }
+      _referenceReviewed = true;
+      _timeInputs = null;
+      _runningProfileApplied = true;
     }, running: true);
   }
 
@@ -1404,7 +1606,9 @@ class _TrainingPlanSetupScreenState extends State<TrainingPlanSetupScreen> {
     StrengthWorkoutDraft draft, {
     Widget? planActions,
   }) async {
-    final places = await context.read<TrainingProfileProvider>().profiles();
+    final places = _profiles.availablePlaces(
+      await context.read<TrainingProfileProvider>().profiles(),
+    );
     if (!mounted) return;
     final result = await Navigator.push<StrengthWorkoutDraft>(
       context,
@@ -1457,6 +1661,22 @@ class _TrainingPlanSetupScreenState extends State<TrainingPlanSetupScreen> {
     return false;
   }
 
+  bool _occursOn(ProgramSlot slot, DateTime date) {
+    final p = _program!;
+    final firstMonday = DateTime(
+      p.start.year,
+      p.start.month,
+      p.start.day - p.start.weekday + 1,
+    );
+    final week = calendarDays(date, firstMonday) ~/ 7;
+    return !date.isBefore(_start) &&
+        !(p.endDate?.isBefore(date) ?? false) &&
+        slot.weekday == date.weekday &&
+        (slot.cycleWeek == 0 || slot.cycleWeek == week % 2 + 1) &&
+        !(slot.from?.isAfter(date) ?? false) &&
+        !(slot.until?.isBefore(date) ?? false);
+  }
+
   List<ProgramEntry> _strengthPreviewEntries(DateTime monday) {
     final p = _program!, result = <ProgramEntry>[];
     final horizon = DateTime(monday.year, monday.month, monday.day + 7);
@@ -1474,21 +1694,8 @@ class _TrainingPlanSetupScreenState extends State<TrainingPlanSetupScreen> {
               case final DateTime original)
             original,
     };
-    final firstMonday = DateTime(
-      p.start.year,
-      p.start.month,
-      p.start.day - p.start.weekday + 1,
-    );
     for (final date in dates) {
-      if (p.endDate != null && date.isAfter(p.endDate!)) continue;
-      final week = calendarDays(date, firstMonday) ~/ 7;
-      for (final slot in p.slots.where(
-        (s) =>
-            s.weekday == date.weekday &&
-            (s.cycleWeek == 0 || s.cycleWeek == week % 2 + 1) &&
-            (s.from == null || !date.isBefore(s.from!)) &&
-            (s.until == null || !date.isAfter(s.until!)),
-      )) {
+      for (final slot in p.slots.where((s) => _occursOn(s, date))) {
         final id = '${slot.id}:${dateKey(date)}';
         final target =
             _strengthMoves[id] == null
@@ -1749,7 +1956,10 @@ class _TrainingPlanSetupScreenState extends State<TrainingPlanSetupScreen> {
       for (final day in _strengthMoves.values) DateTime.parse(day),
       for (final slot in p.slots)
         if (slot.from != null && slot.from == slot.until) slot.from!,
-      for (final o in _running?.occurrences ?? const <ScheduledCardioWorkout>[])
+      for (final o
+          in _manualRunning && p.hasRunning
+              ? _manualOccurrences
+              : _running?.occurrences ?? const <ScheduledCardioWorkout>[])
         if (_manualRunning ||
             _addedRuns.contains(o.id) ||
             _runningEdits.contains(o.id))
@@ -1847,7 +2057,8 @@ class _TrainingPlanSetupScreenState extends State<TrainingPlanSetupScreen> {
           entryBuilder:
               (e) => PlanWorkoutTile(
                 entry: e,
-                units: context.read<CardioProvider>().profile.units,
+                units: _runningProfile.units,
+                profile: _runningProfile,
                 detail: _proposalSummary(e),
                 onTap: () => _openPreviewEntry(e),
               ),
@@ -1880,6 +2091,7 @@ class _TrainingPlanSetupScreenState extends State<TrainingPlanSetupScreen> {
           MaterialPageRoute(
             builder:
                 (_) => PlannedCardioScreen(
+                  profile: _runningProfile,
                   entry: e,
                   preview: true,
                   readOnly: true,
@@ -1923,8 +2135,11 @@ class _TrainingPlanSetupScreenState extends State<TrainingPlanSetupScreen> {
         context,
         MaterialPageRoute(
           builder:
-              (_) =>
-                  WorkoutDetailScreen(workout: assigned, planActions: actions),
+              (_) => WorkoutDetailScreen(
+                workout: assigned,
+                planActions: actions,
+                previewOnly: true,
+              ),
         ),
       );
       return;
@@ -1980,13 +2195,10 @@ class _TrainingPlanSetupScreenState extends State<TrainingPlanSetupScreen> {
       context,
       MaterialPageRoute(
         builder:
-            (_) => CardioEditorScreen(
-              workout: CardioTraining.template(
-                'easy5k',
-                cardio.profile,
-                context.cardio,
-              ),
-              units: cardio.profile.units,
+            (_) => RunningWorkoutPicker(
+              profile: _runningProfile,
+              replacing: false,
+              saveLabel: context.planning('draftApply'),
             ),
       ),
     );
@@ -2096,15 +2308,71 @@ class _TrainingPlanSetupScreenState extends State<TrainingPlanSetupScreen> {
         ),
       );
     }
+    if (_chooseMode) {
+      final strength = title == 'strength';
+      return Scaffold(
+        appBar: AppBar(
+          title: Text(context.planning(title)),
+          actions: [CloseButton(onPressed: _busy ? null : _closeDraft)],
+        ),
+        body: SafeArea(
+          child: ListView(
+            padding: const EdgeInsets.all(20),
+            children: [
+              Text(
+                context.planning('choosePlanningMode'),
+                style: Theme.of(context).textTheme.titleLarge,
+              ),
+              const SizedBox(height: 16),
+              FilledButton(
+                onPressed:
+                    _busy
+                        ? null
+                        : () async {
+                          if (!strength) {
+                            setState(() => _busy = true);
+                            final ready = await _ensureProfiles({'running'});
+                            if (!mounted) return;
+                            setState(() => _busy = false);
+                            if (_profiles.closeRequested) return _closeDraft();
+                            if (!ready) return;
+                          }
+                          setState(() => _chooseMode = false);
+                        },
+                child: Text(context.planning('generatePlan')),
+              ),
+              const SizedBox(height: 8),
+              OutlinedButton(
+                onPressed:
+                    _busy
+                        ? null
+                        : () {
+                          _chooseMode = false;
+                          strength
+                              ? _switchStrengthMode(true)
+                              : _switchRunningMode(true);
+                        },
+                child: Text(context.planning('planManually')),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
     if (title == 'strength' && !_manualStrength) {
       return AbsorbPointer(
         absorbing: _busy,
         child: StrengthPlanWizard(
           key: ValueKey('strength-wizard-${p.id}'),
           program: p,
+          profiles: _profiles,
+          parentError: _error,
+          onClose: _closeDraft,
+          onManual: () => _switchStrengthMode(true),
           onComplete: _strengthComplete,
           onBack: _back,
           sharedWeek: _sharedWeek,
+          nextIsPreview: _steps[_step + 1] == 'preview',
           parentBusy: _busy,
           draft: _strengthDraft,
           onDraft: (draft) {
@@ -2118,34 +2386,18 @@ class _TrainingPlanSetupScreenState extends State<TrainingPlanSetupScreen> {
       );
     }
     return PopScope(
-      canPop: !_busy && _step == 0,
+      canPop: false,
       onPopInvokedWithResult: (didPop, result) {
-        if (!didPop && !_busy && _step > 0) _change(() => _step--);
+        if (!didPop && !_busy) _back();
       },
       child: Scaffold(
         appBar: AppBar(
-          leading: BackButton(
-            onPressed:
-                _busy
-                    ? null
-                    : () {
-                      if (_step > 0) {
-                        _change(() => _step--);
-                      } else {
-                        Navigator.maybePop(context);
-                      }
-                    },
-          ),
+          leading: BackButton(onPressed: _busy ? null : _back),
           title: Text(
             context.plan(widget.existing == null ? 'createPlan' : 'myPlan'),
           ),
           actions: [
-            if (_ready)
-              IconButton(
-                icon: const Icon(Icons.save_outlined),
-                tooltip: context.planning('saveAndClose'),
-                onPressed: _busy ? null : _closeDraft,
-              ),
+            if (_ready) CloseButton(onPressed: _busy ? null : _closeDraft),
           ],
         ),
         bottomNavigationBar:
@@ -2167,8 +2419,11 @@ class _TrainingPlanSetupScreenState extends State<TrainingPlanSetupScreen> {
                           ? _requiresPreview
                               ? context.planning('refreshPreview')
                               : (widget.existing == null
-                                  ? context.plan('activate')
+                                  ? context.planning('activatePlan')
                                   : context.planning('applyChanges'))
+                          : title != 'interests' &&
+                              _steps[_step + 1] == 'preview'
+                          ? context.planning('previewPlan')
                           : context.plan('next'),
                     ),
                   ),
@@ -2254,13 +2509,7 @@ class _TrainingPlanSetupScreenState extends State<TrainingPlanSetupScreen> {
                         minutes: _strengthMinutes,
                         onCount: (v) => _change(() => _strengthCount = v),
                         onMinutes: (v) => _change(() => _strengthMinutes = v),
-                        onManual:
-                            (v) => _change(() {
-                              if (v == _manualStrength) return;
-                              _manualStrength = v;
-                              _strengthDraft = null;
-                              _strength = null;
-                            }),
+                        onManual: _switchStrengthMode,
                       ),
                     if (_sports.contains('running'))
                       SportScheduleField(
@@ -2274,15 +2523,7 @@ class _TrainingPlanSetupScreenState extends State<TrainingPlanSetupScreen> {
                         onMinutes:
                             (v) =>
                                 _change(() => _runMinutes = v, running: true),
-                        onManual:
-                            (v) => _change(() {
-                              if (v == _manualRunning) return;
-                              _manualRunning = v;
-                              _running = null;
-                              _runningEdits.clear();
-                              _addedRuns.clear();
-                              _origins.clear();
-                            }, running: true),
+                        onManual: _switchRunningMode,
                       ),
                   ],
                   if (widget.existing == null &&
@@ -2312,10 +2553,78 @@ class _TrainingPlanSetupScreenState extends State<TrainingPlanSetupScreen> {
                     ),
                 ],
                 if (title == 'strength' && _manualStrength) ...[
+                  if (!_sharedWeek)
+                    PlanModeChoice(
+                      manual: true,
+                      onChanged: _switchStrengthMode,
+                    ),
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: const Icon(Icons.person_outline_rounded),
+                    title: Text(context.plan('strengthProfile')),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: () async {
+                      final changed = await Navigator.push<bool>(
+                        context,
+                        MaterialPageRoute(
+                          builder:
+                              (_) =>
+                                  StrengthProfileScreen(planDraft: _profiles),
+                        ),
+                      );
+                      if (!mounted) return;
+                      if (_profiles.closeRequested) return _closeDraft();
+                      if (changed == true) _change(() {});
+                    },
+                  ),
                   for (final slot in _currentSlots.where(
                     (s) => s.kind == 'strength',
                   ))
                     _slot(slot),
+                ],
+                if (title == 'running') ...[
+                  if (!_sharedWeek)
+                    PlanModeChoice(
+                      manual: _manualRunning,
+                      onChanged: _switchRunningMode,
+                    ),
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: const Icon(Icons.person_outline_rounded),
+                    title: Text(context.planning('currentState')),
+                    subtitle: Text(
+                      _runningProfile.level == null
+                          ? context.plan('runningProfile')
+                          : '${context.plan('runningProfile')} · ${context.planning(_runningProfile.level!.name)}',
+                    ),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: _editRunningProfile,
+                  ),
+                  if (_referenceReviewed)
+                    RunningPaceCard(
+                      profile: _runningProfile,
+                      start: _start,
+                      onEdit: () => _change(() => _referenceReviewed = false),
+                    )
+                  else if (ProfileReadiness.running(_runningProfile).isEmpty &&
+                      (_runningProfile.continuousMinutes >= 30 ||
+                          _runningProfile.referenceSeconds != null ||
+                          _runningProfile.bestSeconds != null))
+                    RunningReferenceFields(
+                      profile: _runningProfile,
+                      start: _start,
+                      initialDraft: _timeInputs,
+                      onDraft: (data) {
+                        _timeInputs = data;
+                        _persist();
+                      },
+                      onChanged:
+                          (value) => _change(
+                            () => _profiles.running = value,
+                            running: !_manualRunning,
+                          ),
+                    ),
+                  const SizedBox(height: 16),
                 ],
                 if (title == 'running' && _manualRunning) ...[
                   for (final kept in _carry.where((e) => e.cardio != null))
@@ -2402,61 +2711,17 @@ class _TrainingPlanSetupScreenState extends State<TrainingPlanSetupScreen> {
                         ),
                       ),
                     ),
-                  RunningPaceCard(
-                    profile: context.read<CardioProvider>().profile,
-                    start: _start,
-                    onEdit: () => _editRunningProfile(referenceOnly: true),
+                  Text(
+                    context.planning('myGoal'),
+                    style: Theme.of(context).textTheme.titleMedium,
+                  ),
+                  _choice(
+                    'runningGoal',
+                    p.runningGoal.isEmpty ? 'runFaster' : p.runningGoal,
+                    ['runFaster', 'runFurther', 'firstDistance'],
+                    (v) => _program = p.copyWith(runningGoal: v),
                   ),
                   const SizedBox(height: 12),
-                  if (!_sharedWeek)
-                    MinutesPicker(
-                      value: _runMinutes,
-                      label: context.planning('sessionLength'),
-                      onChanged:
-                          (minutes) => _change(() {
-                            _runMinutes = minutes;
-                            if (!_combined && minutes > _dailyLimit) {
-                              _dailyLimit = minutes;
-                            }
-                            _program = p.copyWith(
-                              strengthSettings: {
-                                ...p.strengthSettings,
-                                'runMinutes': minutes,
-                                'dailyLimit': _dailyLimit,
-                              },
-                            );
-                          }, running: true),
-                    ),
-                  if (!_sharedWeek)
-                    PlanDayPicker(
-                      selected: p.runningDays.toSet(),
-                      available: _available,
-                      onChanged:
-                          (v) => _change(
-                            () =>
-                                _program = p.copyWith(
-                                  runningDays: v.toList()..sort(),
-                                ),
-                            running: true,
-                          ),
-                    ),
-                  Card(
-                    child: ListTile(
-                      leading: const Icon(Icons.person_outline),
-                      title: Text(context.plan('runningProfile')),
-                      trailing: const Icon(Icons.chevron_right),
-                      onTap: _editRunningProfile,
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  if (widget.existing?.hasRunning == true)
-                    _choice(
-                      'runningGoal',
-                      p.runningGoal.isEmpty ? 'runFaster' : p.runningGoal,
-                      ['runFaster', 'runFurther', 'firstDistance'],
-                      (v) => _program = p.copyWith(runningGoal: v),
-                    ),
-                  const SizedBox(height: 16),
                   DropdownButtonFormField<double>(
                     value: p.targetMeters,
                     isExpanded: true,
@@ -2557,6 +2822,46 @@ class _TrainingPlanSetupScreenState extends State<TrainingPlanSetupScreen> {
                       }
                     },
                   ),
+                  if (!_sharedWeek) ...[
+                    const SizedBox(height: 16),
+                    Text(
+                      context.planning('planSchedule'),
+                      style: Theme.of(context).textTheme.titleMedium,
+                    ),
+                    const SizedBox(height: 12),
+                  ],
+                  if (!_sharedWeek)
+                    MinutesPicker(
+                      value: _runMinutes,
+                      label: context.planning('sessionLength'),
+                      onChanged:
+                          (minutes) => _change(() {
+                            _runMinutes = minutes;
+                            if (!_combined && minutes > _dailyLimit) {
+                              _dailyLimit = minutes;
+                            }
+                            _program = p.copyWith(
+                              strengthSettings: {
+                                ...p.strengthSettings,
+                                'runMinutes': minutes,
+                                'dailyLimit': _dailyLimit,
+                              },
+                            );
+                          }, running: true),
+                    ),
+                  if (!_sharedWeek)
+                    PlanDayPicker(
+                      selected: p.runningDays.toSet(),
+                      available: _available,
+                      onChanged:
+                          (v) => _change(
+                            () =>
+                                _program = p.copyWith(
+                                  runningDays: v.toList()..sort(),
+                                ),
+                            running: true,
+                          ),
+                    ),
                 ],
                 if (title == 'mobility') ...[
                   PlanDayPicker(
@@ -2595,6 +2900,36 @@ class _TrainingPlanSetupScreenState extends State<TrainingPlanSetupScreen> {
                     _slot(s),
                 ],
                 if (title == 'preview') ...[
+                  if (_profiles.changes(_sports) != null)
+                    ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      leading: const Icon(Icons.person_outline_rounded),
+                      title: Text(context.planning('profilesInPreview')),
+                      subtitle: Text(
+                        [
+                          if (_profiles.user != null &&
+                              _sports.contains('strength'))
+                            [
+                              context.plan('strengthProfile'),
+                              context.planning(_profiles.user!.strengthLevel),
+                              ...?_profiles.places?.map((e) => e.name),
+                            ].join(' · '),
+                          if (_profiles.running != null &&
+                              _sports.contains('running'))
+                            [
+                              context.plan('runningProfile'),
+                              if (_runningProfile.level != null)
+                                context.planning(_runningProfile.level!.name),
+                              if (_runningProfile.referenceSeconds != null)
+                                CardioUnits.clock(
+                                  _runningProfile.referenceSeconds!,
+                                ),
+                              if (_runningProfile.bestSeconds != null)
+                                CardioUnits.clock(_runningProfile.bestSeconds!),
+                            ].join(' · '),
+                        ].join('\n'),
+                      ),
+                    ),
                   if (conflict != null)
                     ListTile(
                       contentPadding: EdgeInsets.zero,

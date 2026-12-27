@@ -21,8 +21,8 @@ const _strengthText = <String, List<String>>{
   'resumeExercise': ['Übung fortsetzen', 'Resume exercise'],
   'lastHere': ['Zuletzt hier', 'Last time here'],
   'setHelp': [
-    'Nur saubere Wiederholungen zählen. Lass etwas Kraft in Reserve.',
-    'Count controlled repetitions and leave some effort in reserve.',
+    'Zähle nur saubere Wiederholungen. 2 RIR bedeutet, du hättest noch etwa zwei davon geschafft.',
+    'Count only controlled reps. 2 RIR means you could have done about two more with good form.',
   ],
   'reserve': [
     'Ich hatte noch saubere Wiederholungen in Reserve und keine Beschwerden.',

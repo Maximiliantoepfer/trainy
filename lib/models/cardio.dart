@@ -103,7 +103,8 @@ class AthleteRunningProfile {
   final int setupVersion;
   final Set<String> confirmedAnswers;
 
-  /// normal, runWalk, maximal. Null means an unconfirmed legacy reference.
+  /// "easy" is a dated conversational run. Legacy normal runs are only
+  /// estimates. A maximal legacy reference still counts as a test.
   final String? referenceKind;
   final bool returningAfterBreak;
   final String loadSource;
@@ -120,7 +121,12 @@ class AthleteRunningProfile {
       bestSeconds != null ? bestMeters : referenceMeters;
   double? get benchmarkSeconds =>
       bestSeconds ?? (isMaximal ? referenceSeconds : null);
-  DateTime? get benchmarkDate => bestSeconds != null ? bestDate : referenceDate;
+  DateTime? get benchmarkDate =>
+      bestSeconds != null
+          ? bestDate
+          : isMaximal
+          ? referenceDate
+          : null;
   double? get easySpeed =>
       !isMaximal && referenceKind != 'runWalk' && referenceSeconds != null
           ? referenceMeters / referenceSeconds!
@@ -174,11 +180,16 @@ class AthleteRunningProfile {
     }
   }
 
+  static bool current(DateTime? date, DateTime now, int maximumAgeDays) {
+    if (date == null) return false;
+    DateTime day(DateTime d) => DateTime.utc(d.year, d.month, d.day);
+    final elapsed = now.difference(date);
+    if (elapsed.isNegative) return day(now.toLocal()) == day(date.toLocal());
+    return elapsed.inDays <= maximumAgeDays;
+  }
+
   bool hasRecentBenchmark(DateTime now, {int maximumAgeDays = 90}) =>
-      benchmarkSeconds != null &&
-      benchmarkDate != null &&
-      !benchmarkDate!.isAfter(now) &&
-      now.difference(benchmarkDate!).inDays <= maximumAgeDays;
+      benchmarkSeconds != null && current(benchmarkDate, now, maximumAgeDays);
   double equivalentSeconds(double meters) =>
       benchmarkSeconds! * math.pow(meters / benchmarkMeters, 1.06);
   double? fiveKmSpeed(DateTime now, {int maximumAgeDays = 90}) =>
@@ -304,7 +315,7 @@ class CardioStep {
   final bool standingRecovery;
   final String recoveryMovement;
 
-  /// manual, benchmark, estimated, or effort. Only automatic targets regenerate.
+  /// Only automatic targets regenerate. Manual targets stay on this step.
   final String targetSource;
 
   /// Retains the role of gentle intervals/progression when automatic targets refresh.
@@ -312,6 +323,14 @@ class CardioStep {
 
   /// Final easy segment ends at this total recorded distance, including prior steps.
   final double? routeTotalMeters;
+
+  bool get hasPace =>
+      primaryTarget == 'pace' && (minSpeed != null || maxSpeed != null);
+
+  bool get needsPerformanceTest =>
+      intensity == CardioIntensity.steady ||
+      intensity == CardioIntensity.threshold ||
+      intensity == CardioIntensity.interval;
 
   void validate() {
     if (!amount.isFinite ||
@@ -332,6 +351,8 @@ class CardioStep {
         ![
           'manual',
           'benchmark',
+          'easyReported',
+          'easyHistory',
           'estimated',
           'effort',
         ].contains(targetSource) ||
@@ -555,7 +576,7 @@ class CardioWorkout {
     steps:
         steps.map((s) {
           if (s.goal == StepGoal.time) return s;
-          if (s.minSpeed == null && s.maxSpeed == null) {
+          if (!s.hasPace) {
             throw const FormatException(
               'A target speed is needed for time conversion',
             );

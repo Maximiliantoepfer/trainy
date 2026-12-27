@@ -104,6 +104,35 @@ class RunnerTests: XCTestCase {
     XCTAssertEqual(cues, ["slower"])
   }
 
+  func testEasyAndRecoveryRespectOnlyExplicitMinimumsAndKeepGpsTolerance() {
+    for intensity in ["easy", "recovery"] {
+      func corrections(_ pace: Double, _ source: String, minimum: Bool, maximum: Bool) -> [String] {
+        var cues: [String] = []
+        let engine = gpsEngine { cues.append($0) }
+        var step: [String: Any] = ["id": "run", "goal": "time", "amount": 300.0, "intensity": intensity,
+                                   "primaryTarget": "pace", "targetSource": source]
+        if minimum { step["minSpeed"] = 1000.0 / 330 }
+        if maximum { step["maxSpeed"] = 1000.0 / 330 }
+        engine.state["steps"] = [step]
+        engine.tick(0)
+        for t in 30...70 {
+          _ = engine.location(fix(speed: 1000 / pace), now: Double(t))
+          engine.state["speed"] = 1000 / pace
+          engine.state["paceQuality"] = "reliable"
+          engine.tick(Double(t))
+          if t < 50 { XCTAssertTrue(cues.isEmpty) }
+        }
+        return cues
+      }
+      XCTAssertEqual(corrections(410, "manual", minimum: true, maximum: true), ["faster"])
+      XCTAssertEqual(corrections(410, "manual", minimum: true, maximum: false), ["faster"])
+      XCTAssertTrue(corrections(370, "manual", minimum: true, maximum: true).isEmpty)
+      XCTAssertTrue(corrections(410, "manual", minimum: false, maximum: true).isEmpty)
+      XCTAssertTrue(corrections(410, "easyReported", minimum: true, maximum: true).isEmpty)
+      XCTAssertEqual(corrections(250, "easyReported", minimum: false, maximum: true), ["slower"])
+    }
+  }
+
   func testTunnelAndFreshStationaryFixes() {
     var cues: [String] = []
     let engine = gpsEngine { cues.append($0) }

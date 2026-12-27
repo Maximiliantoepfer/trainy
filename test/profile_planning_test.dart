@@ -58,8 +58,9 @@ void main() {
     expect(easy.minSpeed, isNull);
     expect(easy.targetSource, 'estimated');
     final interval = CardioTraining.prescribe(p, CardioIntensity.interval);
-    expect(interval.minSpeed, closeTo(5000 / 2700, .00001));
-    expect(interval.maxSpeed, closeTo(5000 / 2700 * 1.05, .00001));
+    expect(interval.primaryTarget, 'effort');
+    expect(interval.minSpeed, isNull);
+    expect(interval.maxSpeed, isNull);
     final manual = easy.copyWith(maxSpeed: 2, targetSource: 'manual');
     expect(CardioTraining.refreshTarget(manual, p), same(manual));
     final walk = confirmedRunner({
@@ -102,11 +103,9 @@ void main() {
         expect(updated.id, original.id);
         expect(updated.targetVariant, variant);
         expect(updated.intensity, CardioIntensity.steady);
-        if (variant == 'lightInterval') {
-          expect(updated.maxSpeed, closeTo(changed.easySpeed! * 1.05, .00001));
-        } else {
-          expect(updated.maxSpeed, lessThan(changed.easySpeed!));
-        }
+        expect(updated.primaryTarget, 'effort');
+        expect(updated.minSpeed, isNull);
+        expect(updated.maxSpeed, isNull);
         updated.validate();
       }
     },

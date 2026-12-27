@@ -126,7 +126,9 @@ abstract final class AutomaticRunAdjustment {
             !withinPaceLimit(step.maxSpeed!, speed)) {
           continue;
         }
-        updated['steps'] = [step.copyWith(maxSpeed: speed).toJson()];
+        updated['steps'] = [
+          step.copyWith(maxSpeed: speed, targetSource: 'easyHistory').toJson(),
+        ];
         updated['targetsUpdatedAt'] = proposal.createdAt.toIso8601String();
         updated['targetEvidenceIds'] = fitness.easySourceIds;
       } else {

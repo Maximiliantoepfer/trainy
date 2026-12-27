@@ -277,6 +277,65 @@ void main() {
   );
 
   test(
+    'one automatic pace update preserves other current conversational targets',
+    () async {
+      final p = await repo.profile();
+      await repo.saveProfile(
+        AthleteRunningProfile.fromJson({
+          ...p.toJson(),
+          'referenceKind': 'easy',
+          'referenceSeconds': 5000 / 1.75,
+          'referenceDate':
+              now.subtract(const Duration(days: 8)).toIso8601String(),
+        }),
+      );
+      final reported = jsonEncode({
+        ...run.toJson(),
+        'steps': [
+          run.steps.single.copyWith(targetSource: 'easyReported').toJson(),
+        ],
+      });
+      await db.update('cardio_occurrences', {'workout_json': reported});
+      await db.insert('cardio_occurrences', {
+        'id': 'later',
+        'plan_id': (await repo.occurrences()).single.planId,
+        'local_date': dateKey(DateTime(now.year, now.month, now.day + 3)),
+        'workout_json': reported,
+      });
+      for (final days in [5, 3, 1]) {
+        final id = await complete(days);
+        await repo.feedback(id, 4, false, talkComfort: true, recovery: 'ready');
+      }
+
+      final saved = await repo.profile();
+      final dates = await repo.occurrences();
+      expect(saved.planning.easySpeed, closeTo(1.78, .00001));
+      expect(saved.planning.paceUpdatedAt, isNotNull);
+      expect(dates, hasLength(2));
+      for (final date in dates) {
+        final first = date.id == 'next';
+        final step = date.workout.steps.single;
+        expect(step.targetSource, first ? 'easyHistory' : 'easyReported');
+        expect(step.maxSpeed, closeTo(first ? 1.78 : 1.75, .00001));
+        final active = CardioTraining.effectiveWorkout(
+          date.workout,
+          saved,
+          now: date.date,
+        );
+        expect(active.steps.single.hasPace, isTrue);
+        final spoken =
+            CardioTraining.recordingSteps(
+              active,
+              DistanceSystem.metric,
+              (s) => s,
+              'de',
+            ).single;
+        expect(spoken['startCue'], contains('pro Kilometer'));
+      }
+    },
+  );
+
+  test(
     'pace adjustment and undo restore calendar and profile exactly once',
     () async {
       final stale = await repo.profile();

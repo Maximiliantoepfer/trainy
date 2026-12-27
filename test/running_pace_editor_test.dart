@@ -15,6 +15,7 @@ import 'package:trainy/services/cardio_training.dart';
 import 'package:trainy/services/database_service.dart';
 import 'package:trainy/services/running_fitness.dart';
 import 'package:trainy/widgets/running_pace_card.dart';
+import 'package:trainy/widgets/running_reference_fields.dart';
 
 import 'support/confirmed_profiles.dart';
 
@@ -130,6 +131,20 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  final easy = find.byKey(const ValueKey('running-time'));
+  final best = find.byKey(const ValueKey('running-best-time'));
+  Future<void> date(WidgetTester tester, {bool test = false}) async {
+    await tester.pumpAndSettle();
+    final finder = find.byKey(
+      ValueKey(test ? 'running-best-date' : 'running-date'),
+    );
+    await Scrollable.ensureVisible(tester.element(finder), alignment: .5);
+    await tester.pumpAndSettle();
+    await tester.tap(finder);
+    await tester.pumpAndSettle();
+    await tap(tester, 'OK');
+  }
+
   test('pasted clock values cannot overflow', () {
     expect(CardioUnits.parseDuration('123456789012345678901234:33'), isNull);
     expect(CardioUnits.parseDuration('30:61'), isNull);
@@ -149,49 +164,63 @@ void main() {
         'referenceKind': 'none',
       });
       await edit(tester, old.copyWith(clearTargetDate: true));
-      await tap(tester, '5-km-Zeit eintragen (optional)');
       expect(find.byKey(const ValueKey('running-distance')), findsNothing);
-      await tester.enterText(
-        find.byKey(const ValueKey('running-time')),
-        '30:00',
-      );
-      await tap(tester, 'Normaler Trainingslauf');
-      await tap(tester, 'Im Laufprofil speichern');
-      expect(runs.value.referenceMeters, 5000);
+      await tester.enterText(easy, '30:00');
+      await date(tester);
+      expect(runs.value.referenceSeconds, isNull);
       expect(runs.value.units, DistanceSystem.imperial);
       expect(find.textContaining('9:39 /mi'), findsOneWidget);
       expect(tester.takeException(), isNull);
     },
   );
   testWidgets(
-    'a reference is optional in a new plan and removable in one step',
+    'references are independent, invalid entries block the form and drafts survive',
     (tester) async {
-      await edit(tester, null);
-      await tap(tester, 'Laufen');
-      await tap(tester, 'Weiter');
-      await tap(tester, '5-km-Zeit eintragen (optional)');
-      final field = find.byKey(const ValueKey('running-time'));
-      await tester.enterText(field, '3:22');
-      await tap(tester, 'Normaler Trainingslauf');
-      await tap(tester, 'Im Laufprofil speichern');
-      expect(find.textContaining('Prüfe Strecke'), findsOneWidget);
-      await tester.enterText(field, '30:00');
-      await tap(tester, 'Im Laufprofil speichern');
-      expect(runs.value.referenceSeconds, 1800);
-      expect(runs.value.referenceKind, 'normal');
-      expect(find.textContaining('6:00 /km'), findsOneWidget);
-      expect(find.textContaining('6:20 /km'), findsOneWidget);
-      await tap(tester, 'Deine 5-km-Zeit');
-      expect(tester.widget<TextFormField>(field).controller!.text, '30:00');
-      await tester.scrollUntilVisible(
-        find.text('Referenzzeit entfernen'),
-        180,
-        scrollable: find.byType(Scrollable).first,
+      final form = GlobalKey<FormState>();
+      var profile = runs.value;
+      Map<String, dynamic>? draft;
+      Widget fields() => app(
+        Form(
+          key: form,
+          child: SingleChildScrollView(
+            child: RunningReferenceFields(
+              profile: profile,
+              start: DateTime.now(),
+              initialDraft: draft,
+              onDraft: (value) => draft = value,
+              onChanged: (value) => profile = value,
+            ),
+          ),
+        ),
       );
-      await tap(tester, 'Referenzzeit entfernen');
-      expect(runs.value.referenceSeconds, isNull);
-      expect(runs.value.referenceKind, 'none');
-      expect(find.textContaining('nach Gefühl'), findsOneWidget);
+      await tester.pumpWidget(fields());
+      expect(form.currentState!.validate(), isTrue);
+      await tester.enterText(easy, '3:22');
+      await tester.pumpAndSettle();
+      expect(form.currentState!.validate(), isFalse);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Prüfe Strecke'), findsOneWidget);
+      await tester.enterText(easy, '35:00');
+      await date(tester);
+      expect(profile.referenceSeconds, 2100);
+      expect(profile.referenceKind, 'easy');
+      await tester.enterText(best, '25:');
+      await tester.pumpWidget(const SizedBox());
+      await tester.pumpWidget(fields());
+      expect(tester.widget<TextFormField>(best).controller!.text, '25:');
+      await tester.enterText(best, '36:00');
+      await date(tester, test: true);
+      expect(form.currentState!.validate(), isFalse);
+      await tester.enterText(best, '25:00');
+      expect(form.currentState!.validate(), isTrue);
+      expect(profile.bestSeconds, 1500);
+      expect(profile.referenceSeconds, 2100);
+      await tester.enterText(easy, '');
+      expect(profile.referenceSeconds, isNull);
+      expect(profile.bestSeconds, 1500);
+      await tester.enterText(best, '');
+      expect(profile.bestSeconds, isNull);
+      expect(form.currentState!.validate(), isTrue);
     },
   );
   testWidgets(
@@ -222,7 +251,7 @@ void main() {
       };
       await edit(tester, oldPlan);
       expect(find.text('Änderungen übernehmen'), findsNothing);
-      await tap(tester, 'Weiter');
+      await tap(tester, 'Vorschau');
       final updated = RunningPlanProposal.fromJson(
         plans.drafts['plan:old:running']!['running'],
         planId: oldPlan.id,
@@ -235,8 +264,13 @@ void main() {
     tester,
   ) async {
     await edit(tester, old.copyWith(clearTargetDate: true));
+    await tester.scrollUntilVisible(
+      find.textContaining('Laufblock ist beendet'),
+      120,
+      scrollable: find.byType(Scrollable).first,
+    );
     expect(find.textContaining('Laufblock ist beendet'), findsOneWidget);
-    await tap(tester, 'Weiter');
+    await tap(tester, 'Vorschau');
     final draft = plans.drafts['plan:old:running']!;
     expect(draft['section'], 'preview');
     expect(draft['running']['occurrences'], isNotEmpty);
@@ -251,24 +285,20 @@ void main() {
     'editing performance keeps the time goal and regenerates after a past target date',
     (tester) async {
       await edit(tester, old);
-      expect(find.textContaining('bisherige Ziel'), findsOneWidget);
-      await tap(tester, '5-km-Zeit eintragen (optional)');
-      await tester.enterText(
-        find.byKey(const ValueKey('running-time')),
-        '25:00',
+      await tester.scrollUntilVisible(
+        find.textContaining('bisherige Ziel'),
+        120,
+        scrollable: find.byType(Scrollable).first,
       );
-      await tap(tester, 'Schnellstmöglicher Lauf');
-      await tap(tester, 'Im Laufprofil speichern');
-      expect(runs.value.referenceKind, 'none');
-      await tester.ensureVisible(find.byIcon(Icons.calendar_today_outlined));
-      await tester.pumpAndSettle();
-      await tester.tap(find.byIcon(Icons.calendar_today_outlined));
-      await tester.pumpAndSettle();
-      await tap(tester, 'OK');
-      await tap(tester, 'Im Laufprofil speichern');
-      expect(runs.value.referenceKind, 'maximal');
+      expect(find.textContaining('bisherige Ziel'), findsOneWidget);
+      await tester.enterText(best, '25:00');
+      await date(tester, test: true);
+      expect(
+        runs.value.bestSeconds,
+        isNull,
+      ); // A plan draft never commits the profile.
       expect(find.textContaining('6:15 /km'), findsOneWidget);
-      await tap(tester, 'Weiter');
+      await tap(tester, 'Vorschau');
       final draft = plans.drafts['plan:old:running']!;
       expect(draft['section'], 'preview');
       final proposal = RunningPlanProposal.fromJson(
@@ -309,7 +339,11 @@ void main() {
       });
       expect(find.textContaining('too old'), findsOneWidget);
       await card({
-        'planning': {...confirmedPlanning.toJson(), 'easySpeed': 2.5},
+        'planning': {
+          ...confirmedPlanning.toJson(),
+          'easySpeed': 2.5,
+          'paceUpdatedAt': start.toIso8601String(),
+        },
       });
       expect(
         find.textContaining('Easy · from training history · 6:40 /km'),
