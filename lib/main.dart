@@ -32,12 +32,28 @@ void main() {
   runApp(const TrainyStartup(initialize: _initialize));
 }
 
+/// SDK initialization does not read remote backups. Overlap it with SQLite,
+/// but let both settle before retrying or reconciling account deletion.
+Future<DataStartupResult> prepareAppStorage({
+  required Future<void> Function() initializeSdk,
+  required Future<DataStartupResult> Function() prepareLocal,
+}) async {
+  final (_, startup) =
+      await (
+        Future<void>.sync(initializeSdk),
+        Future<DataStartupResult>.sync(prepareLocal),
+      ).wait;
+  return startup;
+}
+
 Future<DataStartupResult> _initialize() async {
-  final startup = await DataLifecycleCoordinator.instance.ensureReady();
-  // Firebase is optional storage, but its SDK must be initialized before a
-  // recovery retry can rebuild the normal provider tree. Initializing it does
-  // not read remote data and therefore does not weaken the local-first flow.
-  await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
+  final startup = await prepareAppStorage(
+    initializeSdk:
+        () => Firebase.initializeApp(
+          options: DefaultFirebaseOptions.currentPlatform,
+        ),
+    prepareLocal: DataLifecycleCoordinator.instance.ensureReady,
+  );
   // An unfinished cloud request is not permission to erase local data. Only
   // the post-Auth recovery phase may need a stale sign-in checked on startup.
   if (startup.isReady &&
@@ -158,11 +174,15 @@ class _DataProviders extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final lifecycle = context.watch<DataLifecycleProvider>();
-    if (lifecycle.needsRecovery) {
+    final (needsRecovery, generation) = context.select(
+      (DataLifecycleProvider lifecycle) => (
+        lifecycle.needsRecovery,
+        lifecycle.generation,
+      ),
+    );
+    if (needsRecovery) {
       return const _ThemedApp(home: DataRecoveryScreen());
     }
-    final generation = lifecycle.generation;
     return MultiProvider(
       key: ValueKey(generation),
       providers: [

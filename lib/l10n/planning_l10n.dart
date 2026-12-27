@@ -88,8 +88,8 @@ const _copy = <String, List<String>>{
   ],
   'restoreCloud': ['Sicherung wiederherstellen', 'Restore backup'],
   'backupUnavailable': [
-    'Sicherung derzeit nicht erreichbar. Prüfe Verbindung und Anmeldung. Deine lokalen Daten bleiben erhalten.',
-    'Backup unavailable. Check your connection and account. Your local data is unchanged.',
+    'Die Sicherung konnte nicht geladen werden. Versuche es erneut oder trainiere lokal weiter.',
+    'Could not load the backup. Try again or keep training locally.',
   ],
   'backupMissing': [
     'Für dieses Konto wurde keine Sicherung gefunden.',

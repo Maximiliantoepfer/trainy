@@ -427,7 +427,38 @@ Diagnosehilfe und keine Produktbeschränkung:
 .\tool\verify_android_launch.ps1 -DeviceId <device-id> -ExpectedAvdName <avd-name>
 ```
 
+Wenn Flutter nach `DevFS: Deleted filesystem` bei `am force-stop` das Gerät
+nicht mehr findet, zuerst mit `adb devices -l` prüfen, welche Geräte noch
+verbunden sind. Diese Meldung stammt aus dem Abbau der Debug-Sitzung.
+Für einen unabhängigen Starttest Trainy über das App-Symbol öffnen.
+Die mit `flutter build apk --profile` erstellte Testversion ist vorkompiliert
+und benötigt keine laufende Flutter-Sitzung.
+
+### Was beim Zurücksetzen erhalten bleibt
+
+Unter **Profil → Daten & Datenschutz** stehen je nach Konto und Plan folgende
+Wege zur Verfügung.
+
+| Aktion | Ergebnis |
+|---|---|
+| Nur einen neuen Trainingsplan erstellen | Vorhandene Pläne, Sportprofile und Verlauf bleiben verfügbar. Der aktive Plan wechselt erst beim Aktivieren des neuen Plans. |
+| Sportprofile neu einrichten | Der aktive Plan pausiert. Antworten und Entwürfe werden gelöscht. Workouts und Verlauf bleiben. Beim nächsten Kraftplan werden Ort und Ausstattung erneut abgefragt. |
+| Trainy lokal zurücksetzen | Trainingsdaten auf diesem Gerät werden gelöscht. Das Konto bleibt erhalten. Sprache und Design können behalten werden. Das Löschen der Cloud-Backups ist eine separate, standardmäßig ausgeschaltete Option. |
+| Nur Cloud-Backups löschen | Das angemeldete Konto und lokale Daten bleiben erhalten. Die automatische Sicherung auf diesem Gerät wird abgeschaltet. |
+| Trainy-Konto löschen | Nach erneuter Authentifizierung werden die Cloud-Backups, das Trainy-Konto und die lokalen Daten auf diesem Gerät gelöscht. Das Google-Konto bleibt bestehen. |
+
+Beim Profil- oder Gerätereset wird die automatische Sicherung auf diesem Gerät
+pausiert. So überschreibt ein leerer Stand keine bisherige Sicherung.
+
 ### Firebase-Datenschutzkonfiguration
+
+Bei `backup-check/unauthorized` (Android `-13021`, HTTP 403) wurde der Zugriff
+verweigert. Ein fehlendes Archiv meldet der Client nur bei `object-not-found`.
+Bei einer Zugriffsverweigerung die veröffentlichten Regeln des konfigurierten
+Buckets mit `storage.rules` vergleichen, die angemeldete UID sowie
+[App Check](https://firebase.google.com/docs/app-check/enable-enforcement)
+und [Verfügbarkeit des Storage-Tarifs](https://firebase.google.com/docs/storage/faqs-storage-changes-announced-sept-2024)
+prüfen. Ein erfolgreicher lokaler Regeltest bestätigt keine Produktionsfreigabe.
 
 Cloud-Backups liegen ausschließlich unter `users/{uid}/backups/v2/` und
 werden durch `storage.rules` auf den angemeldeten UID-Inhaber begrenzt. Regeln

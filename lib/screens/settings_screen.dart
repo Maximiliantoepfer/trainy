@@ -5,6 +5,8 @@ import 'package:provider/provider.dart';
 
 import '../providers/theme_provider.dart';
 import '../providers/cloud_sync_provider.dart';
+import '../providers/training_program_provider.dart';
+import '../widgets/backup_lookup_status.dart';
 import '../widgets/backup_restore.dart';
 import '../widgets/active_workout_banner.dart';
 import '../widgets/page_heading.dart';
@@ -30,6 +32,8 @@ class _SettingsScreenState extends State<SettingsScreen>
   @override
   bool get wantKeepAlive => true;
   bool _checkingBackup = false;
+  bool _uploading = false;
+  String? _backupMessage;
 
   @override
   Widget build(BuildContext context) {
@@ -39,6 +43,9 @@ class _SettingsScreenState extends State<SettingsScreen>
     final active = context.watch<ActiveWorkoutProvider>();
     final locale = context.watch<LocaleProvider>();
     final l10n = context.l10n;
+    final hasPlans = context.select<TrainingProgramProvider, bool>(
+      (programs) => programs.plans.isNotEmpty,
+    );
 
     return Scaffold(
       appBar: AppBar(
@@ -189,6 +196,11 @@ class _SettingsScreenState extends State<SettingsScreen>
               padding: const EdgeInsets.all(16),
               child: Consumer<CloudSyncProvider>(
                 builder: (context, sync, _) {
+                  final lookup = BackupLookupStatus(
+                    pending: _checkingBackup,
+                    uploading: _uploading,
+                    message: _backupMessage,
+                  );
                   if (!sync.isSignedIn) {
                     return Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -203,16 +215,20 @@ class _SettingsScreenState extends State<SettingsScreen>
                           width: double.infinity,
                           child: FilledButton.icon(
                             onPressed:
-                                sync.isBusy || _checkingBackup ? null : _signIn,
+                                sync.isBusy || _checkingBackup
+                                    ? null
+                                    : () => _restore(afterLogin: true),
                             icon: const Icon(Icons.login_rounded),
                             label: Text(l10n.signInWithGoogle),
                           ),
                         ),
+                        lookup,
                       ],
                     );
                   }
 
-                  final restoring = sync.isBusy || _checkingBackup;
+                  final restoring =
+                      sync.isBusy || _checkingBackup || _uploading;
                   final email = sync.user?.email ?? context.l10n.signedIn;
                   return Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -220,7 +236,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                       Row(
                         children: [
                           Icon(
-                            Icons.cloud_done_outlined,
+                            Icons.account_circle_outlined,
                             size: 20,
                             color: scheme.primary,
                           ),
@@ -233,6 +249,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                           ),
                         ],
                       ),
+                      lookup,
                       if (sync.lastSyncMillis > 0) ...[
                         const SizedBox(height: 4),
                         Text(
@@ -258,6 +275,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                                     ? null
                                     : (value) => _cloudAction(
                                       () => sync.setSyncEnabled(value),
+                                      uploading: value,
                                     ),
                           ),
                         ],
@@ -317,6 +335,24 @@ class _SettingsScreenState extends State<SettingsScreen>
           const SizedBox(height: 24),
           _SectionHeader(title: l10n.dataAndPrivacy),
           const SizedBox(height: 12),
+          if (hasPlans) ...[
+            Card(
+              child: ListTile(
+                leading: const Icon(Icons.event_repeat_rounded),
+                title: Text(
+                  l10n.newPlanOnly,
+                  style: const TextStyle(fontWeight: FontWeight.w600),
+                ),
+                subtitle: Padding(
+                  padding: const EdgeInsets.only(top: 4),
+                  child: Text(l10n.newPlanOnlyHint),
+                ),
+                trailing: const Icon(Icons.chevron_right_rounded),
+                onTap: () => openPlanSetup(context),
+              ),
+            ),
+            const SizedBox(height: 12),
+          ],
           DataPrivacyCard(checkingBackup: _checkingBackup),
         ],
       ),
@@ -360,64 +396,53 @@ class _SettingsScreenState extends State<SettingsScreen>
     );
   }
 
-  Future<void> _signIn() async {
-    try {
-      final cloud = context.read<CloudSyncProvider>();
-      await cloud.signInWithGoogle();
-      if (!mounted) return;
-
-      if (!cloud.isSignedIn) return;
-      await _restore(afterLogin: true);
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(dataOperationMessage(context, e))),
-        );
-      }
-    }
-  }
-
-  Future<void> _backup() async {
-    final cloud = context.read<CloudSyncProvider>();
-    try {
-      await cloud.backupNow();
-      if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text(context.l10n.backupUploaded)));
-      }
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(dataOperationMessage(context, e))),
-        );
-      }
-    }
-  }
+  Future<void> _backup() => _cloudAction(
+    context.read<CloudSyncProvider>().backupNow,
+    uploading: true,
+    success: context.l10n.backupUploaded,
+  );
 
   Future<void> _restore({bool afterLogin = false}) async {
     if (_checkingBackup) return;
-    setState(() => _checkingBackup = true);
+    final route = ModalRoute.of(context);
+    setState(() {
+      _checkingBackup = true;
+      _backupMessage = null;
+    });
     try {
+      if (afterLogin) {
+        final cloud = context.read<CloudSyncProvider>();
+        await cloud.signInWithGoogle();
+        if (!mounted || route?.isCurrent == false || !cloud.isSignedIn) return;
+      }
       final message = await offerBackupRestore(context, afterLogin: afterLogin);
-      if (mounted && message != null) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text(message)));
+      if (mounted && route?.isCurrent != false) _backupMessage = message;
+    } catch (error) {
+      if (mounted && route?.isCurrent != false) {
+        _backupMessage = dataOperationMessage(context, error);
       }
     } finally {
       if (mounted) setState(() => _checkingBackup = false);
     }
   }
 
-  Future<void> _cloudAction(Future<void> Function() action) async {
+  Future<void> _cloudAction(
+    Future<void> Function() action, {
+    bool uploading = false,
+    String? success,
+  }) async {
+    if (_checkingBackup || _uploading) return;
+    setState(() {
+      _backupMessage = null;
+      _uploading = uploading;
+    });
     try {
       await action();
+      _backupMessage = success;
     } catch (error) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(dataOperationMessage(context, error))),
-      );
+      if (mounted) _backupMessage = dataOperationMessage(context, error);
+    } finally {
+      if (mounted) setState(() => _uploading = false);
     }
   }
 

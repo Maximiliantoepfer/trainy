@@ -5,6 +5,7 @@ import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.net.ConnectivityManager
 import android.location.LocationManager
 import android.os.Build
 import android.provider.Settings
@@ -26,6 +27,15 @@ class MainActivity : FlutterFragmentActivity(), CardioHostApi {
         super.configureFlutterEngine(flutterEngine)
         CardioHostApi.setUp(flutterEngine.dartExecutor.binaryMessenger, this)
         HealthHostApi.setUp(flutterEngine.dartExecutor.binaryMessenger, healthAdapter)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "trainy/network")
+            .setMethodCallHandler { call, result ->
+                if (call.method != "hasDefaultNetwork") {
+                    result.notImplemented()
+                } else {
+                    val manager = getSystemService(ConnectivityManager::class.java)
+                    result.success(manager?.let { it.activeNetwork != null })
+                }
+            }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "trainy/cardio_preview")
             .setMethodCallHandler { call, result ->
                 when (call.method) {

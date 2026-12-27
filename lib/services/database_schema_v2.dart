@@ -73,18 +73,18 @@ abstract final class DatabaseSchemaV2 {
   ];
 
   static Future<void> create(DatabaseExecutor db) async {
-    // openDatabase already wraps onCreate in a transaction; nesting a second
-    // sqflite transaction can deadlock on Android.
-    for (final statement in _tableStatements) {
-      await db.execute(statement);
+    // Batch.commit reuses sqflite's onCreate transaction. Keep the statements
+    // in dependency order while sending them in a single platform call.
+    final batch = db.batch();
+    for (final statement in const [
+      ..._tableStatements,
+      ..._indexStatements,
+      ..._triggerStatements,
+    ]) {
+      batch.execute(statement);
     }
-    for (final statement in _indexStatements) {
-      await db.execute(statement);
-    }
-    for (final statement in _triggerStatements) {
-      await db.execute(statement);
-    }
-    await _seedReferenceData(db);
+    _seedReferenceData(batch);
+    await batch.commit(noResult: true);
     await CardioSchema.create(db);
     await TrainingProgramSchema.create(db);
   }
@@ -978,20 +978,20 @@ abstract final class DatabaseSchemaV2 {
     'PRAGMA table_info($table)',
   )).any((row) => row['name'] == column);
 
-  static Future<void> _seedReferenceData(DatabaseExecutor db) async {
-    await db.insert('app_meta', {
+  static void _seedReferenceData(Batch batch) {
+    batch.insert('app_meta', {
       'key': 'data_epoch',
       'value': '$dataEpoch',
     }, conflictAlgorithm: ConflictAlgorithm.replace);
-    await db.insert('app_meta', {
+    batch.insert('app_meta', {
       'key': 'schema_version',
       'value': '$schemaVersion',
     }, conflictAlgorithm: ConflictAlgorithm.replace);
-    await db.insert('app_meta', {
+    batch.insert('app_meta', {
       'key': 'schema_revision',
       'value': schemaRevision,
     }, conflictAlgorithm: ConflictAlgorithm.replace);
-    await db.insert('app_meta', {
+    batch.insert('app_meta', {
       'key': 'catalog_version',
       'value': 'core-1',
     }, conflictAlgorithm: ConflictAlgorithm.replace);
@@ -1003,7 +1003,7 @@ abstract final class DatabaseSchemaV2 {
       ('endurance', 'focus', 'running', 0),
     ];
     for (final tag in tags) {
-      await db.insert('tag_definitions', {
+      batch.insert('tag_definitions', {
         'code': tag.$1,
         'kind': tag.$2,
         'icon_key': tag.$3,
@@ -1021,14 +1021,14 @@ abstract final class DatabaseSchemaV2 {
       ('heart_rate_zone_duration', 'duration', 'second'),
     ];
     for (final metric in metrics) {
-      await db.insert('metric_definitions', {
+      batch.insert('metric_definitions', {
         'code': metric.$1,
         'value_type': metric.$2,
         'base_unit_code': metric.$3,
       }, conflictAlgorithm: ConflictAlgorithm.ignore);
     }
 
-    await db.insert('user_settings', {
+    batch.insert('user_settings', {
       'id': 0,
       'weekly_goal': 2,
       'sync_enabled': 0,

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import '../l10n/data_operation_l10n.dart';
 import '../l10n/l10n.dart';
 import '../l10n/plan_l10n.dart';
 import '../providers/cloud_sync_provider.dart';
@@ -7,6 +8,7 @@ import '../providers/locale_provider.dart';
 import '../providers/training_program_provider.dart';
 import '../l10n/planning_l10n.dart';
 import '../widgets/backup_restore.dart';
+import '../widgets/backup_lookup_status.dart';
 import '../services/settings_database.dart';
 import '../widgets/language_preference_picker.dart';
 import 'training_plan_screen.dart';
@@ -20,6 +22,8 @@ class WelcomeSetupScreen extends StatefulWidget {
 
 class _WelcomeSetupScreenState extends State<WelcomeSetupScreen> {
   bool _busy = false;
+  bool _checkingBackup = false;
+  String? _backupMessage;
   String? _error;
 
   Future<void> _finish({bool free = false}) async {
@@ -79,23 +83,29 @@ class _WelcomeSetupScreenState extends State<WelcomeSetupScreen> {
   }
 
   Future<void> _backup() async {
-    if (_busy) return;
+    if (_busy || _checkingBackup) return;
     setState(() {
-      _busy = true;
+      _checkingBackup = true;
+      _backupMessage = null;
       _error = null;
     });
+    final route = ModalRoute.of(context);
     final cloud = context.read<CloudSyncProvider>();
     try {
       if (!cloud.isSignedIn) await cloud.signInWithGoogle();
-      if (!mounted || !cloud.isSignedIn) return;
+      if (!mounted || _busy || route?.isCurrent == false || !cloud.isSignedIn) {
+        return;
+      }
       final message = await offerBackupRestore(context);
-      if (mounted && message != null) setState(() => _error = message);
-    } catch (_) {
-      if (mounted) {
-        setState(() => _error = context.planning('backupUnavailable'));
+      if (mounted && !_busy && route?.isCurrent != false) {
+        _backupMessage = message;
+      }
+    } catch (error) {
+      if (mounted && !_busy && route?.isCurrent != false) {
+        _backupMessage = dataOperationMessage(context, error);
       }
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted) setState(() => _checkingBackup = false);
     }
   }
 
@@ -202,9 +212,13 @@ class _WelcomeSetupScreenState extends State<WelcomeSetupScreen> {
                   ),
                   const SizedBox(height: 16),
                   TextButton.icon(
-                    onPressed: _busy ? null : _backup,
+                    onPressed: _busy || _checkingBackup ? null : _backup,
                     icon: const Icon(Icons.cloud_outlined),
                     label: Text(context.planning('restoreCloud')),
+                  ),
+                  BackupLookupStatus(
+                    pending: _checkingBackup,
+                    message: _backupMessage,
                   ),
                   if (_busy) const LinearProgressIndicator(),
                   if (_error != null)

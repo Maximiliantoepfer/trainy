@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -30,23 +32,29 @@ class _Cloud extends ChangeNotifier implements CloudSyncProvider {
   @override
   bool get isSignedIn => user != null;
   @override
-  bool get isBusy => false;
+  bool isBusy = false;
   @override
   bool pendingLocalDeletion = false;
   @override
   bool syncEnabled = true;
   bool offline = false;
+  Completer<void>? deleting;
   @override
   Future<void> deleteCloudData() async {
     calls.add('cloud');
     syncEnabled = false;
+    await deleting?.future;
     if (offline) throw const DataOperationFailure('cloud', 'timeout');
   }
 
   @override
   Future<void> deleteAccountAndAllData() async {
-    calls.add('account');
+    calls.add(
+      user == null && pendingLocalDeletion ? 'local-cleanup' : 'account',
+    );
     user = null;
+    pendingLocalDeletion = false;
+    notifyListeners();
   }
 
   @override
@@ -102,11 +110,12 @@ void main() {
     WidgetTester t, {
     bool signedIn = true,
     bool checking = false,
+    bool pending = false,
     String lang = 'de',
     bool large = false,
   }) async {
     calls = [];
-    cloud = _Cloud(calls);
+    cloud = _Cloud(calls)..pendingLocalDeletion = pending;
     if (!signedIn) cloud.user = null;
     local = _Local(calls);
     lifecycle = DataLifecycleProvider(coordinator: local);
@@ -178,6 +187,11 @@ void main() {
         );
         await tap(t, 'privacy-next');
         expect(find.text(strings.resetLocalOnly), findsOneWidget);
+        expect(
+          find.textContaining(strings.resetCloudUnchanged),
+          findsOneWidget,
+        );
+        expect(find.textContaining(strings.resetLookOff), findsOneWidget);
         expect(calls, isEmpty);
         await tap(t, 'privacy-confirm');
         expect(calls, ['device']);
@@ -186,12 +200,36 @@ void main() {
         expect(t.takeException(), isNull);
       },
     );
+
+    testWidgets(
+      'profile, cloud and account actions can be cancelled at 200% ($lang)',
+      (t) async {
+        await mount(t, lang: lang, large: true);
+        await tap(t, 'privacy-profile');
+        expect(find.text(strings.resetCloudUnchanged), findsOneWidget);
+        await t.tap(find.text(strings.cancel));
+        await t.pumpAndSettle();
+        expect(calls, isEmpty);
+        for (final scope in ['cloud', 'account']) {
+          await tap(t, 'privacy-$scope');
+          expect(find.text('first@example.org'), findsOneWidget);
+          await tap(t, 'privacy-next');
+          expect(find.textContaining('first@example.org'), findsOneWidget);
+          await t.tap(find.text(strings.cancel));
+          await t.pumpAndSettle();
+          expect(calls, isEmpty);
+          expect(t.takeException(), isNull);
+        }
+      },
+    );
   }
 
   testWidgets('profile reset without login leaves the rest intact', (t) async {
     await mount(t, signedIn: false);
     expect(key('privacy-account'), findsNothing);
     expect(key('privacy-cloud'), findsNothing);
+    expect(find.text(strings.resetSignInHint), findsOneWidget);
+    expect(find.text(strings.resetDeviceSignedOut), findsOneWidget);
     await tap(t, 'privacy-profile');
     expect(find.text(strings.resetProfileKeep), findsOneWidget);
     await tap(t, 'privacy-next');
@@ -203,10 +241,67 @@ void main() {
     await t.tap(find.text(strings.resetDeviceKeepLook));
     await t.pumpAndSettle();
     await tap(t, 'privacy-next');
+    expect(find.textContaining(strings.resetLookOn), findsOneWidget);
+    expect(find.textContaining(strings.resetCloudUnchanged), findsNothing);
     await tap(t, 'privacy-confirm');
     expect(calls, ['profile', 'keep-appearance']);
     expect((theme.reloads, locale.reloads), (0, 0));
   });
+
+  testWidgets(
+    'an interrupted account deletion only offers remaining local cleanup',
+    (t) async {
+      await mount(t, signedIn: false, pending: true);
+      expect(key('privacy-cloud'), findsNothing);
+      expect(find.text(strings.resetSignInHint), findsNothing);
+      expect(find.text(strings.resetFinishDescription), findsOneWidget);
+      await tap(t, 'privacy-account');
+      expect(find.text(strings.resetFinishConfirm), findsOneWidget);
+      expect(find.text(strings.deleteAccountAndDataConfirm), findsNothing);
+      await tap(t, 'privacy-next');
+      expect(find.text(strings.resetLocalOnly), findsOneWidget);
+      expect(calls, isEmpty);
+      await tap(t, 'privacy-confirm');
+      expect(calls, ['local-cleanup']);
+      expect(key('privacy-account'), findsNothing);
+      expect(lifecycle.generation, 1);
+    },
+  );
+
+  testWidgets('a slow deletion shows progress and blocks duplicate requests', (
+    t,
+  ) async {
+    await mount(t);
+    cloud.deleting = Completer<void>();
+    await tap(t, 'privacy-cloud');
+    await tap(t, 'privacy-next');
+    await t.tap(key('privacy-confirm'));
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 400));
+    expect(find.text(strings.resetProgressCloud), findsOneWidget);
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    expect(t.widget<ListTile>(key('privacy-cloud')).enabled, isFalse);
+    expect(t.widget<ListTile>(key('privacy-device')).enabled, isFalse);
+    expect(calls, ['cloud']);
+    cloud.deleting!.complete();
+    await t.pumpAndSettle();
+    expect(find.text(strings.cloudDataDeleted), findsOneWidget);
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+    expect(t.widget<ListTile>(key('privacy-device')).enabled, isTrue);
+  });
+
+  testWidgets(
+    'a backup started during confirmation cancels the reset visibly',
+    (t) async {
+      await mount(t);
+      await tap(t, 'privacy-device');
+      await tap(t, 'privacy-next');
+      cloud.isBusy = true;
+      await tap(t, 'privacy-confirm');
+      expect(calls, isEmpty);
+      expect(find.widgetWithText(SnackBar, strings.resetBusy), findsOneWidget);
+    },
+  );
 
   testWidgets(
     'cloud checkbox is local to one request, cancellation does nothing',
@@ -322,6 +417,7 @@ void main() {
     t,
   ) async {
     await mount(t, checking: true);
+    expect(find.text(strings.resetBusy), findsOneWidget);
     for (final scope in ['profile', 'device', 'cloud', 'account']) {
       expect(t.widget<ListTile>(key('privacy-$scope')).enabled, isFalse);
     }

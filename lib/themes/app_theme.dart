@@ -254,9 +254,12 @@ class AppTheme {
 
       // Chips: neutral, Pill-Form
       chipTheme: ChipThemeData(
-        backgroundColor: scheme.surfaceContainerHighest.withValues(alpha: 0.5),
-        selectedColor: scheme.primary.withValues(alpha: 0.12),
-        side: BorderSide.none,
+        backgroundColor: scheme.surfaceContainerHighest.withValues(
+          alpha: light ? 1 : 0.5,
+        ),
+        selectedColor: scheme.primary.withValues(alpha: light ? 0.16 : 0.12),
+        side:
+            light ? BorderSide(color: scheme.outlineVariant) : BorderSide.none,
         labelStyle: TextStyle(
           color: scheme.onSurface,
           fontSize: 13,

@@ -27,6 +27,7 @@ class DataPrivacyCard extends StatefulWidget {
 
 class _DataPrivacyCardState extends State<DataPrivacyCard> {
   bool _confirming = false;
+  _Scope? _running;
 
   bool get _inTraining {
     final cardio = context.read<CardioProvider>();
@@ -40,19 +41,42 @@ class _DataPrivacyCardState extends State<DataPrivacyCard> {
   Widget build(BuildContext context) {
     final l = context.l10n;
     final sync = context.watch<CloudSyncProvider>();
+    final signedIn = sync.isSignedIn;
+    final finishDeletion = !signedIn && sync.pendingLocalDeletion;
     final busy =
         context.watch<DataLifecycleProvider>().isBusy ||
         widget.checkingBackup ||
         sync.isBusy ||
         _confirming;
-    Widget row(_Scope action, IconData icon, String title, String subtitle) {
+    Widget row(
+      _Scope action,
+      IconData icon,
+      String title,
+      String subtitle,
+      String progress,
+    ) {
+      final running = _running == action;
       final color =
-          action == _Scope.account ? Theme.of(context).colorScheme.error : null;
+          action == _Scope.account && !busy
+              ? Theme.of(context).colorScheme.error
+              : null;
       return ListTile(
         key: ValueKey('privacy-${action.name}'),
         contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-        leading: Icon(icon, color: color),
-        title: Text(title, style: TextStyle(color: color)),
+        leading:
+            running
+                ? const SizedBox.square(
+                  dimension: 24,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+                : Icon(icon, color: color),
+        title: Semantics(
+          liveRegion: running,
+          child: Text(
+            running ? progress : title,
+            style: TextStyle(color: color, fontWeight: FontWeight.w600),
+          ),
+        ),
         subtitle: Padding(
           padding: const EdgeInsets.only(top: 4),
           child: Text(subtitle),
@@ -63,6 +87,7 @@ class _DataPrivacyCardState extends State<DataPrivacyCard> {
     }
 
     const divider = Divider(height: 1, indent: 56, endIndent: 16);
+    final showBusy = busy && !_confirming;
     return Card(
       child: Column(
         children: [
@@ -71,30 +96,50 @@ class _DataPrivacyCardState extends State<DataPrivacyCard> {
             Icons.person_outline_rounded,
             l.resetProfile,
             l.resetProfileDescription,
+            l.resetProgressProfile,
           ),
           divider,
           row(
             _Scope.device,
             Icons.restart_alt_rounded,
             l.resetDevice,
-            l.resetDeviceDescription,
+            signedIn ? l.resetDeviceDescription : l.resetDeviceSignedOut,
+            l.resetProgressDevice,
           ),
-          if (sync.isSignedIn) ...[
+          if (signedIn || _running == _Scope.cloud) ...[
             divider,
             row(
               _Scope.cloud,
               Icons.cloud_off_rounded,
               l.deleteCloudData,
               l.deleteCloudDataDescription,
+              l.resetProgressCloud,
             ),
           ],
-          if (sync.isSignedIn || sync.pendingLocalDeletion) ...[
+          if (signedIn || finishDeletion || _running == _Scope.account) ...[
             divider,
             row(
               _Scope.account,
               Icons.person_remove_outlined,
-              l.deleteAccountAndData,
-              l.deleteAccountAndDataDescription,
+              finishDeletion ? l.resetFinishDeletion : l.deleteAccountAndData,
+              finishDeletion
+                  ? l.resetFinishDescription
+                  : l.deleteAccountAndDataDescription,
+              finishDeletion ? l.resetProgressDevice : l.resetProgressAccount,
+            ),
+          ],
+          if (showBusy ||
+              (!signedIn && !finishDeletion && _running == null)) ...[
+            const Divider(height: 1, indent: 16, endIndent: 16),
+            Padding(
+              padding: const EdgeInsets.all(16),
+              child: Semantics(
+                liveRegion: showBusy,
+                child: Text(
+                  showBusy ? l.resetBusy : l.resetSignInHint,
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+              ),
             ),
           ],
         ],
@@ -129,7 +174,11 @@ class _DataPrivacyCardState extends State<DataPrivacyCard> {
         signedIn: account != null,
         email: account?.email,
       );
-      if (options == null || !mounted || widget.checkingBackup) return;
+      if (options == null || !mounted) return;
+      if (widget.checkingBackup || sync.isBusy || lifecycle.isBusy) {
+        _message(l.resetBusy);
+        return;
+      }
       if (scope != _Scope.cloud && _inTraining) {
         _message(l.resetBlocked);
         return;
@@ -142,6 +191,7 @@ class _DataPrivacyCardState extends State<DataPrivacyCard> {
 
       checkAccount();
       combined = scope == _Scope.device && options.cloud;
+      setState(() => _running = scope);
       await DataOperation.instance.run('reset', () async {
         switch (scope) {
           case _Scope.profile:
@@ -184,7 +234,12 @@ class _DataPrivacyCardState extends State<DataPrivacyCard> {
             : failure,
       );
     } finally {
-      if (mounted) setState(() => _confirming = false);
+      if (mounted) {
+        setState(() {
+          _confirming = false;
+          _running = null;
+        });
+      }
     }
   }
 
@@ -200,8 +255,13 @@ class _DataPrivacyCardState extends State<DataPrivacyCard> {
       _Scope.profile => (l.resetProfile, l.resetProfileConfirm),
       _Scope.device => (l.resetDevice, l.resetDeviceConfirm),
       _Scope.cloud => (l.deleteCloudData, l.deleteCloudDataConfirm),
+      _Scope.account when !signedIn => (
+        l.resetFinishDeletion,
+        l.resetFinishConfirm,
+      ),
       _Scope.account => (l.deleteAccountAndData, l.deleteAccountAndDataConfirm),
     };
+    const dialogInsets = EdgeInsets.symmetric(horizontal: 16, vertical: 24);
     final first = await showDialog<bool>(
       context: context,
       builder:
@@ -209,6 +269,7 @@ class _DataPrivacyCardState extends State<DataPrivacyCard> {
             builder:
                 (c, update) => AlertDialog(
                   scrollable: true,
+                  insetPadding: dialogInsets,
                   title: Text(title),
                   content: Column(
                     mainAxisSize: MainAxisSize.min,
@@ -218,6 +279,10 @@ class _DataPrivacyCardState extends State<DataPrivacyCard> {
                       if (scope == _Scope.profile) ...[
                         const SizedBox(height: 12),
                         Text(l.resetProfileKeep),
+                        if (signedIn) ...[
+                          const SizedBox(height: 12),
+                          Text(l.resetCloudUnchanged),
+                        ],
                       ],
                       if (scope == _Scope.device) ...[
                         const SizedBox(height: 12),
@@ -269,14 +334,14 @@ class _DataPrivacyCardState extends State<DataPrivacyCard> {
         l.confirmCloudDeleteAgainDescription,
       ),
       _Scope.account => (
-        l.confirmAccountDeleteAgain,
+        signedIn ? l.confirmAccountDeleteAgain : l.resetLocalOnly,
         l.confirmAccountDeleteAgainDescription,
       ),
       _ => (
         cloud ? l.resetWithCloudTitle : l.resetLocalOnly,
         [
-          cloud ? l.resetWithCloudBody : l.resetCloudUnchanged,
-          if (!keep) l.resetLookOff,
+          if (signedIn) cloud ? l.resetWithCloudBody : l.resetCloudUnchanged,
+          keep ? l.resetLookOn : l.resetLookOff,
           l.confirmAccountDeleteAgainDescription,
         ].join('\n\n'),
       ),
@@ -286,6 +351,7 @@ class _DataPrivacyCardState extends State<DataPrivacyCard> {
       builder:
           (c) => AlertDialog(
             scrollable: true,
+            insetPadding: dialogInsets,
             title: Text(secondTitle),
             content: Text(
               [

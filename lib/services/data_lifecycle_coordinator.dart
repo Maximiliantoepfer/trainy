@@ -51,10 +51,8 @@ class DataLifecycleCoordinator {
   Future<DataStartupResult> ensureReady() async {
     final preferences = await SharedPreferences.getInstance();
     final databaseFile = File(await AppDatabase.instance.databasePath);
-    final databaseExisted = await databaseFile.exists();
-    final legacyExisted = await _legacyDatabaseExists();
-
-    if (!databaseExisted) {
+    if (!await databaseFile.exists()) {
+      final legacyExisted = await _legacyDatabaseExists();
       if (legacyExisted) await _deleteLegacyDatabases();
       try {
         final db = await AppDatabase.instance.database;
@@ -84,12 +82,12 @@ class DataLifecycleCoordinator {
         throw DatabaseEpochMismatch(epoch);
       }
       await AppDatabase.instance.assertIntegrity(database: db);
-      final markerWasMissing =
-          preferences.getInt(_epochPreferenceKey) != DatabaseSchemaV2.dataEpoch;
+      if (preferences.getInt(_epochPreferenceKey) ==
+          DatabaseSchemaV2.dataEpoch) {
+        return const DataStartupResult.ready();
+      }
       await preferences.setInt(_epochPreferenceKey, DatabaseSchemaV2.dataEpoch);
-      return markerWasMissing
-          ? const DataStartupResult.migrated()
-          : const DataStartupResult.ready();
+      return const DataStartupResult.migrated();
     } on DatabaseEpochMismatch catch (error) {
       await AppDatabase.instance.close();
       final actual = error.actualEpoch;

@@ -8,6 +8,44 @@ import 'package:trainy/services/data_lifecycle_coordinator.dart';
 import 'package:trainy/widgets/data_recovery_screen.dart';
 
 void main() {
+  testWidgets('a failed SDK waits for SQLite before retrying both', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    final firstLocal = Completer<DataStartupResult>();
+    final firstSdk = Completer<void>();
+    var sdkStarts = 0, localStarts = 0;
+    await tester.pumpWidget(
+      TrainyStartup(
+        initialize:
+            () => prepareAppStorage(
+              initializeSdk:
+                  () => ++sdkStarts == 1 ? firstSdk.future : Future.value(),
+              prepareLocal:
+                  () =>
+                      ++localStarts == 1
+                          ? firstLocal.future
+                          : Future.value(
+                            DataStartupResult.needsRecovery(StateError('test')),
+                          ),
+            ),
+      ),
+    );
+    expect((sdkStarts, localStarts), (1, 1));
+    firstSdk.completeError(StateError('sdk failure'));
+    await tester.pump();
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    expect(find.byType(FilledButton), findsNothing);
+    firstLocal.completeError(StateError('database failure'));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(find.byType(TrainyApp), findsNothing);
+    await tester.tap(find.byType(FilledButton));
+    await tester.pumpAndSettle();
+    expect((sdkStarts, localStarts), (2, 2));
+    expect(find.byType(DataRecoveryScreen), findsOneWidget);
+  });
+
   testWidgets('first frame stays responsive and retry preserves recovery', (
     tester,
   ) async {

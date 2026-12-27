@@ -203,6 +203,34 @@ void main() {
     }
 
     test(
+      'reopening restores a missing marker but still detects invalid metadata',
+      () async {
+        final lifecycle = DataLifecycleCoordinator.instance;
+        await trainedUser();
+        await AppDatabase.instance.close();
+        expect(
+          (await lifecycle.ensureReady()).state,
+          DataStartupState.migrated,
+        );
+        await AppDatabase.instance.close();
+        expect((await lifecycle.ensureReady()).state, DataStartupState.ready);
+        final db = await AppDatabase.instance.database;
+        expect((await db.query('workout_templates')).single['name'], 'Kraft');
+        await db.delete('app_meta', where: "key = 'schema_version'");
+        await AppDatabase.instance.close();
+        expect(
+          (await lifecycle.ensureReady()).state,
+          DataStartupState.needsRecovery,
+        );
+        final preserved = await AppDatabase.instance.database;
+        expect(
+          (await preserved.query('workout_templates')).single['name'],
+          'Kraft',
+        );
+      },
+    );
+
+    test(
       'profile reset pauses the plan through restart and retains workout history and location links',
       () async {
         await trainedUser();

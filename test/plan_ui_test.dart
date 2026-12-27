@@ -17,6 +17,10 @@ import 'package:trainy/navigation/main_navigation.dart';
 import 'package:trainy/models/training_program.dart';
 import 'package:trainy/providers/active_workout_provider.dart';
 import 'package:trainy/providers/cardio_provider.dart';
+import 'package:trainy/providers/cloud_sync_provider.dart';
+import 'package:trainy/providers/data_lifecycle_provider.dart';
+import 'package:trainy/screens/settings_screen.dart';
+import 'package:trainy/services/data_operation.dart';
 import 'package:trainy/providers/locale_provider.dart';
 import 'package:trainy/providers/progress_provider.dart';
 import 'package:trainy/providers/training_program_provider.dart';
@@ -184,6 +188,38 @@ class MemoryCardio extends CardioRepository {
   Future<List<ScheduledCardioWorkout>> occurrences() async => [];
   @override
   Future<List<Map<String, Object?>>> history() async => [];
+}
+
+class _PendingCloud extends ChangeNotifier implements CloudSyncProvider {
+  final login = Completer<bool>();
+  final lookup = Completer<CloudBackup?>();
+  int signIns = 0;
+  int lookups = 0;
+
+  @override
+  bool isSignedIn = false;
+  @override
+  bool get isBusy => false;
+  @override
+  bool get pendingLocalDeletion => false;
+  @override
+  bool get syncEnabled => false;
+
+  @override
+  Future<void> signInWithGoogle() async {
+    signIns++;
+    isSignedIn = await login.future;
+    notifyListeners();
+  }
+
+  @override
+  Future<CloudBackup?> latestBackup() {
+    lookups++;
+    return lookup.future;
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
 void main() {
@@ -952,6 +988,96 @@ void main() {
     await tester.pumpAndSettle();
     expect(appearance.themeMode, ThemeMode.dark);
   });
+  Widget cloudScope(_PendingCloud cloud, Widget child) => MultiProvider(
+    providers: [
+      ChangeNotifierProvider<CloudSyncProvider>(create: (_) => cloud),
+      ChangeNotifierProvider(create: (_) => DataLifecycleProvider()),
+    ],
+    child: child,
+  );
+
+  testWidgets('welcome keeps local training available during cloud lookup', (
+    tester,
+  ) async {
+    final cloud = _PendingCloud();
+    await mount(
+      tester,
+      cloudScope(cloud, const WelcomeSetupScreen()),
+      width: 320,
+      scale: 1.5,
+    );
+    final restore = find.text('Sicherung wiederherstellen');
+    await tester.ensureVisible(restore);
+    await tester.tap(restore);
+    await tester.pump();
+    expect(find.textContaining('Google-Anmeldung läuft'), findsOneWidget);
+    await tester.tap(restore);
+    expect(cloud.signIns, 1);
+    cloud.login.complete(true);
+    await tester.pump();
+    await tester.pump();
+    expect(find.textContaining('Sicherung wird gesucht'), findsOneWidget);
+    expect(
+      tester.widget<OutlinedButton>(find.byType(OutlinedButton)).enabled,
+      isTrue,
+    );
+    cloud.lookup.completeError(
+      const DataOperationFailure('backup-check', 'unauthorized'),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      find.textContaining('Zugriff auf den Cloud-Speicher'),
+      findsOneWidget,
+    );
+    expect(find.textContaining('backup-check/unauthorized'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('leaving welcome for a plan suppresses late sign-in results', (
+    tester,
+  ) async {
+    final cloud = _PendingCloud();
+    await mount(tester, cloudScope(cloud, const WelcomeSetupScreen()));
+    await tester.tap(find.text('Sicherung wiederherstellen'));
+    await tester.pump();
+    await tester.tap(find.text('Trainingsplan erstellen'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 600));
+    cloud.login.complete(true);
+    await tester.pumpAndSettle();
+    expect(find.byType(TrainingPlanSetupScreen), findsOneWidget);
+    expect(cloud.lookups, 0);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+    'new plan from privacy preserves the current plan and offers the draft',
+    (tester) async {
+      final p = TrainingProgram(
+        name: 'Current',
+        start: DateTime(2030, 1, 7),
+        slots: ProgramSplits.slots([1, 3, 5], 'fullBody'),
+      );
+      programs.saved.add(p);
+      programs.selected = p.id;
+      programs.drafts['plan:new'] = {'step': 1};
+      await plans.load();
+      await mount(tester, cloudScope(_PendingCloud(), const SettingsScreen()));
+      final create = find.text('Nur einen neuen Trainingsplan erstellen');
+      await tester.scrollUntilVisible(
+        create,
+        300,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.tap(create);
+      await tester.pumpAndSettle();
+      expect(find.text('Entwurf verwerfen'), findsOneWidget);
+      expect(plans.active?.id, p.id);
+      expect(programs.drafts['plan:new'], isNotNull);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   testWidgets('welcome starts a plan without connecting optional services', (
     tester,
   ) async {

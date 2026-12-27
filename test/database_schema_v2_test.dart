@@ -41,6 +41,24 @@ void main() {
     expect(result.single.values.single, 'ok');
   });
 
+  test(
+    'new database contains the onboarding defaults and reference data',
+    () async {
+      final settings = (await database.query('user_settings')).single;
+      expect(settings['onboarding_done'], 0);
+      expect(settings['sync_enabled'], 0);
+      expect(settings['weekly_goal'], 2);
+      expect(
+        (await database.query('tag_definitions')).map((row) => row['code']),
+        containsAll(['cardio', 'strength']),
+      );
+      expect(
+        (await database.query('metric_definitions')).map((row) => row['code']),
+        containsAll(['repetitions', 'weight', 'pace', 'distance']),
+      );
+    },
+  );
+
   test('repeated schema-2 starts preserve existing local data', () async {
     final directory = await Directory.systemTemp.createTemp(
       'trainy-repeated-start-',
