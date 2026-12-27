@@ -27,8 +27,12 @@ import 'services/data_lifecycle_coordinator.dart';
 import 'services/data_operation.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 
-Future<void> main() async {
+void main() {
   WidgetsFlutterBinding.ensureInitialized();
+  runApp(const TrainyStartup(initialize: _initialize));
+}
+
+Future<DataStartupResult> _initialize() async {
   final startup = await DataLifecycleCoordinator.instance.ensureReady();
   // Firebase is optional storage, but its SDK must be initialized before a
   // recovery retry can rebuild the normal provider tree. Initializing it does
@@ -39,7 +43,7 @@ Future<void> main() async {
     final current = FirebaseAuth.instance.currentUser;
     if (current != null) {
       try {
-        await current.reload();
+        await current.reload().timeout(const Duration(seconds: 15));
       } on FirebaseAuthException catch (error) {
         if (error.code == 'user-not-found' || error.code == 'user-disabled') {
           await FirebaseAuth.instance.signOut();
@@ -54,7 +58,73 @@ Future<void> main() async {
         );
   }
   await initializeDateFormatting();
-  runApp(TrainyApp(initialStartupResult: startup));
+  return startup;
+}
+
+/// Show the first frame while the local database is prepared. Only mount the
+/// data providers after the account and recovery checks have completed.
+class TrainyStartup extends StatefulWidget {
+  const TrainyStartup({super.key, required this.initialize});
+  final Future<DataStartupResult> Function() initialize;
+
+  @override
+  State<TrainyStartup> createState() => _TrainyStartupState();
+}
+
+class _TrainyStartupState extends State<TrainyStartup> {
+  late Future<DataStartupResult> _startup = widget.initialize();
+
+  void _retry() {
+    final attempt = widget.initialize();
+    setState(() {
+      _startup = attempt;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) => FutureBuilder<DataStartupResult>(
+    future: _startup,
+    builder: (context, snapshot) {
+      if (snapshot.hasData) {
+        return TrainyApp(initialStartupResult: snapshot.requireData);
+      }
+      final failed = snapshot.connectionState == ConnectionState.done;
+      return MaterialApp(
+        debugShowCheckedModeBanner: false,
+        darkTheme: ThemeData.dark(),
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        localeResolutionCallback: resolveAppLocale,
+        home: Builder(builder: (context) => _status(context, failed)),
+      );
+    },
+  );
+
+  Widget _status(BuildContext context, bool failed) => Scaffold(
+    body: SafeArea(
+      child: Center(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text('Trainy', style: Theme.of(context).textTheme.headlineMedium),
+              const SizedBox(height: 20),
+              if (failed) ...[
+                Text(context.l10n.genericError, textAlign: TextAlign.center),
+                const SizedBox(height: 16),
+                FilledButton(
+                  onPressed: _retry,
+                  child: Text(context.l10n.retry),
+                ),
+              ] else
+                const CircularProgressIndicator(),
+            ],
+          ),
+        ),
+      ),
+    ),
+  );
 }
 
 class TrainyApp extends StatelessWidget {
