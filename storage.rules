@@ -2,15 +2,32 @@ rules_version = '2';
 
 service firebase.storage {
   match /b/{bucket}/o {
-    match /users/{uid}/{allPaths=**} {
+    match /users/{uid} {
       function isOwner() {
         return request.auth != null && request.auth.uid == uid;
       }
 
-      allow read, delete: if isOwner();
-      allow create, update: if isOwner()
-        && request.resource.size < 100 * 1024 * 1024
-        && request.resource.contentType == 'application/zip';
+      // Cleanup starts at the user's root and walks the backup prefixes.
+      match /{path=**} {
+        allow list: if isOwner() && (
+          request.path == /b/$(bucket)/o/users/$(uid)
+          || request.path == /b/$(bucket)/o/users/$(uid)/backups
+          || request.path == /b/$(bucket)/o/users/$(uid)/backups/v2
+        );
+      }
+
+      // Preserve the deployed rule for older clients and their JSON backups.
+      match /backup/{allPaths=**} {
+        allow read, write: if isOwner();
+      }
+
+      match /backups/v2/{name} {
+        allow get, delete: if isOwner();
+        allow create, update: if isOwner()
+          && name.matches('(latest|[0-9]+)[.]zip')
+          && request.resource.size < 100 * 1024 * 1024
+          && request.resource.contentType == 'application/zip';
+      }
     }
   }
 }

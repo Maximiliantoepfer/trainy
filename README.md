@@ -460,10 +460,26 @@ Buckets mit `storage.rules` vergleichen, die angemeldete UID sowie
 und [Verfügbarkeit des Storage-Tarifs](https://firebase.google.com/docs/storage/faqs-storage-changes-announced-sept-2024)
 prüfen. Ein erfolgreicher lokaler Regeltest bestätigt keine Produktionsfreigabe.
 
-Cloud-Backups liegen ausschließlich unter `users/{uid}/backups/v2/` und
-werden durch `storage.rules` auf den angemeldeten UID-Inhaber begrenzt. Regeln
-und die deklarierte Delete-User-Data-Extension werden vor einem Release
-explizit ausgerollt:
+Die aktuelle App liest und schreibt ZIP-Backups unter
+`users/{uid}/backups/v2/`. Die Regeln erlauben dem angemeldeten Besitzer
+`latest.zip` und numerisch benannte Versionen unter 100 MiB mit dem
+Inhaltstyp `application/zip`. Ältere Clients verwenden `users/{uid}/backup/`.
+Dieser Zugriff bleibt erhalten. Der aktuelle Import liest keine alten JSON-Dateien.
+„Nur Cloud-Backups löschen“ umfasst beide Pfade. Dazu muss der Besitzer auch
+`users/{uid}`, `users/{uid}/backups` und `users/{uid}/backups/v2` auflisten können.
+
+Vor der Veröffentlichung die Regeln aus dem Repository mit Firebase CLI,
+Java und Node.js im lokalen Auth- und Storage-Emulator prüfen. Das Skript
+akzeptiert ausschließlich den angegebenen Demo-Projektnamen und lokale Hosts.
+
+```powershell
+firebase emulators:exec --project demo-trainy-qa --only "auth,storage" "node tool/test_storage_rules.mjs"
+```
+
+Ein App-Update oder Git-Push veröffentlicht keine Firebase-Regeln. Bei einer
+reinen Regeländerung nur `firebase deploy --only storage --project trainy-39fd1`
+verwenden. Für eine gemeinsame Veröffentlichung von Regeln und der deklarierten
+Delete-User-Data-Extension gilt folgender Aufruf.
 
 ```powershell
 firebase deploy --only storage,extensions --project trainy-39fd1
