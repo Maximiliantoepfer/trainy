@@ -23,4 +23,10 @@ Ausgangspunkt ist [main bei ca7e6ed](https://github.com/Maximiliantoepfer/trainy
 
 Die [Prüfanleitung](trainy-release.md) beschreibt die lokalen Befehle und die beiden isolierten Android-Pakete. Die Tests umfassen die Flutter-Oberfläche und Vergleichsbilder, SQLite einschließlich erzwungener Schreibfehler, alte Entwürfe, native Android-Tests sowie Android-Integrationstests für die Einrichtung, Terminübernahme und Aufzeichnung mit simulierten GPS-Daten. Deutsch und Englisch werden für Ansagetexte geprüft.
 
+### Ergebnis der Android-Abnahme
+
+Auf dem Emulator liefen die fünf Integrationstests für die Einrichtung und drei für die Aufzeichnung durch. Der native Aufzeichnungstest verwendet eine synthetische Route mit einer 100-Meter- und einer Zeitphase, Pause, Fortsetzung und Abschluss. Alle 38 Android-Unit-Tests bestanden.
+
+In der isolierten Test-App ließ sich ein bestehender Entwurf öffnen und eine vorhandene 5-km-Testzeit von 25:00 um einen lockeren Lauf von 35:00 ergänzen. Nach Schließen und Fortsetzen wurden beide Werte zusammen übernommen. Die Folgewochen zeigten für lockere Abschnitte 7:00 min/km oder langsamer. Für ein Fahrtspiel wurde nur am gewählten Termin eine eigene Pace von 5:30 min/km gesetzt. Der Folgetermin war abgewählt und die lockeren Abschnitte blieben erhalten. Die Hörprobe zeigte den richtigen Intervalltext, meldete aber keine nutzbare deutsche Offline-Stimme.
+
 Ein realer Außenlauf mit wechselndem Empfang, die hörbare Ausgabe über Kopfhörer bei gesperrtem Bildschirm und der iOS-Build samt nativen iOS-Tests benötigen eine separate Geräteabnahme. Die hier erzeugte Android-APK ist eine isolierte Debug-Version für die Abnahme.

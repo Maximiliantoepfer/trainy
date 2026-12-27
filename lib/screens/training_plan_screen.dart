@@ -709,8 +709,10 @@ class _TrainingPlanScreenState extends State<TrainingPlanScreen>
                   ),
                   padding: const EdgeInsets.only(bottom: 16),
                   child: PlanWeekView(
-                    key: ValueKey(
-                      '${p.id}:${dateKey(_date)}:$week:${context.watch<ProgressProvider?>()?.entries.length}:${context.watch<CardioProvider>().revision}',
+                    key: ValueKey('${p.id}:${dateKey(_date)}:$week'),
+                    revision: (
+                      context.watch<ProgressProvider?>()?.entries.length,
+                      context.watch<CardioProvider>().revision,
                     ),
                     program: p,
                     filter:
@@ -807,7 +809,9 @@ class PlanWeekView extends StatefulWidget {
     this.todayOverride,
     this.onLoaded,
     this.onOpenCalendar,
+    this.revision,
   });
+  final (int?, int)? revision;
   final TrainingProgram? program;
   final Widget? beforeEntries;
   final DateTime date;
@@ -832,7 +836,13 @@ class _PlanWeekViewState extends State<PlanWeekView> {
   @override
   void didUpdateWidget(covariant PlanWeekView old) {
     super.didUpdateWidget(old);
-    if (old.program != widget.program || old.date != widget.date) _reload();
+    // Keep the loaded rows while refreshing. Replacing the widget here
+    // collapses every week to a spinner and loses the user's scroll position.
+    if (old.program != widget.program ||
+        old.date != widget.date ||
+        old.revision != widget.revision) {
+      _reload();
+    }
   }
 
   DateTime get _monday => DateTime(

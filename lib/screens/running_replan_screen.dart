@@ -11,6 +11,7 @@ import 'package:intl/intl.dart';
 import '../services/profile_readiness.dart';
 import '../services/running_replan.dart';
 import '../widgets/plan_week_block.dart';
+import '../widgets/running_pace_card.dart';
 import 'training_plan_screen.dart';
 
 class RunningReplanScreen extends StatefulWidget {
@@ -196,10 +197,7 @@ class _ReplanState extends State<RunningReplanScreen> {
                 [
                   if (p.profile.level != null)
                     context.planning(p.profile.level!.name),
-                  if (p.profile.referenceSeconds != null)
-                    '${CardioUnits.distance(p.profile.referenceMeters, p.profile.units)} · ${CardioUnits.clock(p.profile.referenceSeconds!)}',
-                  if (p.profile.bestSeconds != null)
-                    '${CardioUnits.distance(p.profile.bestMeters, p.profile.units)} · ${CardioUnits.clock(p.profile.bestSeconds!)}',
+                  ...runningResultLines(context, p.profile, showDate: false),
                   if (p.profile.level == null) context.recording('unknown'),
                 ].join('\n'),
               ),

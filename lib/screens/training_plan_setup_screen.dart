@@ -2920,13 +2920,14 @@ class _TrainingPlanSetupScreenState extends State<TrainingPlanSetupScreen> {
                               context.plan('runningProfile'),
                               if (_runningProfile.level != null)
                                 context.planning(_runningProfile.level!.name),
-                              if (_runningProfile.referenceSeconds != null)
-                                CardioUnits.clock(
-                                  _runningProfile.referenceSeconds!,
-                                ),
-                              if (_runningProfile.bestSeconds != null)
-                                CardioUnits.clock(_runningProfile.bestSeconds!),
                             ].join(' · '),
+                          if (_profiles.running != null &&
+                              _sports.contains('running'))
+                            ...runningResultLines(
+                              context,
+                              _runningProfile,
+                              showDate: false,
+                            ),
                         ].join('\n'),
                       ),
                     ),

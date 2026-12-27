@@ -299,7 +299,7 @@ class _RunningReferenceFieldsState extends State<RunningReferenceFields>
           key: ValueKey('$id-time'),
           controller: r.time,
           decoration: InputDecoration(
-            labelText: r.other ? context.paceCopy('duration') : '5 km',
+            labelText: context.paceCopy(r.other ? 'duration' : 'time5k'),
             hintText: 'mm:ss',
             errorMaxLines: 5,
             suffixIcon:

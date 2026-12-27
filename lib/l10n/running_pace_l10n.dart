@@ -13,6 +13,7 @@ const _copy = <String, List<String>>{
   'source-estimated': ['Geschätzt', 'Estimated'],
   'source-benchmark': ['Aus Testzeit geschätzt', 'Estimated from test'],
   'source-effort': ['Nach Gefühl', 'By effort'],
+  'time5k': ['Zeit für 5 km', '5 km time'],
   'times': ['Deine Laufzeiten', 'Your running times'],
   'easyQuestion': ['Locker im Gesprächstempo', 'Easy conversational pace'],
   'bestQuestion': ['Wettkampf oder Test', 'Race or time trial'],

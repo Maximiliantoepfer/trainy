@@ -1640,6 +1640,29 @@ void main() {
     );
   }
 
+  testWidgets('a pace update keeps the existing calendar week mounted', (
+    tester,
+  ) async {
+    final date = DateTime(2030, 12, 30);
+    final plan = TrainingProgram(
+      name: 'Mix',
+      start: date,
+      runningDays: [1, 3],
+      slots: [ProgramSlot(weekday: 1, label: 'upper')],
+    );
+    programs.saved.add(plan);
+    programs.selected = plan.id;
+    await plans.load();
+    await mount(tester, TrainingPlanScreen(initialDate: date));
+    final week = find.byType(PlanWeekView).first;
+    final state = tester.state(week);
+    final revision = tester.widget<PlanWeekView>(week).revision;
+    await cardio.load();
+    await tester.pumpAndSettle();
+    expect(tester.widget<PlanWeekView>(week).revision, isNot(revision));
+    expect(tester.state(week), same(state));
+  });
+
   testWidgets(
     'calendar arrows jump to a future week and back across a year boundary',
     (tester) async {
