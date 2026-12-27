@@ -161,6 +161,12 @@ void main() {
   }
   catalog['sources'] = sources;
 
+  for (final content in [enContent, deContent]) {
+    content.removeWhere((id, _) => !byId.containsKey(id));
+    if (content.length != definitions.length) {
+      throw StateError('Exercise IDs and translations must match one-to-one.');
+    }
+  }
   for (final locale in [english, german]) {
     locale['schemaVersion'] = 1;
     locale['catalogVersion'] = 4;

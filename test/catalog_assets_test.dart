@@ -46,6 +46,13 @@ void main() {
         hasLength(17),
       );
       expect(ids, isNot(contains('trainy:mobility_session')));
+      for (final locale in ['de', 'en']) {
+        final file = File('assets/catalog/catalog_$locale.json');
+        final content = jsonDecode(file.readAsStringSync()) as Map;
+        final translations = content['exercises'] as Map;
+        expect(translations.keys.toSet(), ids, reason: file.path);
+        expect(content['exerciseCount'], ids.length, reason: file.path);
+      }
       expect(
         repository.byId('free:90_90_Hamstring')!.goalCodes,
         contains('mobility'),
@@ -103,6 +110,7 @@ void main() {
       expect(manifest['freeExerciseCount'], 876);
       expect(manifest['totalCatalogCount'], 904);
       expect(manifest['germanReviewedExerciseCount'], 28);
+      expect(manifest['germanMachineTranslatedExerciseCount'], 876);
       expect(manifest['germanFallbackExerciseCount'], 0);
       final checksums = Map<String, dynamic>.from(
         manifest['assetChecksums'] as Map,

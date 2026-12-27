@@ -15286,26 +15286,6 @@
       ],
       "reviewed": true
     },
-    "trainy:mobility_session": {
-      "name": "Sitzung zum Thema Mobilität",
-      "description": "Bewegen Sie sich langsam innerhalb eines kontrollierbaren Bereichs. Vermeiden Sie Stöße und schmerzhafte Körperhaltungen. Atme ruhig und gleichmäßig.",
-      "instructions": [
-        "Bewegen Sie sich langsam innerhalb eines kontrollierbaren Bereichs.",
-        "Vermeiden Sie Stöße und schmerzhafte Körperhaltungen.",
-        "Atme ruhig und gleichmäßig."
-      ],
-      "searchTerms": [
-        "Sitzung zum Thema Mobilität",
-        "Mobility session",
-        "Mobility",
-        "Flexibility",
-        "Stretching",
-        "Recovery"
-      ],
-      "reviewed": false,
-      "translationMethod": "deepl",
-      "sourceHash": "0f970a06a70debc6e268b805bc8e51b761443d10bf8eccb206065c6608fb51d8"
-    },
     "trainy:routine_ankleRocks": {
       "name": "Sprunggelenk-Wippen",
       "description": "Im Ausfallschritt das vordere Knie sanft über die Zehen schieben, Ferse am Boden. Nach der Hälfte Seite wechseln.",
@@ -15635,5 +15615,5 @@
     }
   },
   "exerciseCount": 904,
-  "machineTranslatedExerciseCount": 877
+  "machineTranslatedExerciseCount": 876
 }

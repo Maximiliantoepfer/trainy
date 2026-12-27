@@ -67,6 +67,9 @@ Future<void> main(List<String> args) async {
           ? _readTranslations(await translationFile.readAsString())
           : <String, Map<String, dynamic>>{};
   final expectedIds = source.map((raw) => 'free:${(raw as Map)['id']}').toSet();
+  if (expectedIds.length != source.length) {
+    throw StateError('Duplicate Free Exercise DB IDs.');
+  }
   _validateTranslations(translations, expectedIds);
 
   final target = Directory(_join('assets', 'catalog'));
@@ -124,11 +127,13 @@ Future<void> main(List<String> args) async {
         german.addAll(
           Map<String, dynamic>.from(germanRoot['exercises'] as Map),
         );
-        english.removeWhere((id, _) => !id.startsWith('trainy:'));
-        german.removeWhere(
-          (id, _) =>
-              !id.startsWith('trainy:') || id == 'trainy:mobility_session',
-        );
+        final retainedIds = definitions.map((item) => item['id']).toSet();
+        for (final content in [english, german]) {
+          content.removeWhere((id, _) => !retainedIds.contains(id));
+          if (content.length != retainedIds.length) {
+            throw StateError('Missing translation for a Trainy exercise.');
+          }
+        }
       }
     }
 

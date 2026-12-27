@@ -19,7 +19,7 @@ void main() {
         'duration': false,
         'distance': false,
       },
-      'imageAssetPath': 'assets/catalog/images/Barbell_Squat.webp',
+      'imageAssetPath': 'assets/catalog/covers/squat.webp',
       'aliases': ['Barbell Squat'],
     });
 

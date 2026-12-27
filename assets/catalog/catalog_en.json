@@ -13453,22 +13453,6 @@
       ],
       "reviewed": true
     },
-    "trainy:mobility_session": {
-      "name": "Mobility session",
-      "description": "Guided or free session for maintaining comfortable range of motion.",
-      "instructions": [
-        "Move slowly within a controllable range.",
-        "Avoid bouncing and painful positions.",
-        "Breathe calmly and evenly."
-      ],
-      "searchTerms": [
-        "Mobility",
-        "Flexibility",
-        "Stretching",
-        "Recovery"
-      ],
-      "reviewed": true
-    },
     "trainy:routine_ankleRocks": {
       "name": "Ankle rocks",
       "description": "In a short split stance, move the front knee gently over the toes while keeping the heel down. Switch sides halfway.",
