@@ -1106,6 +1106,8 @@ void main() {
       await next();
       await choose('Längster jüngster Lauf');
       await tester.pumpAndSettle();
+      expect(find.text('Minuten'), findsOneWidget);
+      expect(find.text('Weiß ich nicht'), findsOneWidget);
       await tester.tap(find.byType(ExpansionTile).first);
       await tester.pumpAndSettle();
       await tester.enterText(
@@ -1284,6 +1286,8 @@ void main() {
       await tester.tap(unknown);
       await next();
       expect(find.text('Dein Laufprofil'), findsOneWidget);
+      expect(find.text('Empfohlenes Startniveau'), findsOneWidget);
+      expect(find.text('Deine Selbsteinschätzung'), findsOneWidget);
       expect(find.byKey(const ValueKey('minutesPerSession')), findsNothing);
       await next();
       final saved = cardioRepo.value;

@@ -236,7 +236,11 @@ const _copy = <String, List<String>>{
   'updateBaseline': ['Trainingsstand aktualisieren', 'Update current level'],
   'inputgoal': ['Ziel', 'Goal'],
   'inputcomplaints': ['Beschwerden', 'Discomfort'],
-  'inputlevel': ['Lauflevel', 'Running level'],
+  'inputlevel': ['Deine Selbsteinschätzung', 'Your self-assessment'],
+  'recommendedRunningLevel': [
+    'Empfohlenes Startniveau',
+    'Suggested starting level',
+  ],
   'inputexperience': ['Erfahrung', 'Experience'],
   'inputcontinuous': ['Locker durchlaufen', 'Comfortable running'],
   'inputfrequency': ['Jüngste Laufhäufigkeit', 'Recent running frequency'],

@@ -670,20 +670,13 @@ class _CardioProfileScreenState extends State<CardioProfileScreen> {
             }),
   );
 
-  Widget _field(String key, {String? suffix, String? label}) => Padding(
+  Widget _field(String key, {required String label}) => Padding(
     padding: const EdgeInsets.only(bottom: 16),
     child: TextFormField(
       controller: _fields[key],
       key: ValueKey('running-$key'),
-      keyboardType:
-          key == 'time'
-              ? TextInputType.datetime
-              : const TextInputType.numberWithOptions(decimal: true),
-      decoration: InputDecoration(
-        labelText: label,
-        suffixText: suffix,
-        errorMaxLines: 3,
-      ),
+      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+      decoration: InputDecoration(labelText: label, errorMaxLines: 3),
       validator: (v) => _validate(key, v),
     ),
   );
@@ -742,7 +735,7 @@ class _CardioProfileScreenState extends State<CardioProfileScreen> {
                       .toString(),
           keyboardType: const TextInputType.numberWithOptions(decimal: true),
           decoration: InputDecoration(
-            suffixText:
+            labelText:
                 mode == 'minutes'
                     ? 'min'
                     : _original.units == DistanceSystem.metric
@@ -831,7 +824,7 @@ class _CardioProfileScreenState extends State<CardioProfileScreen> {
                       initialValue:
                           '${(_planning['dayMinutes'] as Map?)?['$day'] ?? _planning['minutesPerSession'] ?? 45}',
                       keyboardType: TextInputType.number,
-                      decoration: const InputDecoration(suffixText: 'min'),
+                      decoration: const InputDecoration(labelText: 'min'),
                       validator: (raw) {
                         final n = int.tryParse(raw ?? '');
                         return n != null && n >= 10 && n <= 300
@@ -941,7 +934,7 @@ class _CardioProfileScreenState extends State<CardioProfileScreen> {
                 : _planning[key]?.toString() ?? '',
         keyboardType: const TextInputType.numberWithOptions(decimal: true),
         decoration: InputDecoration(
-          suffixText:
+          labelText:
               zone
                   ? 'bpm'
                   : route
@@ -950,7 +943,7 @@ class _CardioProfileScreenState extends State<CardioProfileScreen> {
                   ? '/ 10'
                   : key == 'breakWeeks'
                   ? context.recording('weeks')
-                  : 'min',
+                  : context.recording('minutes'),
         ),
         validator: (raw) {
           if (optional && (raw ?? '').trim().isEmpty) return null;
@@ -1013,7 +1006,6 @@ class _CardioProfileScreenState extends State<CardioProfileScreen> {
           _persist();
         },
       ),
-      if (optional) Text(label('unknown')),
     ];
   }
 
@@ -1241,7 +1233,7 @@ class _CardioProfileScreenState extends State<CardioProfileScreen> {
         ..._planningQuestion('longestMinutes'),
         ExpansionTile(
           title: Text(context.recording('optionalDistance')),
-          children: [_field('longest', suffix: unit)],
+          children: [_field('longest', label: unit)],
         ),
         const SizedBox(height: 16),
         TextButton(
@@ -1260,9 +1252,13 @@ class _CardioProfileScreenState extends State<CardioProfileScreen> {
       if (key == 'restPulse' || key == 'maxPulse') ...[
         Text(context.planning('pulseOptional')),
         const SizedBox(height: 16),
-        _field(key, suffix: 'bpm'),
+        _field(key, label: 'bpm'),
       ],
       if (key == 'review') ...[
+        Text(
+          context.planning('recommendedRunningLevel'),
+          style: Theme.of(context).textTheme.labelLarge,
+        ),
         Text(
           context.planning(RunningAssessment.level(_profile()).name),
           style: Theme.of(context).textTheme.titleLarge,
