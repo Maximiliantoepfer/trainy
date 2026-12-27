@@ -82,7 +82,6 @@ class ExerciseProvider extends ChangeNotifier {
     }
   }
 
-  /// Kompatible API (wird z. B. aus Screens/Dialogs aufgerufen).
   Future<int> addOrUpdateExercise({
     int? id,
     required String name,
@@ -128,11 +127,6 @@ class ExerciseProvider extends ChangeNotifier {
       imagePaths: imagePaths,
     );
 
-    // Dedup: DB hat bestehende ID zurückgegeben → Übung existiert schon
-    if (id == null && _exercises.any((e) => e.id == exerciseId)) {
-      return exerciseId;
-    }
-
     final newExercise = Exercise(
       id: exerciseId,
       name: name,
@@ -174,7 +168,7 @@ class ExerciseProvider extends ChangeNotifier {
   }
 
   /// Materializes a catalog item only when the user actually selects it for
-  /// tracking. The 876 bundled items are never seeded into SQLite.
+  /// tracking. The bundled items are never seeded into SQLite.
   Future<int> addCatalogExercise(LocalizedCatalogExercise item) async {
     final existing = await ExerciseDatabase.instance.activateCatalogExercise(
       item.definition.id,
@@ -232,62 +226,6 @@ class ExerciseProvider extends ChangeNotifier {
     await loadExercises();
   }
 
-  /// Alias für ältere Aufrufer
-  Future<int> updateExercise({
-    required int id,
-    required String name,
-    String description = '',
-    required bool trackSets,
-    required bool trackReps,
-    required bool trackWeight,
-    required bool trackDuration,
-    bool trackDistance = false,
-    Map<String, String>? defaultValues,
-    Map<String, String>? lastValues,
-    Map<String, String>? units,
-    int? icon,
-    String? goal,
-  }) {
-    return addOrUpdateExercise(
-      id: id,
-      name: name,
-      description: description,
-      trackSets: trackSets,
-      trackReps: trackReps,
-      trackWeight: trackWeight,
-      trackDuration: trackDuration,
-      trackDistance: trackDistance,
-      defaultValues: defaultValues,
-      lastValues: lastValues,
-      units: units,
-      icon: icon,
-      goal: goal,
-    );
-  }
-
-  /// Für Quick-Create aus dem Workout-Sheet (beibehalten für Kompatibilität)
-  Future<int> addExercise({
-    required String name,
-    String description = '',
-    required bool trackSets,
-    required bool trackReps,
-    required bool trackWeight,
-    required bool trackDuration,
-    bool trackDistance = false,
-    String? goal,
-  }) {
-    return addOrUpdateExercise(
-      name: name,
-      description: description,
-      trackSets: trackSets,
-      trackReps: trackReps,
-      trackWeight: trackWeight,
-      trackDuration: trackDuration,
-      trackDistance: trackDistance,
-      goal: goal,
-    );
-  }
-
   /// Last Values nach einer Session setzen (für Prefill im nächsten Dialog)
   Future<void> updateLastValues(
     int exerciseId,
@@ -310,14 +248,10 @@ class ExerciseProvider extends ChangeNotifier {
     await refreshDuplicates();
   }
 
-  /// Führt sourceId in targetId zusammen.
-  /// Alle Fortschrittsdaten und Workout-Zuordnungen werden übertragen.
-  Future<MergeResult> mergeExercise(int sourceId, int targetId) async {
+  /// Redirects future workouts without rewriting their slots or past entries.
+  Future<void> mergeExercise(int sourceId, int targetId) async {
     final sourceName = _exercises.firstWhere((e) => e.id == sourceId).name;
-    final result = await ExerciseDatabase.instance.mergeExercises(
-      sourceId,
-      targetId,
-    );
+    await ExerciseDatabase.instance.mergeExercises(sourceId, targetId);
     _exercises.removeWhere((e) => e.id == sourceId);
     final targetIdx = _exercises.indexWhere((e) => e.id == targetId);
     if (targetIdx >= 0) {
@@ -328,17 +262,11 @@ class ExerciseProvider extends ChangeNotifier {
     }
     notifyListeners();
     await refreshDuplicates();
-    return result;
   }
 
   /// Zählt Fortschrittseinträge für eine Übung (für Merge-Bestätigung).
   Future<int> countEntriesForExercise(int exerciseId) async {
     return ExerciseDatabase.instance.countEntriesForExercise(exerciseId);
-  }
-
-  /// Gibt Namen aller Übungen zurück, die in [exerciseId] zusammengeführt wurden.
-  Future<List<String>> getMergeHistory(int exerciseId) async {
-    return ExerciseDatabase.instance.getMergeHistory(exerciseId);
   }
 
   /// Gibt vollständige Merge-History-Einträge zurück.

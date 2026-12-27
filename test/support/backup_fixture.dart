@@ -23,13 +23,19 @@ Future<Map<String, dynamic>> backupData(LocalBackupService service) async {
       as Map<String, dynamic>;
 }
 
-/// Only the compatibility tests still need to write a format-2 archive.
-Future<File> format2Fixture(Directory directory, Map<String, dynamic> data) {
+/// Recompute the manifest for a modified snapshot so validation reaches the
+/// schema or row under test. Real round trips use the production ZIP writer.
+Future<File> backupFixture(
+  Directory directory,
+  Map<String, dynamic> data, {
+  int formatVersion = 3,
+  bool includeSensors = true,
+}) {
   final bytes = utf8.encode(jsonEncode(data));
   final manifest = utf8.encode(
     jsonEncode({
       'format': 'trainy-backup',
-      'formatVersion': 2,
+      'formatVersion': formatVersion,
       'dataEpoch': 2,
       'schemaVersion': data['schemaVersion'],
       'schemaRevision': data['schemaRevision'],
@@ -40,12 +46,21 @@ Future<File> format2Fixture(Directory directory, Map<String, dynamic> data) {
         'size': bytes.length,
         'sha256': sha256.convert(bytes).toString(),
       },
+      if (includeSensors)
+        'sensors': {
+          'path': 'sensors.ndjson',
+          'size': 0,
+          'sha256': sha256.convert(const <int>[]).toString(),
+        },
     }),
   );
-  final zip = ZipEncoder().encodeBytes(
-    Archive()
-      ..addFile(ArchiveFile('manifest.json', manifest.length, manifest))
-      ..addFile(ArchiveFile('database.json', bytes.length, bytes)),
-  );
-  return File('${directory.path}/format2.zip').writeAsBytes(zip);
+  final archive =
+      Archive()
+        ..addFile(ArchiveFile('manifest.json', manifest.length, manifest))
+        ..addFile(ArchiveFile('database.json', bytes.length, bytes));
+  if (includeSensors) {
+    archive.addFile(ArchiveFile('sensors.ndjson', 0, const <int>[]));
+  }
+  final zip = ZipEncoder().encodeBytes(archive);
+  return File('${directory.path}/fixture.zip').writeAsBytes(zip);
 }

@@ -3,26 +3,18 @@ import 'package:sqflite/sqflite.dart';
 
 import 'app_database.dart';
 import '../models/exercise.dart';
-import '../data/standard_exercises.dart';
+import '../repositories/workout_planning_repository.dart';
 
-const _legacyCatalogIds = <String, String>{
-  'kraft_bankdruecken': 'free:Barbell_Bench_Press_-_Medium_Grip',
-  'kraft_kniebeugen': 'free:Barbell_Squat',
-  'kraft_kreuzheben': 'free:Barbell_Deadlift',
-  'kraft_schulterdruecken': 'free:Barbell_Shoulder_Press',
-  'kraft_langhantelrudern': 'free:Bent_Over_Barbell_Row',
-  'kraft_liegestuetze': 'free:Pushups',
-  'kraft_push_ups': 'free:Pushups',
-  'kraft_pull_ups': 'free:Pullups',
-};
+class ExerciseMergeConflict implements Exception {
+  const ExerciseMergeConflict(this.workoutName);
+  final String workoutName;
+}
 
 class ExerciseDatabase {
   static final ExerciseDatabase instance = ExerciseDatabase._init();
   ExerciseDatabase._init();
 
   Future<Database> get _db async => AppDatabase.instance.database;
-
-  // ---- Öffentliche, kompatible API ----
 
   Future<int> addOrUpdateExercise({
     int? id,
@@ -234,49 +226,6 @@ class ExerciseDatabase {
     );
   }
 
-  // ---- Dedup ----
-
-  /// Sucht eine bestehende Übung mit identischer Identität
-  /// (Name case-insensitive + Ziel + Tracking-Felder).
-  Future<int?> findByIdentity({
-    required String name,
-    required String? goal,
-    required bool trackSets,
-    required bool trackReps,
-    required bool trackWeight,
-    required bool trackDuration,
-    bool trackDistance = false,
-  }) async {
-    final db = await _db;
-    final trackedJson = jsonEncode({
-      'sets': trackSets,
-      'reps': trackReps,
-      'weight': trackWeight,
-      'duration': trackDuration,
-      'distance': trackDistance,
-    });
-    // Name-Vergleich in Dart statt SQL (SQLite LOWER() handelt nur ASCII)
-    final rows = await db.rawQuery(
-      'SELECT id, name FROM exercises '
-      'WHERE trackedFields = ? '
-      'AND (goal = ? OR (goal IS NULL AND ? IS NULL))',
-      [trackedJson, goal, goal],
-    );
-    final nameLower = name.toLowerCase();
-    for (final row in rows) {
-      if ((row['name'] as String).toLowerCase() == nameLower) {
-        return (row['id'] as num).toInt();
-      }
-    }
-    return null;
-  }
-
-  /// Kept for source compatibility. Duplicates are now only suggestions and
-  /// are never merged automatically.
-  Future<void> deduplicateExercises() async {
-    return;
-  }
-
   Future<void> refreshDuplicateSuggestions(
     Map<String, Iterable<String>> catalogNames,
   ) async {
@@ -367,45 +316,6 @@ class ExerciseDatabase {
     );
   }
 
-  // ---- Helpers ----
-
-  /// Reconciles old 36-item seed rows only. The full catalog is asset-backed,
-  /// so no database rows are seeded anymore.
-  Future<void> ensureStandardExercises() async {
-    final db = await _db;
-    await _reconcileLegacyCatalog(db);
-  }
-
-  /// Links old, unmodified German seed data to a stable catalog key. We only
-  /// touch an exact, unambiguous name match. This also covers old backups,
-  /// which did not contain the `seeded_standards` bookkeeping table.
-  /// Renamed and custom exercises retain their own names because they cannot
-  /// match a catalog name exactly.
-  Future<void> _reconcileLegacyCatalog(Database db) async {
-    for (final std in standardExercises) {
-      final matches = await db.query(
-        'exercises',
-        columns: ['id'],
-        where: 'name = ? AND catalogId IS NULL AND isNameCustom = 0',
-        whereArgs: [std.name],
-      );
-      if (matches.length != 1) continue;
-      await db.update(
-        'exercises',
-        {
-          'standardKey': std.key,
-          'catalogId': _legacyCatalogIds[std.key],
-          'origin':
-              _legacyCatalogIds.containsKey(std.key) ? 'catalog' : 'custom',
-          'isNameCustom': _legacyCatalogIds.containsKey(std.key) ? 0 : 1,
-          'goal': std.goal,
-        },
-        where: 'id = ?',
-        whereArgs: [matches.first['id']],
-      );
-    }
-  }
-
   // ---- Merge ----
 
   /// Zählt wie viele workout_entries für eine Übung existieren.
@@ -436,19 +346,6 @@ class ExerciseDatabase {
     return map;
   }
 
-  /// Gibt die Namen aller Übungen zurück, die in [exerciseId] zusammengeführt wurden.
-  Future<List<String>> getMergeHistory(int exerciseId) async {
-    final db = await _db;
-    final rows = await db.query(
-      'merge_history',
-      columns: ['sourceName'],
-      where: 'targetId = ?',
-      whereArgs: [exerciseId],
-      orderBy: 'mergedAt ASC',
-    );
-    return rows.map((r) => r['sourceName'] as String).toList();
-  }
-
   /// Gibt die vollständigen Merge-History-Einträge für [exerciseId] zurück.
   Future<List<Map<String, dynamic>>> getMergeHistoryFull(int exerciseId) async {
     final db = await _db;
@@ -460,29 +357,13 @@ class ExerciseDatabase {
     );
   }
 
-  /// Entfernt einen Merge-History-Eintrag. Falls die Quell-Übung eine
-  /// Standardübung war, wird sie in seeded_standards eingetragen um
-  /// erneutes Seeding zu verhindern.
   Future<void> deleteMergeHistoryEntry(int id) async {
-    final db = await _db;
-    final rows = await db.query(
-      'merge_history',
-      where: 'id = ?',
-      whereArgs: [id],
-    );
-    if (rows.isEmpty) return;
-    final sourceKey = rows.first['sourceKey'] as String?;
-    if (sourceKey != null) {
-      await db.insert('seeded_standards', {
-        'key': sourceKey,
-      }, conflictAlgorithm: ConflictAlgorithm.ignore);
-    }
-    await db.delete('merge_history', where: 'id = ?', whereArgs: [id]);
+    await (await _db).delete('merge_history', where: 'id = ?', whereArgs: [id]);
   }
 
   /// Redirects a personal exercise to a target without touching completed
   /// entries. The source is archived and can be restored with [undoMerge].
-  Future<MergeResult> mergeExercises(int sourceId, int targetId) async {
+  Future<void> mergeExercises(int sourceId, int targetId) async {
     final db = await _db;
     return db.transaction((txn) async {
       final sourceRows = await txn.query(
@@ -494,10 +375,15 @@ class ExerciseDatabase {
       if (sourceRows.isEmpty) {
         throw StateError('Source exercise no longer exists.');
       }
+      final conflict = await WorkoutPlanningRepository.mergeConflict(
+        txn,
+        sourceId,
+        targetId,
+      );
+      if (conflict != null) throw ExerciseMergeConflict(conflict);
       final source = Map<String, Object?>.from(sourceRows.single);
       // Workout definitions and historical entries remain untouched. Active
       // redirects are resolved when a workout is loaded for its next run.
-      const changedLinks = <Map<String, Object?>>[];
       final sourceName = source['name'] as String? ?? 'Unknown';
       final now = DateTime.now().millisecondsSinceEpoch;
       await txn.update(
@@ -511,18 +397,14 @@ class ExerciseDatabase {
         'sourceExerciseId': sourceId,
         'targetExerciseId': targetId,
         'sourceSnapshotJson': jsonEncode(source),
-        'changedWorkoutMappingsJson': jsonEncode(changedLinks),
+        'changedWorkoutMappingsJson': '[]',
         'createdAt': now,
       });
-      // Preserve compatibility with the old history screen; no entries are
-      // migrated and the source row is retained as an archived record.
       await txn.insert('merge_history', {
         'sourceName': sourceName,
-        'sourceKey': source['standardKey'],
         'targetId': targetId,
         'mergedAt': DateTime.now().toUtc().toIso8601String(),
       });
-      return const MergeResult(movedEntries: 0, movedWorkouts: 0);
     });
   }
 
@@ -538,33 +420,12 @@ class ExerciseDatabase {
       if (rows.isEmpty) return;
       final redirect = rows.single;
       final sourceId = (redirect['sourceExerciseId'] as num).toInt();
-      final originalLinks = List<dynamic>.from(
-        jsonDecode(redirect['changedWorkoutMappingsJson'] as String) as List,
-      );
       await txn.update(
         'exercises',
         {'isArchived': 0},
         where: 'id = ?',
         whereArgs: [sourceId],
       );
-      for (final rawLink in originalLinks) {
-        final link = Map<String, dynamic>.from(rawLink as Map);
-        final action = link.remove('redirectAction');
-        if (action == 'retargeted_link') {
-          await txn.update(
-            'exercises_in_workouts',
-            {'exerciseId': sourceId},
-            where: 'id = ?',
-            whereArgs: [link['id']],
-          );
-        } else {
-          await txn.insert(
-            'exercises_in_workouts',
-            link,
-            conflictAlgorithm: ConflictAlgorithm.replace,
-          );
-        }
-      }
       await txn.update(
         'exercise_redirects',
         {'undoneAt': DateTime.now().millisecondsSinceEpoch},
@@ -675,10 +536,4 @@ class ExerciseDatabase {
       .replaceAll('ü', 'u')
       .replaceAll('ß', 'ss')
       .replaceAll(RegExp(r'[^a-z0-9]+'), '');
-}
-
-class MergeResult {
-  final int movedEntries;
-  final int movedWorkouts;
-  const MergeResult({required this.movedEntries, required this.movedWorkouts});
 }

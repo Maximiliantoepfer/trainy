@@ -287,15 +287,7 @@ void main() {
         expect(all.singleWhere((w) => !w.isOccurrencePart).exerciseIds, [1, 2]);
         final copy = all.singleWhere((w) => w.isOccurrencePart);
         expect(copy.canonicalId, changed.workoutId);
-        expect(
-          (await db.query(
-            'exercises_in_workouts',
-            where: 'workoutId=?',
-            whereArgs: [copy.id],
-            orderBy: 'sort',
-          )).map((r) => r['exerciseId']),
-          [3, 2],
-        );
+        expect(copy.exerciseIds, [3, 2]);
         expect(await programs.matchingStrengthOccurrences(changed), isEmpty);
       },
     );
@@ -403,7 +395,7 @@ void main() {
         );
         await expectLater(apply(swap), throwsA(isA<DatabaseException>()));
         expect(await db.query('workout_templates'), hasLength(1));
-        expect(await db.query('workouts'), hasLength(1));
+        expect(await db.query('workout_templates'), hasLength(1));
         expect(await db.query('exercise_items'), hasLength(2));
         expect(await db.query('plan_slot_overrides'), isEmpty);
       },

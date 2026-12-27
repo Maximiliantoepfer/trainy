@@ -10,17 +10,15 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite/sqflite.dart';
 
 import 'app_database.dart';
-import 'database_schema_v2.dart';
 import 'exercise_image_service.dart';
 import 'settings_database.dart';
 
-enum DataStartupState { ready, migrated, needsRecovery }
+enum DataStartupState { ready, needsRecovery }
 
 class DataStartupResult {
   const DataStartupResult._(this.state, {this.error});
 
   const DataStartupResult.ready() : this._(DataStartupState.ready);
-  const DataStartupResult.migrated() : this._(DataStartupState.migrated);
   const DataStartupResult.needsRecovery(Object error)
     : this._(DataStartupState.needsRecovery, error: error);
 
@@ -32,14 +30,13 @@ class DataStartupResult {
 
 /// Coordinates destructive data transitions independently of the UI.
 ///
-/// Database metadata is authoritative. The preference marker is only a
-/// reconstructable cache and can never delete a valid epoch-2 database.
+/// SQLite owns the schema and epoch. Opening an incompatible database
+/// requires recovery, never an automatic reset.
 class DataLifecycleCoordinator {
   DataLifecycleCoordinator._();
 
   static final instance = DataLifecycleCoordinator._();
 
-  static const _epochPreferenceKey = 'training_data_epoch';
   static const accountDeletionPendingKey = 'account_deletion_pending';
   static const _legacyDatabaseName = 'trainy.db';
   static const _temporaryDirectoryNames = <String>[
@@ -49,74 +46,26 @@ class DataLifecycleCoordinator {
   ];
 
   Future<DataStartupResult> ensureReady() async {
-    final preferences = await SharedPreferences.getInstance();
-    final databaseFile = File(await AppDatabase.instance.databasePath);
-    if (!await databaseFile.exists()) {
-      try {
+    try {
+      final database = AppDatabase.instance;
+      final current = File(await database.databasePath);
+      if (!await current.exists()) {
         final legacy = File(
-          path.join(databaseFile.parent.path, _legacyDatabaseName),
+          path.join(current.parent.path, _legacyDatabaseName),
         );
-        final legacyExisted = await legacy.exists();
-        if (legacyExisted) {
-          await AppDatabase.instance.close();
+        if (await legacy.exists()) {
+          // A blank installation must never replace a previous cloud backup.
+          await database.close();
+          final preferences = await SharedPreferences.getInstance();
           await preferences.setBool(
             SettingsDatabase.syncEnabledPreferenceKey,
             false,
           );
           await _deleteDatabaseFiles(legacy.path);
         }
-        final db = await AppDatabase.instance.database;
-        await AppDatabase.instance.assertIntegrity(database: db);
-        await preferences.setInt(
-          _epochPreferenceKey,
-          DatabaseSchemaV2.dataEpoch,
-        );
-        return legacyExisted
-            ? const DataStartupResult.migrated()
-            : const DataStartupResult.ready();
-      } catch (error) {
-        await AppDatabase.instance.close();
-        return DataStartupResult.needsRecovery(error);
       }
-    }
-
-    try {
-      final db = await AppDatabase.instance.database;
-      final epoch = await DatabaseSchemaV2.readEpoch(db);
-      if (epoch != DatabaseSchemaV2.dataEpoch) {
-        throw DatabaseEpochMismatch(epoch);
-      }
-      await AppDatabase.instance.assertIntegrity(database: db);
-      if (preferences.getInt(_epochPreferenceKey) ==
-          DatabaseSchemaV2.dataEpoch) {
-        return const DataStartupResult.ready();
-      }
-      await preferences.setInt(_epochPreferenceKey, DatabaseSchemaV2.dataEpoch);
-      return const DataStartupResult.migrated();
-    } on DatabaseEpochMismatch catch (error) {
-      await AppDatabase.instance.close();
-      final actual = error.actualEpoch;
-      if (actual == null || actual >= DatabaseSchemaV2.dataEpoch) {
-        return DataStartupResult.needsRecovery(error);
-      }
-      // A genuine older epoch is the only automatic destructive transition.
-      await _deleteTrainingFiles();
-      await preferences.setBool(
-        SettingsDatabase.syncEnabledPreferenceKey,
-        false,
-      );
-      try {
-        final db = await AppDatabase.instance.database;
-        await AppDatabase.instance.assertIntegrity(database: db);
-        await preferences.setInt(
-          _epochPreferenceKey,
-          DatabaseSchemaV2.dataEpoch,
-        );
-        return const DataStartupResult.migrated();
-      } catch (recreateError) {
-        await AppDatabase.instance.close();
-        return DataStartupResult.needsRecovery(recreateError);
-      }
+      await database.assertIntegrity();
+      return const DataStartupResult.ready();
     } catch (error) {
       await AppDatabase.instance.close();
       return DataStartupResult.needsRecovery(error);
@@ -214,17 +163,18 @@ class DataLifecycleCoordinator {
   }
 
   /// Deletes training data while preserving login and visual preferences.
-  Future<void> resetLocalTrainingData({
-    bool preserveRecovery = false,
-  }) => DataOperation.instance.mutateLocal(() async {
-    final preferences = await SharedPreferences.getInstance();
-    await preferences.remove(_epochPreferenceKey);
-    await preferences.setBool(SettingsDatabase.syncEnabledPreferenceKey, false);
-    await _deleteTrainingFiles(purgeCopies: !preserveRecovery);
-    final db = await AppDatabase.instance.database;
-    await AppDatabase.instance.assertIntegrity(database: db);
-    await preferences.setInt(_epochPreferenceKey, DatabaseSchemaV2.dataEpoch);
-  });
+  Future<void> resetLocalTrainingData({bool preserveRecovery = false}) =>
+      DataOperation.instance.mutateLocal(() async {
+        final preferences = await SharedPreferences.getInstance();
+        await preferences.remove('training_data_epoch');
+        await preferences.setBool(
+          SettingsDatabase.syncEnabledPreferenceKey,
+          false,
+        );
+        await _deleteTrainingFiles(purgeCopies: !preserveRecovery);
+        final db = await AppDatabase.instance.database;
+        await AppDatabase.instance.assertIntegrity(database: db);
+      });
 
   Future<void> markAccountDeletionPending({
     required String uid,
@@ -290,17 +240,15 @@ class DataLifecycleCoordinator {
     await deleteAllLocalData();
   }
 
-  Future<void> deleteAllLocalData() => DataOperation.instance.mutateLocal(
-    () async {
-      final preferences = await SharedPreferences.getInstance();
-      await _deleteTrainingFiles(purgeCopies: true);
-      final db = await AppDatabase.instance.database;
-      await AppDatabase.instance.assertIntegrity(database: db);
-      // Preserve the retry journal until local recreation has succeeded.
-      await preferences.clear();
-      await preferences.setInt(_epochPreferenceKey, DatabaseSchemaV2.dataEpoch);
-    },
-  );
+  Future<void> deleteAllLocalData() =>
+      DataOperation.instance.mutateLocal(() async {
+        final preferences = await SharedPreferences.getInstance();
+        await _deleteTrainingFiles(purgeCopies: true);
+        final db = await AppDatabase.instance.database;
+        await AppDatabase.instance.assertIntegrity(database: db);
+        // Preserve the retry journal until local recreation has succeeded.
+        await preferences.clear();
+      });
 
   Future<void> _deleteDatabaseFiles(String filePath) async {
     await deleteDatabase(filePath);

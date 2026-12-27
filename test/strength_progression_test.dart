@@ -118,7 +118,7 @@ void main() {
         inMemoryDatabasePath,
         options: OpenDatabaseOptions(
           onConfigure: (db) => db.execute('PRAGMA foreign_keys = ON'),
-          version: 11,
+          version: DatabaseSchemaV2.schemaVersion,
           onCreate: (db, _) => DatabaseSchemaV2.create(db),
         ),
       );

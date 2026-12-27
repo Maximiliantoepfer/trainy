@@ -67,11 +67,41 @@ void main() {
     },
   );
 
-  test('repeated schema-2 starts preserve existing local data', () async {
+  test(
+    'fresh databases and ZIP restore use the same tables in FK order',
+    () async {
+      final tables = await database.rawQuery(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'",
+      );
+      final names = tables.map((row) => row['name'] as String).toSet();
+      expect(
+        names.intersection(DatabaseSchemaV2.retiredTables.toSet()),
+        isEmpty,
+      );
+      final restored = {'app_meta', 'tag_definitions', 'metric_definitions'};
+      for (final table in DatabaseSchemaV2.userDataTables.reversed) {
+        expect(names, contains(table));
+        expect(restored.add(table), isTrue, reason: 'duplicate $table');
+        for (final fk in await database.rawQuery(
+          'PRAGMA foreign_key_list($table)',
+        )) {
+          expect(
+            restored,
+            contains(fk['table']),
+            reason: 'parent must precede $table',
+          );
+        }
+      }
+      expect(names.difference(restored), isEmpty);
+    },
+  );
+
+  test('repeated epoch-2 starts preserve existing local data', () async {
     final directory = await Directory.systemTemp.createTemp(
       'trainy-repeated-start-',
     );
-    final databasePath = '${directory.path}${Platform.pathSeparator}trainy.db';
+    final databasePath =
+        '${directory.path}${Platform.pathSeparator}trainy_v2.db';
 
     Future<Database> open() => databaseFactoryFfi.openDatabase(
       databasePath,
@@ -159,16 +189,8 @@ void main() {
     );
     expect(tags.map((row) => row['tag_code']), ['cardio', 'endurance']);
 
-    await database.insert('exercise_metric_configs', {
-      'id': 'tempo-duration',
-      'exercise_id': id,
-      'metric_code': 'duration',
-      'unit_code': 'second',
-      'input_level': 'exercise',
-    });
     await database.delete('exercise_items', where: 'id = ?', whereArgs: [id]);
     expect(await database.query('exercise_tags'), isEmpty);
-    expect(await database.query('exercise_metric_configs'), isEmpty);
   });
 
   test('applies set-null, restrict and cascade ownership rules', () async {
@@ -179,7 +201,6 @@ void main() {
     const groupVariantId = '00000000-0000-4000-8000-000000000005';
     const slotId = '00000000-0000-4000-8000-000000000006';
     const planId = '00000000-0000-4000-8000-000000000007';
-    const planWorkoutId = '00000000-0000-4000-8000-000000000008';
     const now = 1;
     const exerciseId = 'protected';
     await addExercise(exerciseId);
@@ -253,12 +274,9 @@ void main() {
       'created_at_utc': now,
       'updated_at_utc': now,
     });
-    await database.insert('training_plan_workouts', {
-      'id': planWorkoutId,
-      'training_plan_id': planId,
-      'workout_id': workoutId,
-      'week_number': 1,
-      'weekday': 2,
+    await database.insert('training_programs', {
+      'id': planId,
+      'program_json': '{"slots":[{"workoutId":"$workoutId"}]}',
     });
     await database.delete(
       'training_plans',
@@ -266,7 +284,7 @@ void main() {
       whereArgs: [planId],
     );
     expect(await database.query('training_plans'), isEmpty);
-    expect(await database.query('training_plan_workouts'), isEmpty);
+    expect(await database.query('training_programs'), isEmpty);
     expect((await database.query('workout_templates')).single['id'], workoutId);
     final tags = await database.query('workout_tags', orderBy: 'position');
     expect(tags.map((row) => row['tag_code']), workoutTags);
@@ -286,33 +304,40 @@ void main() {
   test(
     'rejects redirect cycles and supports undo without rewriting history',
     () async {
-      await addExercise('first');
-      await addExercise('second');
-      Future<int> redirect(String from, String to) =>
-          database.insert('exercise_redirects_v2', {
-            'id': '$from-$to',
-            'source_exercise_id': from,
-            'target_exercise_id': to,
-            'created_at_utc': 1,
+      for (final id in [1, 2]) {
+        await database.insert('exercises', {
+          'id': id,
+          'name': 'Exercise $id',
+          for (final field in [
+            'trackedFields',
+            'defaultValues',
+            'lastValues',
+            'units',
+          ])
+            field: '{}',
+        });
+      }
+      Future<int> redirect(int from, int to) =>
+          database.insert('exercise_redirects', {
+            'sourceExerciseId': from,
+            'targetExerciseId': to,
+            'sourceSnapshotJson': '{}',
+            'changedWorkoutMappingsJson': '[]',
+            'createdAt': 1,
           });
-      await redirect('first', 'second');
-      await expectLater(
-        redirect('second', 'first'),
-        throwsA(isA<DatabaseException>()),
-      );
+      final first = await redirect(1, 2);
+      await expectLater(redirect(2, 1), throwsA(isA<DatabaseException>()));
       await database.update(
-        'exercise_redirects_v2',
-        {'undone_at_utc': 2},
+        'exercise_redirects',
+        {'undoneAt': 2},
         where: 'id = ?',
-        whereArgs: ['first-second'],
+        whereArgs: [first],
       );
-      await redirect('second', 'first');
-      final redirects = await database.query('exercise_redirects_v2');
+      await redirect(2, 1);
+      final redirects = await database.query('exercise_redirects');
       expect(redirects, hasLength(2));
-      final active = redirects.singleWhere(
-        (row) => row['undone_at_utc'] == null,
-      );
-      expect(active['target_exercise_id'], 'first');
+      final active = redirects.singleWhere((row) => row['undoneAt'] == null);
+      expect(active['targetExerciseId'], 1);
     },
   );
 

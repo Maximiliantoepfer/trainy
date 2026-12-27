@@ -214,10 +214,7 @@ void main() {
         }
 
         final lifecycle = DataLifecycleCoordinator.instance;
-        expect(
-          (await lifecycle.ensureReady()).state,
-          DataStartupState.migrated,
-        );
+        expect((await lifecycle.ensureReady()).state, DataStartupState.ready);
         for (final file in legacy) {
           expect(await file.exists(), isFalse, reason: file.path);
         }
@@ -232,32 +229,66 @@ void main() {
     );
 
     test(
-      'reopening restores a missing marker but still detects invalid metadata',
+      'startup ignores a stale preference and never creates an epoch marker',
       () async {
         final lifecycle = DataLifecycleCoordinator.instance;
+        final prefs = await SharedPreferences.getInstance();
         await trainedUser();
         await AppDatabase.instance.close();
-        expect(
-          (await lifecycle.ensureReady()).state,
-          DataStartupState.migrated,
-        );
+        expect((await lifecycle.ensureReady()).state, DataStartupState.ready);
+        expect(prefs.containsKey('training_data_epoch'), isFalse);
+        await prefs.setInt('training_data_epoch', 1);
         await AppDatabase.instance.close();
         expect((await lifecycle.ensureReady()).state, DataStartupState.ready);
         final db = await AppDatabase.instance.database;
         expect((await db.query('workout_templates')).single['name'], 'Kraft');
-        await db.delete('app_meta', where: "key = 'schema_version'");
-        await AppDatabase.instance.close();
-        expect(
-          (await lifecycle.ensureReady()).state,
-          DataStartupState.needsRecovery,
-        );
-        final preserved = await AppDatabase.instance.database;
-        expect(
-          (await preserved.query('workout_templates')).single['name'],
-          'Kraft',
-        );
+        await lifecycle.resetLocalTrainingData();
+        expect(prefs.containsKey('training_data_epoch'), isFalse);
       },
     );
+
+    for (final (key, value) in [
+      ('data_epoch', '1'),
+      ('data_epoch', '999'),
+      ('schema_version', null),
+      ('schema_revision', 'unknown'),
+    ]) {
+      test(
+        'incompatible $key=$value requires recovery without erasing data',
+        () async {
+          final lifecycle = DataLifecycleCoordinator.instance;
+          final db = await trainedUser();
+          if (value == null) {
+            await db.delete('app_meta', where: 'key=?', whereArgs: [key]);
+          } else {
+            await db.update(
+              'app_meta',
+              {'value': value},
+              where: 'key=?',
+              whereArgs: [key],
+            );
+          }
+          await AppDatabase.instance.close();
+          expect(
+            (await lifecycle.ensureReady()).state,
+            DataStartupState.needsRecovery,
+          );
+          expect(
+            (await lifecycle.retryRecovery()).state,
+            DataStartupState.needsRecovery,
+          );
+          final preserved = await AppDatabase.instance.database;
+          expect(
+            (await preserved.query('workout_templates')).single['name'],
+            'Kraft',
+          );
+          expect(
+            (await preserved.query('activity_sessions')).single['id'],
+            'day',
+          );
+        },
+      );
+    }
 
     test(
       'profile reset pauses the plan through restart and retains workout history and location links',

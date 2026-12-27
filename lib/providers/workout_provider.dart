@@ -4,8 +4,7 @@ import '../models/workout.dart';
 import '../models/workout_planning.dart';
 import '../repositories/workout_planning_repository.dart';
 
-/// UI state for canonical workout planning. Widgets never write the legacy
-/// integer tables directly; the repository owns the temporary runner bridge.
+/// UI state for workouts stored by [WorkoutPlanningRepository].
 class WorkoutProvider extends ChangeNotifier {
   WorkoutProvider({WorkoutPlanningRepository? repository})
     : _repository = repository ?? WorkoutPlanningRepository();
@@ -69,70 +68,6 @@ class WorkoutProvider extends ChangeNotifier {
     await _repository.updateBasics(workout: workout, name: name);
     _replace(workout.copyWith(name: name.trim()));
   }
-
-  Future<void> updateWorkoutBasics({
-    required Workout workout,
-    required String name,
-    String? description,
-    WorkoutPrimaryGoal? primaryGoal,
-  }) async {
-    await _repository.updateBasics(
-      workout: workout,
-      name: name,
-      description: description,
-      primaryGoal: primaryGoal,
-    );
-    _replace(
-      workout.copyWith(
-        name: name.trim(),
-        description: description,
-        primaryGoalCode: primaryGoal?.code,
-      ),
-    );
-  }
-
-  Future<void> setWorkoutExercises(int workoutId, List<int> exerciseIds) async {
-    final workout = _find(workoutId);
-    await _repository.replaceDefaultExercises(
-      workoutId: workout.canonicalId,
-      exerciseIds: exerciseIds,
-    );
-    _replace(workout.copyWith(exerciseIds: exerciseIds));
-  }
-
-  Future<void> setWorkoutDays(int workoutId, Set<int> days) async {
-    final workout = _find(workoutId);
-    await _repository.replaceWorkoutDays(
-      workoutId: workout.canonicalId,
-      weekdays: days,
-    );
-    await loadWorkouts();
-  }
-
-  /// Compatibility command for callers that still hand over multiple labels.
-  /// A workout now has one visible primary goal, selected deterministically.
-  Future<void> setWorkoutGoalCodes(int workoutId, List<String> values) async {
-    const priority = ['strength', 'endurance', 'cardio', 'mobility'];
-    final goal = priority.firstWhere(values.contains, orElse: () => 'strength');
-    final workout = _find(workoutId);
-    await _repository.updateBasics(
-      workout: workout,
-      name: workout.name,
-      primaryGoal: WorkoutPrimaryGoal.fromCode(goal),
-    );
-    _replace(workout.copyWith(primaryGoalCode: goal));
-  }
-
-  List<Workout> workoutsForDay(int dayOfWeek) =>
-      _workouts
-          .where((workout) => workout.assignedDays.contains(dayOfWeek))
-          .toList()
-        ..sort((a, b) {
-          final order = (a.scheduleOrderByDay[dayOfWeek] ?? 0).compareTo(
-            b.scheduleOrderByDay[dayOfWeek] ?? 0,
-          );
-          return order != 0 ? order : a.name.compareTo(b.name);
-        });
 
   Future<void> deleteWorkout(int workoutId) async {
     final workout = _find(workoutId);

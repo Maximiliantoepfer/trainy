@@ -7,7 +7,7 @@ import 'data_operation.dart';
 /// Owns the single SQLite connection for data epoch 2.
 ///
 /// SQL is intentionally kept out of providers and widgets. Repositories and
-/// the temporary compatibility data services obtain their connection here.
+/// the local data services obtain their connection here.
 class AppDatabase {
   AppDatabase._();
 
@@ -83,21 +83,7 @@ class AppDatabase {
     if (violations.isNotEmpty) {
       throw StateError('SQLite foreign-key check failed: $violations');
     }
-    final requiredTables = {
-      'app_meta',
-      'exercise_items',
-      'workout_templates',
-      'activity_sessions',
-      'health_record_links',
-    };
-    final tableRows = await db.rawQuery(
-      "SELECT name FROM sqlite_master WHERE type = 'table'",
-    );
-    final tables =
-        tableRows.map((row) => row['name']).whereType<String>().toSet();
-    if (!tables.containsAll(requiredTables)) {
-      throw StateError('The epoch-2 schema is incomplete.');
-    }
+    await DatabaseSchemaV2.requireCurrentTables(db);
     final metadataRows = await db.query(
       'app_meta',
       where: 'key IN (?, ?, ?)',
@@ -107,7 +93,8 @@ class AppDatabase {
       for (final row in metadataRows) row['key'] as String: row['value'],
     };
     if (metadata['data_epoch'] != '${DatabaseSchemaV2.dataEpoch}' ||
-        metadata['schema_version'] != '${DatabaseSchemaV2.schemaVersion}') {
+        metadata['schema_version'] != '${DatabaseSchemaV2.schemaVersion}' ||
+        metadata['schema_revision'] != DatabaseSchemaV2.schemaRevision) {
       throw StateError('The database metadata does not match epoch 2.');
     }
   }
@@ -136,13 +123,5 @@ class AppDatabase {
       'key': 'catalog_version',
       'value': version,
     }, conflictAlgorithm: ConflictAlgorithm.replace);
-  }
-
-  Future<void> deleteAndRecreate() async {
-    final filePath = await databasePath;
-    await close();
-    await deleteDatabase(filePath);
-    final db = await database;
-    await assertIntegrity(database: db);
   }
 }

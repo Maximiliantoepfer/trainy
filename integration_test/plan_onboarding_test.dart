@@ -179,7 +179,10 @@ void main() {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString('test_visual_accent', 'orange');
       final db = await AppDatabase.instance.database;
-      await db.insert('workouts', {
+      await db.insert('workout_templates', {
+        'id': 'reset-fixture',
+        'created_at_utc': 1,
+        'updated_at_utc': 1,
         'name': 'Disposable reset fixture',
         'description': '',
       });
@@ -188,7 +191,9 @@ void main() {
       try {
         await DataLifecycleCoordinator.instance.resetLocalTrainingData();
         expect(
-          await (await AppDatabase.instance.database).query('workouts'),
+          await (await AppDatabase.instance.database).query(
+            'workout_templates',
+          ),
           isEmpty,
         );
         expect(prefs.getString('test_visual_accent'), 'orange');

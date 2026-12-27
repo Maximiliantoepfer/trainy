@@ -32,10 +32,8 @@ Eine native Flutter-App für Android und iOS zum Erstellen, Durchführen und Aus
 
 ## Architektur
 
-Die App stellt auf einen vierschichtigen Aufbau um. Neue Epoch-2-Funktionen
-verwenden Repositories. Bestehende Oberflächen laufen bis zu ihrer fachlichen
-Umstellung über eine klar markierte Kompatibilitätsfassade in derselben
-`trainy_v2.db`:
+Trainy speichert Trainingsdaten in `trainy_v2.db`. Die UI nutzt Provider,
+die ihre Daten aus Repositories und lokalen Diensten beziehen.
 
 ```
 ┌─────────────────────────────────────┐
@@ -63,7 +61,7 @@ Umstellung über eine klar markierte Kompatibilitätsfassade in derselben
 
 ### Datenfluss
 
-1. App-Start: Der Lifecycle-Koordinator prüft Datenepoch und Integrität
+1. App-Start: Der Lifecycle-Koordinator prüft Datenepoche und Integrität
 2. UI reagiert reaktiv via `Consumer<T>` / `context.watch<T>()`
 3. Neue Schreiboperationen laufen transaktional über Repositories nach SQLite
 4. Optional: CloudSyncProvider sichert einen lokalen Stand als versioniertes ZIP in Firebase Storage
@@ -95,7 +93,7 @@ lib/
 │   ├── theme_provider.dart                 # ThemeMode + Akzentfarbe (SharedPreferences)
 │   └── locale_provider.dart               # Sprachauswahl (SharedPreferences)
 │
-├── repositories/                           # Fachliche Transaktionen auf Datenepoch 2
+├── repositories/                           # Fachliche Transaktionen auf Datenepoche 2
 │   ├── training_profile_repository.dart    # Trainingsorte und Ausrüstung
 │   ├── workout_planning_repository.dart    # Workout-Vorlagen, Varianten und Übungen
 │   ├── training_program_repository.dart    # Aktiver Plan, Entwürfe und Termine
@@ -126,9 +124,8 @@ lib/
 ├── services/
 │   ├── app_database.dart                   # Verbindung, FK- und Integritätsprüfung
 │   ├── database_schema_v2.dart             # Kanonisches Epoch-2-Schema
-│   ├── data_lifecycle_coordinator.dart      # Epochreset und lokale Löschung
+│   ├── data_lifecycle_coordinator.dart      # Start, Wiederherstellung und lokale Löschung
 │   ├── exercise_database.dart              # Exercise CRUD
-│   ├── workout_database.dart               # Workout CRUD + Exercise-Zuordnungen
 │   ├── workout_entry_database.dart         # Session-Einträge CRUD
 │   ├── settings_database.dart              # User-Settings Persistence
 │   └── local_backup_service.dart           # Geprüftes, versioniertes ZIP-Backup
@@ -146,9 +143,9 @@ lib/
 
 ---
 
-## Datenbank-Schema (Datenepoch 2)
+## Datenbank-Schema (Datenepoche 2)
 
-SQLite verwendet Schema 11 innerhalb der Datenepoche 2. Die Schemaversion
+SQLite verwendet Schema 12 innerhalb der Datenepoche 2. Die Schemaversion
 steht in [DatabaseSchemaV2](lib/services/database_schema_v2.dart). Der
 [Backup-Service](lib/services/local_backup_service.dart) prüft beim Import
 zusätzlich die zugehörige Revision. ZIP-Format, Datenepoche und SQLite-Schema
@@ -159,33 +156,39 @@ werden unabhängig voneinander versioniert.
 | Gruppe | Zentrale Tabellen | Zweck |
 |---|---|---|
 | Referenzen | `app_meta`, `tag_definitions`, `metric_definitions` | Epoch-/Schema-Metadaten und stabile Codes |
-| Übungen | `exercise_items`, `exercise_tags`, `exercise_metric_configs`, `exercise_images_v2` | Katalogreferenzen, eigene Inhalte und frei kombinierbare Metriken |
+| Übungen | `exercises`, `exercise_items`, `exercise_tags`, `exercise_images` | Editierbare Übungsdaten, Referenzen in Trainingsplänen und eigene Bilder |
 | Profile | `training_profiles_v2`, `training_profile_equipment` | Normalisierte verfügbare Ausstattung |
 | Workouts | `workout_templates`, `workout_variants_v2`, `workout_groups_v2`, `workout_slots_v2` | Dauerhafte Vorlagen und Profil-/Variantenlogik |
 | Pläne | `training_plans`, `training_programs`, `active_training_plan`, `setup_drafts` | Trainingsprogramme, aktiver Plan und Entwürfe |
 | Aktivitäten | `activity_sessions`, `activity_items`, `activity_efforts`, `activity_metric_values` | Unveränderliche Ausführungssnapshots und typisierte Messwerte |
 | Integration | `health_record_links` | Stabile Verweise für spätere Health-Connect-/HealthKit-Synchronisierung |
-| Deduplizierung | `duplicate_suggestions_v2`, `exercise_redirects_v2` | Persistente Vorschläge und reversible Weiterleitungen |
+| Deduplizierung | `duplicate_suggestions`, `exercise_redirects` | Persistente Vorschläge und reversible Weiterleitungen |
 
-### Migrations- und Startstrategie
+### Welche Daten werden noch gebraucht?
 
-Epoch 2 verwendet `trainy_v2.db`, UUID-Text-IDs, normalisierte Tags/Metriken
-und ein gemeinsames Aktivitätsmodell für Kraft, Cardio und Mobilität. Nur der
-einmalige Wechsel von einer echten älteren Datenepoch darf die vorherige
-Trainingsdatenbank ersetzen. Danach ist `app_meta.data_epoch` in SQLite die
-maßgebliche Wahrheit; ein fehlender Preference-Marker wird aus der Datenbank
-wiederhergestellt und führt nicht zu einem Reset.
+- `workout_templates` und die zugehörigen Varianten, Gruppen und Slots sind die
+  einzige Quelle für Kraft-Workouts. `workout_entries.workoutId` verweist direkt
+  auf den eindeutigen lokalen Schlüssel `workout_templates.legacy_local_id`.
+- `exercises` enthält die editierbaren Übungsdaten, darunter Einheiten und letzte
+  Werte. `exercise_items` verknüpft diese Übungen mit den UUIDs im Trainingsplan.
+- `activity_sessions` und die zugehörigen Detailtabellen speichern die ausgeführte
+  Einheit. `workout_entries` enthält die bearbeitbaren Kraftwerte im Verlauf.
+- `workout_weekly_schedule` hält die Wochentage von Vorlagen fest. Ein konkretes
+  Trainingsprogramm mit Ausnahmen und Entwürfen liegt in den Programmtabellen.
 
-Änderungen innerhalb der Epoch 2 laufen ausschließlich über fortlaufende
-SQLite-Schemaversionen. Eine beschädigte oder unvollständige v2-Datenbank wird
-nicht automatisch gelöscht: Trainy zeigt einen Recovery-Zustand mit Retry,
-Rohdatenexport und einem separat bestätigten lokalen Reset.
+### Start und Wechsel auf Schema 12
 
-`PRAGMA foreign_keys = ON` wird für jede Verbindung in `onConfigure` gesetzt.
-Die App nutzt neben UUIDs weiterhin lokale Integer-IDs für Übungen und
-Trainingsverlauf. Ältere Tabellen bleiben für Fremdschlüssel, Datenübernahmen
-und die Wiederherstellung bestehender ZIPs erhalten. Neue Trainingspläne und
-Workouts nutzen die Repositories für Programme und Workout-Planung.
+Neue Installationen legen direkt Schema 12 an. Trainy prüft Datenepoche,
+Schemaversion und Revision in SQLite. Die einzige unterstützte Vorversion ist
+Schema 11 (`2026-10-21.11`). Beim Update entfallen 20 Tabellen. Die App prüft
+zuvor, ob für jeden alten Workout-Schlüssel eine aktuelle Vorlage existiert
+und ob die übrigen entfallenden Tabellen bis auf reine Seed-Marker leer sind.
+Die Umstellung und die Prüfung der Fremdschlüssel laufen in einer Transaktion.
+
+Bei unbekannter Version, unvollständiger Struktur oder nicht zuordenbaren Daten
+bleibt die bisherige Datenbank erhalten. Die Wiederherstellungsansicht bietet
+einen erneuten Versuch, Rohdatenexport und einen separat bestätigten lokalen
+Reset. `PRAGMA foreign_keys = ON` ist für jede Verbindung aktiv.
 
 ---
 
@@ -334,7 +337,8 @@ Cloud-Status angezeigt.
 Neue Sicherungen verwenden ZIP-Format 3. Sie enthalten Manifest, Datenepoche,
 Schema- und Katalogversion, befüllte Tabellen, persönliche Bilder und Prüfsummen.
 Sensordaten werden nur nach Einwilligung in `sensors.ndjson` geschrieben.
-Ältere ZIPs im Format 2 bleiben lesbar. Vor einem Restore werden Pfade,
+Der Import akzeptiert Format 3 mit Schema 12 oder der vorherigen Revision
+von Schema 11. Ältere Archive werden abgewiesen. Vor einem Restore werden Pfade,
 Größenlimits, Checksummen und Fremdschlüssel in einer temporären Datenbank
 geprüft. Erst dann ersetzt das Backup die lokale Datenbank als Ganzes. Ein
 zeilenweises Zusammenführen sowie v1-/JSON-Backups werden bewusst nicht mehr
@@ -371,7 +375,7 @@ unterstützt.
 
 - **Offline-first:** Die App funktioniert vollständig ohne Cloud-Verbindung
 - **Sprache:** Deutsch und Englisch über lokale ARB-Dateien und Flutter `gen-l10n`; die Auswahl kann dem System folgen
-- **IDs:** Kanonische v2-Entitäten verwenden UUID v4; die alte UI-Fassade bleibt nur während der Umstellung Integer-basiert
+- **IDs** – Trainingsprogramme und Vorlagen verwenden UUIDs. Lokale IDs verbinden Übungen und Verlaufsdaten mit den Vorlagen.
 - **Tests:** Unit- und Widget-Tests für Lokalisierung, Katalog-/Zielregeln, Icons und kritische Modal-Flows
 - [GitHub Actions](.github/workflows/trainy.yml) prüft Flutter, Golden-Tests und den isolierten Android-Build.
 

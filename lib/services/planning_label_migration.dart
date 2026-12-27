@@ -22,12 +22,6 @@ abstract final class PlanningLabelMigration {
         where: 'id=?',
         whereArgs: [row['id']],
       );
-      await db.update(
-        'workouts',
-        {'name': 'Pull + Legs'},
-        where: 'id=? AND name=?',
-        whereArgs: [row['legacy_local_id'], 'pullLegs'],
-      );
     }
     for (final row in await db.query(
       'cardio_occurrences',

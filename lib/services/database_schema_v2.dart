@@ -1,19 +1,40 @@
-import 'dart:convert';
-
 import 'package:sqflite/sqflite.dart';
 import 'cardio_schema.dart';
+import 'planning_label_migration.dart';
 import 'training_program_schema.dart';
 
-/// The first schema in data epoch 2.
-///
-/// The canonical v2 tables use UUID text identifiers. A small set of legacy
-/// facade tables remains while the existing screens are moved repository by
-/// repository. They are created empty after the epoch reset and are included
-/// here so the application remains usable during that transition.
+/// Epoch 2 stores workouts in the template/variant graph exclusively.
+/// Integer IDs link exercises and strength history to the canonical graph.
 abstract final class DatabaseSchemaV2 {
   static const int dataEpoch = 2;
-  static const int schemaVersion = 11;
-  static const String schemaRevision = '2026-10-21.11';
+  static const int schemaVersion = 12;
+  static const String schemaRevision = '2026-12-27.12';
+  static const String previousRevision = '2026-10-21.11';
+
+  // Child tables precede their parents. Only the two workout mirrors and the
+  // unused seed marker may contain rows on a current schema-11 installation.
+  static const retiredTables = [
+    'training_plan_workouts',
+    'workout_session_slot_selections',
+    'workout_session_group_selections',
+    'workout_sessions',
+    'workout_slot_alternatives',
+    'workout_slots',
+    'workout_variant_group_selections',
+    'workout_group_variants',
+    'workout_groups',
+    'workout_variants',
+    'training_profiles',
+    'workout_day_assignments',
+    'seeded_standards',
+    'exercises_in_workouts',
+    'workouts',
+    'exercise_metric_configs',
+    'exercise_images_v2',
+    'catalog_exercise_preferences',
+    'duplicate_suggestions_v2',
+    'exercise_redirects_v2',
+  ];
 
   static const userDataTables = <String>[
     ...TrainingProgramSchema.tables,
@@ -25,7 +46,6 @@ abstract final class DatabaseSchemaV2 {
     'activity_session_groups',
     'activity_session_tags',
     'activity_sessions',
-    'training_plan_workouts',
     'training_plans',
     'workout_slot_alternatives_v2',
     'workout_slots_v2',
@@ -35,39 +55,20 @@ abstract final class DatabaseSchemaV2 {
     'workout_variants_v2',
     'workout_weekly_schedule',
     'workout_tags',
+    'workout_entries',
     'workout_templates',
-    'exercise_redirects_v2',
-    'duplicate_suggestions_v2',
-    'catalog_exercise_preferences',
-    'exercise_images_v2',
-    'exercise_metric_configs',
     'exercise_tags',
     'exercise_items',
     'selected_training_profile',
     'training_profile_equipment',
     'training_profiles_v2',
-    // Temporary application facade tables.
-    'workout_session_slot_selections',
-    'workout_session_group_selections',
-    'workout_entries',
-    'workout_sessions',
-    'workout_slot_alternatives',
-    'workout_slots',
-    'workout_variant_group_selections',
-    'workout_group_variants',
-    'workout_groups',
-    'workout_variants',
-    'training_profiles',
+    // Local exercise details, editing history and strength results.
     'exercise_redirects',
     'duplicate_suggestions',
     'exercise_images',
     'exercise_goal_labels',
     'pinned_charts',
-    'workout_day_assignments',
     'merge_history',
-    'seeded_standards',
-    'exercises_in_workouts',
-    'workouts',
     'exercises',
     'user_settings',
   ];
@@ -89,824 +90,103 @@ abstract final class DatabaseSchemaV2 {
     await TrainingProgramSchema.create(db);
   }
 
-  /// Applies non-destructive schema upgrades inside data epoch 2.
-  ///
-  /// An epoch mismatch is intentionally not migrated here. The lifecycle
-  /// coordinator decides whether an older epoch may be replaced.
+  static Future<void> requireCurrentTables(DatabaseExecutor db) async {
+    final rows = await db.rawQuery(
+      "SELECT name FROM sqlite_master WHERE type='table'",
+    );
+    final required = {
+      'app_meta',
+      'tag_definitions',
+      'metric_definitions',
+      ...userDataTables,
+    };
+    required.removeAll(rows.map((row) => row['name']));
+    if (required.isNotEmpty) {
+      throw StateError('Missing database tables: $required');
+    }
+  }
+
+  /// Drop only redundant schema-11 data. Never silently lose a template
+  /// that has no canonical counterpart or unrecognized historical rows.
+  static void preparePreviousBackup(Map<String, dynamic> tables) {
+    final ids = <int>{
+      for (final row in tables['workout_templates'] as List? ?? const [])
+        if (row is Map && row['legacy_local_id'] is int)
+          row['legacy_local_id'] as int,
+    };
+    for (final table in retiredTables) {
+      if (!tables.containsKey(table)) continue;
+      final rows = tables.remove(table);
+      if (rows is! List) throw FormatException('Invalid backup table $table');
+      if (rows.isEmpty || table == 'seeded_standards') continue;
+      if (table == 'workouts' || table == 'exercises_in_workouts') {
+        final key = table == 'workouts' ? 'id' : 'workoutId';
+        if (rows.every(
+          (row) => row is Map && row[key] is int && ids.contains(row[key]),
+        )) {
+          continue;
+        }
+      }
+      throw FormatException('Unmapped rows in $table');
+    }
+  }
+
+  /// sqflite runs this whole operation inside its upgrade transaction.
   static Future<void> upgrade(
     Database db,
     int oldVersion,
     int newVersion,
   ) async {
     final epoch = await readEpoch(db);
-    if (epoch != dataEpoch) {
-      throw DatabaseEpochMismatch(epoch);
+    if (epoch != dataEpoch) throw DatabaseEpochMismatch(epoch);
+    await requireCurrentTables(db);
+    final metadata = await db.query('app_meta');
+    final meta = {for (final row in metadata) row['key']: row['value']};
+    if (oldVersion != 11 ||
+        newVersion != schemaVersion ||
+        meta['schema_version'] != '11' ||
+        meta['schema_revision'] != previousRevision) {
+      throw StateError('Unsupported local schema. Recovery required.');
     }
-    if (oldVersion < 2) {
-      await db.execute('''CREATE TABLE IF NOT EXISTS selected_training_profile(
-        id INTEGER PRIMARY KEY CHECK(id = 0),
-        profile_id TEXT,
-        FOREIGN KEY(profile_id) REFERENCES training_profiles_v2(id) ON DELETE SET NULL
-      )''');
-      await db.execute(
-        'CREATE INDEX IF NOT EXISTS idx_selected_profile_profile ON selected_training_profile(profile_id)',
-      );
-      if (!await _columnExists(db, 'activity_items', 'source_local_id')) {
-        await db.execute(
-          'ALTER TABLE activity_items ADD COLUMN source_local_id TEXT',
-        );
-      }
-      if (!await _columnExists(db, 'activity_sessions', 'source_local_id')) {
-        await db.execute(
-          'ALTER TABLE activity_sessions ADD COLUMN source_local_id TEXT',
-        );
-      }
-      await db.execute(
-        'CREATE INDEX IF NOT EXISTS idx_activity_items_source_local ON activity_items(source_local_id)',
-      );
-      await db.execute(
-        'CREATE INDEX IF NOT EXISTS idx_activity_sessions_source_local ON activity_sessions(source_local_id)',
-      );
-      await db.execute('''DELETE FROM workout_entries
-        WHERE sessionId IS NOT NULL AND id NOT IN (
-          SELECT MAX(id) FROM workout_entries
-          WHERE sessionId IS NOT NULL
-          GROUP BY sessionId, exerciseId
-        )''');
-      await db.execute(
-        'CREATE UNIQUE INDEX IF NOT EXISTS idx_entries_session_exercise_unique ON workout_entries(sessionId, exerciseId) WHERE sessionId IS NOT NULL',
-      );
-      await migrateLegacyProfiles(db);
-    }
-    if (oldVersion < 3) {
-      await _upgradeToWorkoutWorkflowV3(db);
-    }
-    if (oldVersion < 4) {
-      await _upgradeToMobileWorkoutWorkflowV4(db);
-    }
-    if (oldVersion < 5) {
-      if (!await _columnExists(
-        db,
-        'activity_session_groups',
-        'plan_snapshot',
-      )) {
-        await db.execute(
-          'ALTER TABLE activity_session_groups ADD COLUMN plan_snapshot TEXT',
-        );
-      }
-      if (!await _columnExists(db, 'activity_sessions', 'selection_snapshot')) {
-        await db.execute(
-          'ALTER TABLE activity_sessions ADD COLUMN selection_snapshot TEXT',
-        );
-      }
-      await normalizeWorkoutGroupOrder(db);
-    }
-    if (oldVersion < 6) {
-      if (!await _columnExists(db, 'user_settings', 'profile_setup_state')) {
-        await db.execute(
-          "ALTER TABLE user_settings ADD COLUMN profile_setup_state TEXT NOT NULL DEFAULT 'required' CHECK(profile_setup_state IN ('required','offer','dismissed','completed'))",
-        );
-      }
-      await db.update('user_settings', {'profile_setup_state': 'offer'});
-    }
-    if (oldVersion < 7) await CardioSchema.create(db);
-    if (oldVersion < 8) {
-      // Migration creates the current tables before populating them.
-      await TrainingProgramSchema.migrate(db);
-    } else if (oldVersion < 11) {
-      await TrainingProgramSchema.create(db);
-    }
-    await _writeCurrentMetadata(db);
-  }
-
-  /// Also used after importing a schema-4 backup into a staging database.
-  static Future<void> normalizeWorkoutGroupOrder(DatabaseExecutor db) async {
-    final workouts = await db.query('workout_templates', columns: ['id']);
-    for (final workout in workouts) {
-      final groups = await db.query(
-        'workout_groups_v2',
-        where: 'workout_id = ?',
-        whereArgs: [workout['id']],
-        orderBy:
-            "CASE group_kind WHEN 'warmup' THEN 0 WHEN 'cooldown' THEN 2 ELSE 1 END, sort_order, id",
-      );
-      for (var i = 0; i < groups.length; i++) {
-        await db.update(
-          'workout_groups_v2',
-          {'sort_order': i},
-          where: 'id = ?',
-          whereArgs: [groups[i]['id']],
-        );
-      }
-    }
-  }
-
-  /// Separates setup contents that were formerly shared through a group
-  /// variant.  A setup is now a concrete training environment: changing its
-  /// exercise list can never change another profile's setup.
-  static Future<void> _upgradeToMobileWorkoutWorkflowV4(Database db) async {
-    if (!await _columnExists(db, 'workout_groups_v2', 'group_kind')) {
-      await db.execute(
-        "ALTER TABLE workout_groups_v2 ADD COLUMN group_kind TEXT NOT NULL DEFAULT 'custom' CHECK(group_kind IN ('warmup','core','cooldown','custom'))",
-      );
-    }
-    if (!await _columnExists(
-      db,
-      'workout_group_variants_v2',
-      'owner_setup_id',
-    )) {
-      await db.execute(
-        'ALTER TABLE workout_group_variants_v2 ADD COLUMN owner_setup_id TEXT',
-      );
-    }
-
-    // "Main" was an implementation detail and must never reach the UI.
-    await db.update(
-      'workout_groups_v2',
-      {'group_kind': 'core', 'name': 'core'},
-      where: 'lower(trim(name)) IN (?, ?)',
-      whereArgs: const ['main', 'kernuebungen'],
-    );
-
-    // Retain every former duplicate setup.  Only one can stay linked to a
-    // concrete profile; later rows become intentionally profile-free.
-    final duplicateProfiles = await db.rawQuery('''
-      SELECT workout_id, profile_id
-      FROM workout_variants_v2
-      WHERE profile_id IS NOT NULL
-      GROUP BY workout_id, profile_id
-      HAVING COUNT(*) > 1
-      ''');
-    for (final duplicate in duplicateProfiles) {
-      final rows = await db.query(
-        'workout_variants_v2',
-        columns: const ['id'],
-        where: 'workout_id = ? AND profile_id = ?',
-        whereArgs: [duplicate['workout_id'], duplicate['profile_id']],
-        orderBy: 'is_default DESC, sort_order ASC, id ASC',
-      );
-      for (final row in rows.skip(1)) {
-        await db.update(
-          'workout_variants_v2',
-          {'profile_id': null},
-          where: 'id = ?',
-          whereArgs: [row['id']],
-        );
-      }
-    }
-
-    final workouts = await db.query('workout_templates', columns: const ['id']);
-    for (final workout in workouts) {
-      final workoutId = workout['id'] as String;
-      final groups = await db.query(
-        'workout_groups_v2',
-        where: 'workout_id = ?',
-        whereArgs: [workoutId],
-        orderBy: 'sort_order ASC, id ASC',
-      );
-      final byKind = <String, Map<String, Object?>>{};
-      for (final group in groups) {
-        byKind.putIfAbsent(
-          group['group_kind'] as String? ?? 'custom',
-          () => group,
-        );
-      }
-      for (final entry in const [
-        ('warmup', 0),
-        ('core', 1),
-        ('cooldown', 999999),
-      ]) {
-        if (byKind.containsKey(entry.$1)) {
-          continue;
-        }
-        final id = '$workoutId:group:${entry.$1}';
-        await db.insert('workout_groups_v2', {
-          'id': id,
-          'workout_id': workoutId,
-          'name': entry.$1,
-          'group_kind': entry.$1,
-          'sort_order': entry.$2,
-        }, conflictAlgorithm: ConflictAlgorithm.ignore);
-      }
-
-      final allGroups = await db.query(
-        'workout_groups_v2',
-        where: 'workout_id = ?',
-        whereArgs: [workoutId],
-        orderBy: 'sort_order ASC, id ASC',
-      );
-      final setups = await db.query(
-        'workout_variants_v2',
-        where: 'workout_id = ?',
-        whereArgs: [workoutId],
-        orderBy: 'sort_order ASC, id ASC',
-      );
-      for (final setup in setups) {
-        final setupId = setup['id'] as String;
-        for (final group in allGroups) {
-          final groupId = group['id'] as String;
-          final selected = await db.query(
-            'workout_variant_group_selections_v2',
-            where: 'workout_variant_id = ? AND workout_group_id = ?',
-            whereArgs: [setupId, groupId],
-            limit: 1,
-          );
-          final sourceId =
-              selected.isEmpty
-                  ? null
-                  : selected.single['group_variant_id'] as String;
-          final ownedId = '$setupId:group:$groupId';
-          final source =
-              sourceId == null
-                  ? const <Map<String, Object?>>[]
-                  : await db.query(
-                    'workout_group_variants_v2',
-                    where: 'id = ?',
-                    whereArgs: [sourceId],
-                    limit: 1,
-                  );
-          await db.insert(
-            'workout_group_variants_v2',
-            {
-              'id': ownedId,
-              'workout_group_id': groupId,
-              'profile_id': setup['profile_id'],
-              'owner_setup_id': setupId,
-              'name':
-                  source.isEmpty
-                      ? (group['name'] as String)
-                      : source.single['name'] as String,
-              'sort_order': 0,
-            },
-            conflictAlgorithm: ConflictAlgorithm.ignore,
-          );
-          if (sourceId != null) {
-            final slots = await db.query(
-              'workout_slots_v2',
-              where: 'group_variant_id = ?',
-              whereArgs: [sourceId],
-              orderBy: 'sort_order ASC, id ASC',
-            );
-            for (final slot in slots) {
-              final oldSlotId = slot['id'] as String;
-              final newSlotId = '$ownedId:slot:$oldSlotId';
-              await db.insert('workout_slots_v2', {
-                'id': newSlotId,
-                'group_variant_id': ownedId,
-                'exercise_id': slot['exercise_id'],
-                'movement_family_id': slot['movement_family_id'],
-                'slot_kind': slot['slot_kind'],
-                'sort_order': slot['sort_order'],
-              }, conflictAlgorithm: ConflictAlgorithm.ignore);
-              final alternatives = await db.query(
-                'workout_slot_alternatives_v2',
-                where: 'workout_slot_id = ?',
-                whereArgs: [oldSlotId],
-              );
-              for (final alternative in alternatives) {
-                await db.insert(
-                  'workout_slot_alternatives_v2',
-                  {
-                    'id': '$newSlotId:alternative:${alternative['id']}',
-                    'workout_slot_id': newSlotId,
-                    'exercise_id': alternative['exercise_id'],
-                    'profile_id': alternative['profile_id'],
-                    'sort_order': alternative['sort_order'],
-                  },
-                  conflictAlgorithm: ConflictAlgorithm.ignore,
-                );
-              }
-            }
-          }
-          await db.insert(
-            'workout_variant_group_selections_v2',
-            {
-              'workout_variant_id': setupId,
-              'workout_group_id': groupId,
-              'group_variant_id': ownedId,
-            },
-            conflictAlgorithm: ConflictAlgorithm.replace,
-          );
-        }
-      }
-    }
-    await db.execute(
-      'CREATE UNIQUE INDEX IF NOT EXISTS idx_variants_unique_profile_per_workout ON workout_variants_v2(workout_id, profile_id) WHERE profile_id IS NOT NULL',
-    );
-    await db.execute(
-      'CREATE UNIQUE INDEX IF NOT EXISTS idx_group_variants_owner_group ON workout_group_variants_v2(owner_setup_id, workout_group_id) WHERE owner_setup_id IS NOT NULL',
-    );
-    await db.execute(
-      'CREATE INDEX IF NOT EXISTS idx_groups_kind ON workout_groups_v2(workout_id, group_kind, sort_order)',
-    );
-  }
-
-  /// Brings the remaining integer facade rows into the canonical workout
-  /// graph.  The facade is intentionally kept read-only for older releases,
-  /// but every new workflow operation uses the UUID tables from here on.
-  static Future<void> _upgradeToWorkoutWorkflowV3(Database db) async {
-    if (!await _columnExists(db, 'exercise_items', 'legacy_local_id')) {
-      await db.execute(
-        'ALTER TABLE exercise_items ADD COLUMN legacy_local_id INTEGER',
-      );
-    }
-    if (!await _columnExists(db, 'workout_templates', 'legacy_local_id')) {
-      await db.execute(
-        'ALTER TABLE workout_templates ADD COLUMN legacy_local_id INTEGER',
-      );
-    }
-    if (!await _columnExists(db, 'workout_templates', 'primary_goal_code')) {
-      await db.execute(
-        "ALTER TABLE workout_templates ADD COLUMN primary_goal_code TEXT NOT NULL DEFAULT 'strength' CHECK(primary_goal_code IN ('strength','endurance','cardio','mobility'))",
-      );
-    }
-    await db.execute(
-      'CREATE UNIQUE INDEX IF NOT EXISTS idx_exercise_items_legacy_local ON exercise_items(legacy_local_id) WHERE legacy_local_id IS NOT NULL',
-    );
-    await db.execute(
-      'CREATE UNIQUE INDEX IF NOT EXISTS idx_workout_templates_legacy_local ON workout_templates(legacy_local_id) WHERE legacy_local_id IS NOT NULL',
-    );
-    await db.execute('''CREATE TABLE IF NOT EXISTS workout_weekly_schedule(
-      id TEXT PRIMARY KEY,
-      workout_id TEXT NOT NULL,
-      weekday INTEGER NOT NULL CHECK(weekday BETWEEN 1 AND 7),
-      sort_order INTEGER NOT NULL DEFAULT 0,
-      UNIQUE(workout_id, weekday),
-      FOREIGN KEY(workout_id) REFERENCES workout_templates(id) ON DELETE CASCADE
-    )''');
-    await db.execute(
-      'CREATE INDEX IF NOT EXISTS idx_weekly_schedule_workout ON workout_weekly_schedule(workout_id)',
-    );
-    await db.execute(
-      'CREATE INDEX IF NOT EXISTS idx_weekly_schedule_day_order ON workout_weekly_schedule(weekday, sort_order, id)',
-    );
-    await migrateLegacyProfiles(db);
-    await _migrateLegacyWorkoutPlanning(db);
-  }
-
-  static Future<void> _migrateLegacyWorkoutPlanning(Database db) async {
-    if (!await _tableExists(db, 'exercises') ||
-        !await _tableExists(db, 'workouts')) {
-      return;
-    }
-    final now = DateTime.now().toUtc().millisecondsSinceEpoch;
-    final exerciseRows = await db.query('exercises');
-    final exerciseIds = <int, String>{};
-    for (final row in exerciseRows) {
-      final localId = (row['id'] as num).toInt();
-      final catalogId = row['catalogId'] as String?;
-      final existingByLocal = await db.query(
-        'exercise_items',
-        columns: const ['id'],
-        where: 'legacy_local_id = ?',
-        whereArgs: [localId],
-        limit: 1,
-      );
-      final existingByCatalog =
-          catalogId == null
-              ? const <Map<String, Object?>>[]
-              : await db.query(
-                'exercise_items',
-                columns: const ['id'],
-                where: 'catalog_id = ?',
-                whereArgs: [catalogId],
-                limit: 1,
-              );
-      final canonicalId =
-          existingByLocal.isNotEmpty
-              ? existingByLocal.single['id']! as String
-              : existingByCatalog.isNotEmpty
-              ? existingByCatalog.single['id']! as String
-              : 'legacy-exercise:$localId';
-      final goalCodes = _legacyGoalCodes(row['goalCodes'], row['goal']);
-      if (existingByLocal.isEmpty && existingByCatalog.isEmpty) {
-        final isCatalog = catalogId != null && catalogId.isNotEmpty;
-        await db.insert('exercise_items', {
-          'id': canonicalId,
-          'legacy_local_id': localId,
-          'source_type': isCatalog ? 'catalog' : 'custom',
-          'catalog_id': isCatalog ? catalogId : null,
-          'custom_name': isCatalog ? null : (row['name'] as String),
-          'custom_description':
-              isCatalog ? null : (row['description'] as String? ?? ''),
-          'personal_alias': row['alias'] as String?,
-          'notes': row['notes'] as String? ?? '',
-          'tracking_mode': _trackingModeForGoals(goalCodes),
-          'is_archived': (row['isArchived'] as num?)?.toInt() ?? 0,
-          'created_at_utc': now,
-          'updated_at_utc': now,
-        });
-      } else {
-        await db.update(
-          'exercise_items',
-          {'legacy_local_id': localId, 'updated_at_utc': now},
-          where: 'id = ?',
-          whereArgs: [canonicalId],
-        );
-      }
-      await _replaceCanonicalTags(
-        db,
-        table: 'exercise_tags',
-        idColumn: 'exercise_id',
-        entityId: canonicalId,
-        goals: _statisticsGoals(_primaryGoal(goalCodes)),
-      );
-      exerciseIds[localId] = canonicalId;
-    }
-
-    final workoutRows = await db.query('workouts');
-    final workoutIds = <int, String>{};
-    for (final row in workoutRows) {
-      final localId = (row['id'] as num).toInt();
-      final existing = await db.query(
+    // Check the same invariants as a restore. Only the ID columns are needed.
+    final previous = <String, dynamic>{
+      'workout_templates': await db.query(
         'workout_templates',
-        columns: const ['id'],
-        where: 'legacy_local_id = ?',
-        whereArgs: [localId],
-        limit: 1,
-      );
-      final workoutId =
-          existing.isEmpty
-              ? 'legacy-workout:$localId'
-              : existing.single['id']! as String;
-      final goals = _legacyGoalCodes(row['goalCodes'], null);
-      final primary = _primaryGoal(goals);
-      if (existing.isEmpty) {
-        await db.insert('workout_templates', {
-          'id': workoutId,
-          'legacy_local_id': localId,
-          'name': row['name'] as String,
-          'description': row['description'] as String? ?? '',
-          'primary_goal_code': primary,
-          'source_type': 'custom',
-          'is_archived': (row['isArchived'] as num?)?.toInt() ?? 0,
-          'created_at_utc': now,
-          'updated_at_utc': now,
-        });
-      } else {
-        await db.update(
-          'workout_templates',
-          {
-            'legacy_local_id': localId,
-            'primary_goal_code': primary,
-            'updated_at_utc': now,
-          },
-          where: 'id = ?',
-          whereArgs: [workoutId],
-        );
-      }
-      await _replaceCanonicalTags(
-        db,
-        table: 'workout_tags',
-        idColumn: 'workout_id',
-        entityId: workoutId,
-        goals: _statisticsGoals(primary),
-      );
-      workoutIds[localId] = workoutId;
+        columns: ['legacy_local_id'],
+      ),
+      'workouts': await db.query('workouts', columns: ['id']),
+      'exercises_in_workouts': await db.rawQuery(
+        'SELECT DISTINCT workoutId FROM exercises_in_workouts',
+      ),
+    };
+    for (final name in retiredTables) {
+      if (previous.containsKey(name) || name == 'seeded_standards') continue;
+      previous[name] = await db.rawQuery('SELECT 1 FROM $name LIMIT 1');
     }
+    preparePreviousBackup(previous);
 
-    if (workoutIds.isEmpty) return;
-    final variantRows = await db.query('workout_variants');
-    final groupRows = await db.query('workout_groups');
-    final groupVariantRows = await db.query('workout_group_variants');
-    final selectionRows = await db.query('workout_variant_group_selections');
-    final slotRows = await db.query('workout_slots');
-    final alternativeRows = await db.query('workout_slot_alternatives');
-    final variantIds = <int, String>{};
-    final groupIds = <int, String>{};
-    final groupVariantIds = <int, String>{};
-    final slotIds = <int, String>{};
-
-    for (final row in groupRows) {
-      final localWorkoutId = (row['workoutId'] as num).toInt();
-      final workoutId = workoutIds[localWorkoutId];
-      if (workoutId == null) continue;
-      final legacyId = (row['id'] as num).toInt();
-      final id = 'legacy-workout-group:$legacyId';
-      await db.insert('workout_groups_v2', {
-        'id': id,
-        'workout_id': workoutId,
-        'name': row['name'] as String,
-        'muscle_group_code': row['muscleGroupCode'] as String?,
-        'sort_order': (row['sort'] as num?)?.toInt() ?? 0,
-      }, conflictAlgorithm: ConflictAlgorithm.ignore);
-      groupIds[legacyId] = id;
-    }
-    for (final row in groupVariantRows) {
-      final legacyGroupId = (row['workoutGroupId'] as num).toInt();
-      final groupId = groupIds[legacyGroupId];
-      if (groupId == null) continue;
-      final legacyId = (row['id'] as num).toInt();
-      final id = 'legacy-group-variant:$legacyId';
-      final profile = row['profileId'] as int?;
-      await db.insert('workout_group_variants_v2', {
-        'id': id,
-        'workout_group_id': groupId,
-        'profile_id': profile == null ? null : 'legacy-profile:$profile',
-        'name': row['name'] as String,
-        'sort_order': (row['sort'] as num?)?.toInt() ?? 0,
-      }, conflictAlgorithm: ConflictAlgorithm.ignore);
-      groupVariantIds[legacyId] = id;
-    }
-    for (final row in variantRows) {
-      final localWorkoutId = (row['workoutId'] as num).toInt();
-      final workoutId = workoutIds[localWorkoutId];
-      if (workoutId == null) continue;
-      final legacyId = (row['id'] as num).toInt();
-      final id = 'legacy-setup:$legacyId';
-      final profile = row['profileId'] as int?;
-      await db.insert('workout_variants_v2', {
-        'id': id,
-        'workout_id': workoutId,
-        'profile_id': profile == null ? null : 'legacy-profile:$profile',
-        'name': row['name'] as String,
-        'is_default': (row['isDefault'] as num?)?.toInt() ?? 0,
-        'sort_order': (row['sort'] as num?)?.toInt() ?? 0,
-      }, conflictAlgorithm: ConflictAlgorithm.ignore);
-      variantIds[legacyId] = id;
-    }
-    for (final row in slotRows) {
-      final legacyGroupVariantId = (row['groupVariantId'] as num).toInt();
-      final groupVariantId = groupVariantIds[legacyGroupVariantId];
-      final exerciseId = exerciseIds[(row['exerciseId'] as num).toInt()];
-      if (groupVariantId == null || exerciseId == null) continue;
-      final legacyId = (row['id'] as num).toInt();
-      final id = 'legacy-slot:$legacyId';
-      await db.insert('workout_slots_v2', {
-        'id': id,
-        'group_variant_id': groupVariantId,
-        'exercise_id': exerciseId,
-        'movement_family_id': row['movementFamilyId'] as String?,
-        'slot_kind': row['slotKind'] as String? ?? 'core',
-        'sort_order': (row['sort'] as num?)?.toInt() ?? 0,
-      }, conflictAlgorithm: ConflictAlgorithm.ignore);
-      slotIds[legacyId] = id;
-    }
-    for (final row in alternativeRows) {
-      final slotId = slotIds[(row['workoutSlotId'] as num).toInt()];
-      final exerciseId = exerciseIds[(row['exerciseId'] as num).toInt()];
-      if (slotId == null || exerciseId == null) continue;
-      final legacyId = (row['id'] as num).toInt();
-      final profile = row['profileId'] as int?;
-      await db.insert(
-        'workout_slot_alternatives_v2',
-        {
-          'id': 'legacy-slot-alternative:$legacyId',
-          'workout_slot_id': slotId,
-          'exercise_id': exerciseId,
-          'profile_id': profile == null ? null : 'legacy-profile:$profile',
-          'sort_order': (row['sort'] as num?)?.toInt() ?? 0,
-        },
-        conflictAlgorithm: ConflictAlgorithm.ignore,
-      );
-    }
-    for (final row in selectionRows) {
-      final variantId = variantIds[(row['workoutVariantId'] as num).toInt()];
-      final groupId = groupIds[(row['workoutGroupId'] as num).toInt()];
-      final groupVariantId =
-          groupVariantIds[(row['groupVariantId'] as num).toInt()];
-      if (variantId == null || groupId == null || groupVariantId == null) {
-        continue;
-      }
-      await db.insert(
-        'workout_variant_group_selections_v2',
-        {
-          'workout_variant_id': variantId,
-          'workout_group_id': groupId,
-          'group_variant_id': groupVariantId,
-        },
-        conflictAlgorithm: ConflictAlgorithm.ignore,
-      );
-    }
-
-    for (final entry in workoutIds.entries) {
-      final localWorkoutId = entry.key;
-      final workoutId = entry.value;
-      final hasSetup = await db.query(
-        'workout_variants_v2',
-        columns: const ['id'],
-        where: 'workout_id = ?',
-        whereArgs: [workoutId],
-        limit: 1,
-      );
-      if (hasSetup.isEmpty) {
-        await _createCanonicalDefaultSetup(
-          db,
-          workoutId: workoutId,
-          localWorkoutId: localWorkoutId,
-          exerciseIds: exerciseIds,
-        );
-      }
-    }
-
-    final assignments = await db.query(
-      'workout_day_assignments',
-      orderBy: 'dayOfWeek ASC, workoutId ASC',
+    // Foreign keys require a full unique index. SQLite permits several NULLs.
+    await db.execute('DROP INDEX idx_workout_templates_legacy_local');
+    await db.execute(_workoutLocalIdIndex);
+    await db.execute('ALTER TABLE workout_entries RENAME TO previous_entries');
+    await db.execute(_workoutEntries);
+    const columns =
+        'id, workoutId, exerciseId, timestamp, valuesJson, durationSeconds, sessionId';
+    await db.execute(
+      'INSERT INTO workout_entries ($columns) SELECT $columns FROM previous_entries',
     );
-    final nextOrder = <int, int>{};
-    for (final row in assignments) {
-      final workoutId = workoutIds[(row['workoutId'] as num).toInt()];
-      if (workoutId == null) continue;
-      final weekday = (row['dayOfWeek'] as num).toInt();
-      final order = nextOrder.update(
-        weekday,
-        (value) => value + 1,
-        ifAbsent: () => 0,
-      );
-      await db.insert('workout_weekly_schedule', {
-        'id': 'legacy-weekly:$workoutId:$weekday',
-        'workout_id': workoutId,
-        'weekday': weekday,
-        'sort_order': order,
-      }, conflictAlgorithm: ConflictAlgorithm.ignore);
+    await db.execute('DROP TABLE previous_entries');
+    for (final statement in _entryIndexes) {
+      await db.execute(statement);
     }
-  }
-
-  static Future<void> _createCanonicalDefaultSetup(
-    Database db, {
-    required String workoutId,
-    required int localWorkoutId,
-    required Map<int, String> exerciseIds,
-  }) async {
-    final setupId = '$workoutId:setup:default';
-    final groupId = '$workoutId:group:main';
-    final groupVariantId = '$workoutId:group-variant:default';
-    await db.insert('workout_variants_v2', {
-      'id': setupId,
-      'workout_id': workoutId,
-      'name': 'Standard',
-      'is_default': 1,
-      'sort_order': 0,
-    }, conflictAlgorithm: ConflictAlgorithm.ignore);
-    await db.insert('workout_groups_v2', {
-      'id': groupId,
-      'workout_id': workoutId,
-      'name': 'Main',
-      'sort_order': 0,
-    }, conflictAlgorithm: ConflictAlgorithm.ignore);
-    await db.insert('workout_group_variants_v2', {
-      'id': groupVariantId,
-      'workout_group_id': groupId,
-      'name': 'Standard',
-      'sort_order': 0,
-    }, conflictAlgorithm: ConflictAlgorithm.ignore);
-    await db.insert(
-      'workout_variant_group_selections_v2',
-      {
-        'workout_variant_id': setupId,
-        'workout_group_id': groupId,
-        'group_variant_id': groupVariantId,
-      },
-      conflictAlgorithm: ConflictAlgorithm.ignore,
-    );
-    final mappings = await db.query(
-      'exercises_in_workouts',
-      where: 'workoutId = ?',
-      whereArgs: [localWorkoutId],
-      orderBy: 'sort ASC',
-    );
-    for (var index = 0; index < mappings.length; index++) {
-      final localExerciseId = (mappings[index]['exerciseId'] as num).toInt();
-      final exerciseId = exerciseIds[localExerciseId];
-      if (exerciseId == null) continue;
-      await db.insert('workout_slots_v2', {
-        'id': '$workoutId:slot:$index',
-        'group_variant_id': groupVariantId,
-        'exercise_id': exerciseId,
-        'slot_kind': 'core',
-        'sort_order': index,
-      }, conflictAlgorithm: ConflictAlgorithm.ignore);
+    for (final table in retiredTables) {
+      await db.execute('DROP TABLE $table');
     }
-  }
-
-  static List<String> _legacyGoalCodes(Object? raw, Object? fallback) {
-    final values = <String>[];
-    if (raw is String && raw.isNotEmpty) {
-      try {
-        final decoded = jsonDecode(raw);
-        if (decoded is List) values.addAll(decoded.map((value) => '$value'));
-      } catch (_) {}
+    if ((await db.rawQuery('PRAGMA foreign_key_check')).isNotEmpty) {
+      throw StateError('Invalid references after schema update');
     }
-    if (fallback is String && fallback.isNotEmpty) values.add(fallback);
-    final normalized = <String>[];
-    for (final value in values) {
-      final code = switch (value) {
-        'Kraft' || 'strength' => 'strength',
-        'Ausdauer' || 'endurance' => 'endurance',
-        'Cardio' || 'cardio' => 'cardio',
-        'Mobilität' || 'mobility' => 'mobility',
-        _ => null,
-      };
-      if (code != null && !normalized.contains(code)) normalized.add(code);
-    }
-    return normalized.isEmpty ? const ['strength'] : normalized;
-  }
-
-  static String _primaryGoal(Iterable<String> goals) {
-    for (final candidate in const [
-      'strength',
-      'endurance',
-      'cardio',
-      'mobility',
-    ]) {
-      if (goals.contains(candidate)) return candidate;
-    }
-    return 'strength';
-  }
-
-  static List<String> _statisticsGoals(String primary) =>
-      primary == 'endurance' ? const ['cardio', 'endurance'] : [primary];
-
-  static String _trackingModeForGoals(Iterable<String> goals) {
-    if (goals.contains('strength')) {
-      return 'strength';
-    }
-    if (goals.contains('cardio') || goals.contains('endurance')) {
-      return 'cardio';
-    }
-    if (goals.contains('mobility')) {
-      return 'mobility';
-    }
-    return 'mixed';
-  }
-
-  static Future<void> _replaceCanonicalTags(
-    DatabaseExecutor db, {
-    required String table,
-    required String idColumn,
-    required String entityId,
-    required Iterable<String> goals,
-  }) async {
-    await db.delete(table, where: '$idColumn = ?', whereArgs: [entityId]);
-    final normalized = goals.toSet().toList(growable: false);
-    for (var index = 0; index < normalized.length && index < 2; index++) {
-      await db.insert(table, {
-        idColumn: entityId,
-        'tag_code': normalized[index],
-        'position': index,
-      }, conflictAlgorithm: ConflictAlgorithm.ignore);
-    }
-  }
-
-  /// Copies the transitional integer profile rows once into the UUID model.
-  /// The operation is idempotent and never mutates or deletes the legacy row.
-  static Future<int> migrateLegacyProfiles(DatabaseExecutor db) async {
-    if (!await _tableExists(db, 'training_profiles')) return 0;
-    final rows = await db.query('training_profiles');
-    var inserted = 0;
-    for (final row in rows) {
-      final legacyId = (row['id'] as num).toInt();
-      final profileId = 'legacy-profile:$legacyId';
-      final existing = await db.query(
-        'training_profiles_v2',
-        columns: const ['id'],
-        where: 'id = ?',
-        whereArgs: [profileId],
-        limit: 1,
-      );
-      if (existing.isEmpty) {
-        final now = DateTime.now().toUtc().millisecondsSinceEpoch;
-        await db.insert('training_profiles_v2', {
-          'id': profileId,
-          'name': (row['name'] as String).trim(),
-          'is_archived': (row['isArchived'] as num?)?.toInt() ?? 0,
-          'sort_order': (row['sort'] as num?)?.toInt() ?? 0,
-          'created_at_utc': now,
-          'updated_at_utc': now,
-        });
-        inserted++;
-      }
-
-      final decoded = jsonDecode(row['equipmentCodesJson'] as String? ?? '[]');
-      for (final raw in decoded is List ? decoded : const <Object?>[]) {
-        final normalized = normalizeEquipmentCode('$raw');
-        await db.insert(
-          'training_profile_equipment',
-          {'profile_id': profileId, 'equipment_code': normalized},
-          conflictAlgorithm: ConflictAlgorithm.ignore,
-        );
-      }
-    }
-
-    final selected = await db.query(
-      'selected_training_profile',
-      where: 'id = 0',
-      limit: 1,
-    );
-    if (selected.isEmpty) {
-      final first = await db.query(
-        'training_profiles_v2',
-        columns: const ['id'],
-        where: 'is_archived = 0',
-        orderBy: 'sort_order ASC, name COLLATE NOCASE ASC',
-        limit: 1,
-      );
-      await db.insert('selected_training_profile', {
-        'id': 0,
-        'profile_id': first.isEmpty ? null : first.single['id'],
-      }, conflictAlgorithm: ConflictAlgorithm.ignore);
-    }
-    return inserted;
+    await PlanningLabelMigration.apply(db);
+    await _writeCurrentMetadata(db);
   }
 
   static String normalizeEquipmentCode(String value) {
@@ -972,14 +252,6 @@ abstract final class DatabaseSchemaV2 {
     return rows.isNotEmpty;
   }
 
-  static Future<bool> _columnExists(
-    DatabaseExecutor db,
-    String table,
-    String column,
-  ) async => (await db.rawQuery(
-    'PRAGMA table_info($table)',
-  )).any((row) => row['name'] == column);
-
   static void _seedReferenceData(Batch batch) {
     batch.insert('app_meta', {
       'key': 'data_epoch',
@@ -1040,6 +312,28 @@ abstract final class DatabaseSchemaV2 {
       'onboarding_done': 0,
     }, conflictAlgorithm: ConflictAlgorithm.ignore);
   }
+
+  static const _workoutLocalIdIndex =
+      'CREATE UNIQUE INDEX idx_workout_templates_legacy_local ON workout_templates(legacy_local_id)';
+
+  static const _workoutEntries = '''CREATE TABLE workout_entries(
+      id INTEGER PRIMARY KEY,
+      workoutId INTEGER NOT NULL,
+      exerciseId INTEGER NOT NULL,
+      timestamp INTEGER NOT NULL,
+      valuesJson TEXT NOT NULL,
+      durationSeconds INTEGER NOT NULL CHECK(durationSeconds >= 0),
+      sessionId INTEGER,
+      FOREIGN KEY(workoutId) REFERENCES workout_templates(legacy_local_id) ON DELETE RESTRICT,
+      FOREIGN KEY(exerciseId) REFERENCES exercises(id) ON DELETE RESTRICT
+    )''';
+
+  static const _entryIndexes = [
+    'CREATE INDEX idx_entries_workout ON workout_entries(workoutId)',
+    'CREATE INDEX idx_entries_exercise ON workout_entries(exerciseId)',
+    'CREATE INDEX idx_entries_session ON workout_entries(sessionId)',
+    'CREATE UNIQUE INDEX idx_entries_session_exercise_unique ON workout_entries(sessionId, exerciseId) WHERE sessionId IS NOT NULL',
+  ];
 
   static const _tableStatements = <String>[
     '''CREATE TABLE app_meta(
@@ -1120,59 +414,6 @@ abstract final class DatabaseSchemaV2 {
       FOREIGN KEY(exercise_id) REFERENCES exercise_items(id) ON DELETE CASCADE,
       FOREIGN KEY(tag_code) REFERENCES tag_definitions(code) ON DELETE RESTRICT,
       CHECK(position = 1 OR tag_code IN ('strength','cardio','mobility'))
-    )''',
-    '''CREATE TABLE exercise_metric_configs(
-      id TEXT PRIMARY KEY,
-      exercise_id TEXT NOT NULL,
-      metric_code TEXT NOT NULL,
-      unit_code TEXT NOT NULL,
-      input_level TEXT NOT NULL CHECK(input_level IN ('activity','exercise','effort')),
-      is_required INTEGER NOT NULL DEFAULT 0 CHECK(is_required IN (0,1)),
-      sort_order INTEGER NOT NULL DEFAULT 0,
-      default_numeric_value REAL,
-      UNIQUE(exercise_id, metric_code, input_level),
-      FOREIGN KEY(exercise_id) REFERENCES exercise_items(id) ON DELETE CASCADE,
-      FOREIGN KEY(metric_code) REFERENCES metric_definitions(code) ON DELETE RESTRICT
-    )''',
-    '''CREATE TABLE exercise_images_v2(
-      id TEXT PRIMARY KEY,
-      exercise_id TEXT NOT NULL,
-      relative_path TEXT NOT NULL UNIQUE,
-      is_cover INTEGER NOT NULL DEFAULT 0 CHECK(is_cover IN (0,1)),
-      sort_order INTEGER NOT NULL DEFAULT 0,
-      FOREIGN KEY(exercise_id) REFERENCES exercise_items(id) ON DELETE CASCADE,
-      CHECK(relative_path NOT LIKE '/%' AND relative_path NOT LIKE '%..%')
-    )''',
-    '''CREATE TABLE catalog_exercise_preferences(
-      catalog_id TEXT PRIMARY KEY,
-      is_hidden INTEGER NOT NULL DEFAULT 0 CHECK(is_hidden IN (0,1)),
-      personal_alias TEXT,
-      icon_key TEXT,
-      updated_at_utc INTEGER NOT NULL
-    )''',
-    '''CREATE TABLE duplicate_suggestions_v2(
-      id TEXT PRIMARY KEY,
-      source_exercise_id TEXT NOT NULL,
-      target_exercise_id TEXT,
-      target_catalog_id TEXT,
-      confidence TEXT NOT NULL CHECK(confidence IN ('high','medium','low')),
-      status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open','accepted','dismissed')),
-      created_at_utc INTEGER NOT NULL,
-      updated_at_utc INTEGER NOT NULL,
-      FOREIGN KEY(source_exercise_id) REFERENCES exercise_items(id) ON DELETE CASCADE,
-      FOREIGN KEY(target_exercise_id) REFERENCES exercise_items(id) ON DELETE CASCADE,
-      CHECK((target_exercise_id IS NULL) <> (target_catalog_id IS NULL))
-    )''',
-    '''CREATE TABLE exercise_redirects_v2(
-      id TEXT PRIMARY KEY,
-      source_exercise_id TEXT NOT NULL,
-      target_exercise_id TEXT NOT NULL,
-      created_at_utc INTEGER NOT NULL,
-      undone_at_utc INTEGER,
-      FOREIGN KEY(source_exercise_id) REFERENCES exercise_items(id) ON DELETE RESTRICT,
-      FOREIGN KEY(target_exercise_id) REFERENCES exercise_items(id) ON DELETE RESTRICT,
-      CHECK(source_exercise_id <> target_exercise_id),
-      CHECK(undone_at_utc IS NULL OR undone_at_utc >= created_at_utc)
     )''',
 
     // Canonical workout/plan graph.
@@ -1278,18 +519,6 @@ abstract final class DatabaseSchemaV2 {
       updated_at_utc INTEGER NOT NULL,
       CHECK(ends_at_utc IS NULL OR starts_at_utc IS NULL OR ends_at_utc >= starts_at_utc)
     )''',
-    '''CREATE TABLE training_plan_workouts(
-      id TEXT PRIMARY KEY,
-      training_plan_id TEXT NOT NULL,
-      workout_id TEXT NOT NULL,
-      week_number INTEGER NOT NULL CHECK(week_number >= 1),
-      weekday INTEGER CHECK(weekday BETWEEN 1 AND 7),
-      sort_order INTEGER NOT NULL DEFAULT 0,
-      is_optional INTEGER NOT NULL DEFAULT 0 CHECK(is_optional IN (0,1)),
-      FOREIGN KEY(training_plan_id) REFERENCES training_plans(id) ON DELETE CASCADE,
-      FOREIGN KEY(workout_id) REFERENCES workout_templates(id) ON DELETE RESTRICT
-    )''',
-
     // Canonical executed activity snapshot.
     '''CREATE TABLE activity_sessions(
       id TEXT PRIMARY KEY,
@@ -1390,8 +619,7 @@ abstract final class DatabaseSchemaV2 {
       FOREIGN KEY(session_id) REFERENCES activity_sessions(id) ON DELETE CASCADE
     )''',
 
-    // Transitional facade used by current screens. All data starts empty in
-    // epoch 2 and is eligible for removal once the last screen uses v2 repos.
+    // Editable exercise details, personal images, labels and history.
     '''CREATE TABLE exercises(
       id INTEGER PRIMARY KEY,
       name TEXT NOT NULL,
@@ -1410,23 +638,6 @@ abstract final class DatabaseSchemaV2 {
       notes TEXT NOT NULL DEFAULT '',
       isArchived INTEGER NOT NULL DEFAULT 0 CHECK(isArchived IN (0,1))
     )''',
-    '''CREATE TABLE workouts(
-      id INTEGER PRIMARY KEY,
-      name TEXT NOT NULL,
-      description TEXT NOT NULL DEFAULT '',
-      isArchived INTEGER NOT NULL DEFAULT 0 CHECK(isArchived IN (0,1)),
-      goalCodes TEXT NOT NULL DEFAULT '[]'
-    )''',
-    '''CREATE TABLE exercises_in_workouts(
-      id INTEGER PRIMARY KEY,
-      workoutId INTEGER NOT NULL,
-      exerciseId INTEGER NOT NULL,
-      sort INTEGER NOT NULL,
-      UNIQUE(workoutId, exerciseId),
-      FOREIGN KEY(workoutId) REFERENCES workouts(id) ON DELETE CASCADE,
-      FOREIGN KEY(exerciseId) REFERENCES exercises(id) ON DELETE RESTRICT
-    )''',
-    '''CREATE TABLE seeded_standards(key TEXT PRIMARY KEY)''',
     '''CREATE TABLE merge_history(
       id INTEGER PRIMARY KEY,
       sourceName TEXT NOT NULL,
@@ -1434,12 +645,6 @@ abstract final class DatabaseSchemaV2 {
       targetId INTEGER NOT NULL,
       mergedAt TEXT NOT NULL,
       FOREIGN KEY(targetId) REFERENCES exercises(id) ON DELETE CASCADE
-    )''',
-    '''CREATE TABLE workout_day_assignments(
-      workoutId INTEGER NOT NULL,
-      dayOfWeek INTEGER NOT NULL CHECK(dayOfWeek BETWEEN 1 AND 7),
-      PRIMARY KEY(workoutId, dayOfWeek),
-      FOREIGN KEY(workoutId) REFERENCES workouts(id) ON DELETE CASCADE
     )''',
     '''CREATE TABLE pinned_charts(
       id INTEGER PRIMARY KEY,
@@ -1491,114 +696,7 @@ abstract final class DatabaseSchemaV2 {
       FOREIGN KEY(targetExerciseId) REFERENCES exercises(id) ON DELETE RESTRICT,
       CHECK(sourceExerciseId <> targetExerciseId)
     )''',
-    '''CREATE TABLE training_profiles(
-      id INTEGER PRIMARY KEY,
-      name TEXT NOT NULL,
-      equipmentCodesJson TEXT NOT NULL DEFAULT '[]',
-      isArchived INTEGER NOT NULL DEFAULT 0 CHECK(isArchived IN (0,1)),
-      sort INTEGER NOT NULL DEFAULT 0
-    )''',
-    '''CREATE TABLE workout_variants(
-      id INTEGER PRIMARY KEY,
-      workoutId INTEGER NOT NULL,
-      name TEXT NOT NULL,
-      profileId INTEGER,
-      sort INTEGER NOT NULL DEFAULT 0,
-      isDefault INTEGER NOT NULL DEFAULT 0 CHECK(isDefault IN (0,1)),
-      FOREIGN KEY(workoutId) REFERENCES workouts(id) ON DELETE CASCADE,
-      FOREIGN KEY(profileId) REFERENCES training_profiles(id) ON DELETE SET NULL
-    )''',
-    '''CREATE TABLE workout_groups(
-      id INTEGER PRIMARY KEY,
-      workoutId INTEGER NOT NULL,
-      name TEXT NOT NULL,
-      muscleGroupCode TEXT,
-      sort INTEGER NOT NULL DEFAULT 0,
-      FOREIGN KEY(workoutId) REFERENCES workouts(id) ON DELETE CASCADE
-    )''',
-    '''CREATE TABLE workout_group_variants(
-      id INTEGER PRIMARY KEY,
-      workoutGroupId INTEGER NOT NULL,
-      name TEXT NOT NULL,
-      profileId INTEGER,
-      sort INTEGER NOT NULL DEFAULT 0,
-      UNIQUE(id, workoutGroupId),
-      FOREIGN KEY(workoutGroupId) REFERENCES workout_groups(id) ON DELETE CASCADE,
-      FOREIGN KEY(profileId) REFERENCES training_profiles(id) ON DELETE SET NULL
-    )''',
-    '''CREATE TABLE workout_variant_group_selections(
-      workoutVariantId INTEGER NOT NULL,
-      workoutGroupId INTEGER NOT NULL,
-      groupVariantId INTEGER NOT NULL,
-      PRIMARY KEY(workoutVariantId, workoutGroupId),
-      FOREIGN KEY(workoutVariantId) REFERENCES workout_variants(id) ON DELETE CASCADE,
-      FOREIGN KEY(workoutGroupId) REFERENCES workout_groups(id) ON DELETE CASCADE,
-      FOREIGN KEY(groupVariantId, workoutGroupId) REFERENCES workout_group_variants(id, workoutGroupId) ON DELETE CASCADE
-    )''',
-    '''CREATE TABLE workout_slots(
-      id INTEGER PRIMARY KEY,
-      groupVariantId INTEGER NOT NULL,
-      exerciseId INTEGER NOT NULL,
-      movementFamilyId TEXT,
-      slotKind TEXT NOT NULL DEFAULT 'core' CHECK(slotKind IN ('core','optional')),
-      sort INTEGER NOT NULL DEFAULT 0,
-      FOREIGN KEY(groupVariantId) REFERENCES workout_group_variants(id) ON DELETE CASCADE,
-      FOREIGN KEY(exerciseId) REFERENCES exercises(id) ON DELETE RESTRICT
-    )''',
-    '''CREATE TABLE workout_slot_alternatives(
-      id INTEGER PRIMARY KEY,
-      workoutSlotId INTEGER NOT NULL,
-      exerciseId INTEGER NOT NULL,
-      profileId INTEGER,
-      sort INTEGER NOT NULL DEFAULT 0,
-      UNIQUE(workoutSlotId, exerciseId),
-      FOREIGN KEY(workoutSlotId) REFERENCES workout_slots(id) ON DELETE CASCADE,
-      FOREIGN KEY(exerciseId) REFERENCES exercises(id) ON DELETE RESTRICT,
-      FOREIGN KEY(profileId) REFERENCES training_profiles(id) ON DELETE SET NULL
-    )''',
-    '''CREATE TABLE workout_sessions(
-      id INTEGER PRIMARY KEY,
-      workoutId INTEGER NOT NULL,
-      workoutVariantId INTEGER,
-      profileId INTEGER,
-      startedAt INTEGER NOT NULL,
-      completedAt INTEGER,
-      snapshotJson TEXT NOT NULL,
-      FOREIGN KEY(workoutId) REFERENCES workouts(id) ON DELETE RESTRICT,
-      FOREIGN KEY(workoutVariantId) REFERENCES workout_variants(id) ON DELETE SET NULL,
-      FOREIGN KEY(profileId) REFERENCES training_profiles(id) ON DELETE SET NULL,
-      CHECK(completedAt IS NULL OR completedAt >= startedAt)
-    )''',
-    '''CREATE TABLE workout_session_group_selections(
-      sessionId INTEGER NOT NULL,
-      workoutGroupId INTEGER NOT NULL,
-      groupVariantId INTEGER NOT NULL,
-      PRIMARY KEY(sessionId, workoutGroupId),
-      FOREIGN KEY(sessionId) REFERENCES workout_sessions(id) ON DELETE CASCADE,
-      FOREIGN KEY(workoutGroupId) REFERENCES workout_groups(id) ON DELETE RESTRICT,
-      FOREIGN KEY(groupVariantId) REFERENCES workout_group_variants(id) ON DELETE RESTRICT
-    )''',
-    '''CREATE TABLE workout_session_slot_selections(
-      sessionId INTEGER NOT NULL,
-      workoutSlotId INTEGER NOT NULL,
-      exerciseId INTEGER NOT NULL,
-      PRIMARY KEY(sessionId, workoutSlotId),
-      FOREIGN KEY(sessionId) REFERENCES workout_sessions(id) ON DELETE CASCADE,
-      FOREIGN KEY(workoutSlotId) REFERENCES workout_slots(id) ON DELETE RESTRICT,
-      FOREIGN KEY(exerciseId) REFERENCES exercises(id) ON DELETE RESTRICT
-    )''',
-    '''CREATE TABLE workout_entries(
-      id INTEGER PRIMARY KEY,
-      workoutId INTEGER NOT NULL,
-      exerciseId INTEGER NOT NULL,
-      timestamp INTEGER NOT NULL,
-      valuesJson TEXT NOT NULL,
-      durationSeconds INTEGER NOT NULL CHECK(durationSeconds >= 0),
-      sessionId INTEGER,
-      FOREIGN KEY(workoutId) REFERENCES workouts(id) ON DELETE RESTRICT,
-      FOREIGN KEY(exerciseId) REFERENCES exercises(id) ON DELETE RESTRICT,
-      FOREIGN KEY(sessionId) REFERENCES workout_sessions(id) ON DELETE SET NULL
-    )''',
+    _workoutEntries,
   ];
 
   static const _indexStatements = <String>[
@@ -1607,16 +705,8 @@ abstract final class DatabaseSchemaV2 {
     'CREATE INDEX idx_exercise_tags_exercise ON exercise_tags(exercise_id)',
     'CREATE UNIQUE INDEX idx_exercise_items_legacy_local ON exercise_items(legacy_local_id) WHERE legacy_local_id IS NOT NULL',
     'CREATE INDEX idx_exercise_tags_tag ON exercise_tags(tag_code)',
-    'CREATE INDEX idx_metric_configs_exercise ON exercise_metric_configs(exercise_id)',
-    'CREATE INDEX idx_metric_configs_metric ON exercise_metric_configs(metric_code)',
-    'CREATE INDEX idx_exercise_images_exercise ON exercise_images_v2(exercise_id)',
-    'CREATE INDEX idx_duplicates_source ON duplicate_suggestions_v2(source_exercise_id)',
-    'CREATE INDEX idx_duplicates_target ON duplicate_suggestions_v2(target_exercise_id)',
-    'CREATE INDEX idx_redirects_source ON exercise_redirects_v2(source_exercise_id)',
-    'CREATE INDEX idx_redirects_target ON exercise_redirects_v2(target_exercise_id)',
-    'CREATE UNIQUE INDEX idx_redirects_active_source ON exercise_redirects_v2(source_exercise_id) WHERE undone_at_utc IS NULL',
     'CREATE INDEX idx_workout_tags_workout ON workout_tags(workout_id)',
-    'CREATE UNIQUE INDEX idx_workout_templates_legacy_local ON workout_templates(legacy_local_id) WHERE legacy_local_id IS NOT NULL',
+    _workoutLocalIdIndex,
     'CREATE INDEX idx_weekly_schedule_workout ON workout_weekly_schedule(workout_id)',
     'CREATE INDEX idx_weekly_schedule_day_order ON workout_weekly_schedule(weekday, sort_order, id)',
     'CREATE INDEX idx_workout_tags_tag ON workout_tags(tag_code)',
@@ -1636,8 +726,6 @@ abstract final class DatabaseSchemaV2 {
     'CREATE INDEX idx_alternatives_slot ON workout_slot_alternatives_v2(workout_slot_id)',
     'CREATE INDEX idx_alternatives_exercise ON workout_slot_alternatives_v2(exercise_id)',
     'CREATE INDEX idx_alternatives_profile ON workout_slot_alternatives_v2(profile_id)',
-    'CREATE INDEX idx_plan_workouts_plan ON training_plan_workouts(training_plan_id)',
-    'CREATE INDEX idx_plan_workouts_workout ON training_plan_workouts(workout_id)',
     'CREATE INDEX idx_sessions_workout ON activity_sessions(workout_id)',
     'CREATE INDEX idx_sessions_plan ON activity_sessions(training_plan_id)',
     'CREATE INDEX idx_sessions_variant ON activity_sessions(workout_variant_id)',
@@ -1660,8 +748,6 @@ abstract final class DatabaseSchemaV2 {
     'CREATE UNIQUE INDEX idx_metric_value_effort_unique ON activity_metric_values(effort_id, metric_code) WHERE effort_id IS NOT NULL',
     'CREATE UNIQUE INDEX idx_metric_value_item_unique ON activity_metric_values(activity_item_id, metric_code) WHERE effort_id IS NULL AND activity_item_id IS NOT NULL',
     'CREATE INDEX idx_health_links_session ON health_record_links(session_id)',
-    'CREATE INDEX idx_eiw_workout ON exercises_in_workouts(workoutId)',
-    'CREATE INDEX idx_eiw_exercise ON exercises_in_workouts(exerciseId)',
     'CREATE INDEX idx_merge_target ON merge_history(targetId)',
     'CREATE INDEX idx_pinned_exercise ON pinned_charts(exerciseId)',
     'CREATE INDEX idx_goal_labels_exercise ON exercise_goal_labels(exerciseId)',
@@ -1671,29 +757,7 @@ abstract final class DatabaseSchemaV2 {
     'CREATE INDEX idx_redirect_source ON exercise_redirects(sourceExerciseId)',
     'CREATE INDEX idx_redirect_target ON exercise_redirects(targetExerciseId)',
     'CREATE UNIQUE INDEX idx_redirect_active_source ON exercise_redirects(sourceExerciseId) WHERE undoneAt IS NULL',
-    'CREATE INDEX idx_workout_variants_workout ON workout_variants(workoutId)',
-    'CREATE INDEX idx_workout_variants_profile ON workout_variants(profileId)',
-    'CREATE INDEX idx_workout_groups_workout ON workout_groups(workoutId)',
-    'CREATE INDEX idx_workout_group_variants_group ON workout_group_variants(workoutGroupId)',
-    'CREATE INDEX idx_workout_group_variants_profile ON workout_group_variants(profileId)',
-    'CREATE INDEX idx_legacy_vgs_group ON workout_variant_group_selections(workoutGroupId)',
-    'CREATE INDEX idx_legacy_vgs_variant_choice ON workout_variant_group_selections(groupVariantId)',
-    'CREATE INDEX idx_legacy_slots_group ON workout_slots(groupVariantId)',
-    'CREATE INDEX idx_legacy_slots_exercise ON workout_slots(exerciseId)',
-    'CREATE INDEX idx_legacy_alt_slot ON workout_slot_alternatives(workoutSlotId)',
-    'CREATE INDEX idx_legacy_alt_exercise ON workout_slot_alternatives(exerciseId)',
-    'CREATE INDEX idx_legacy_alt_profile ON workout_slot_alternatives(profileId)',
-    'CREATE INDEX idx_legacy_sessions_workout ON workout_sessions(workoutId)',
-    'CREATE INDEX idx_legacy_sessions_variant ON workout_sessions(workoutVariantId)',
-    'CREATE INDEX idx_legacy_sessions_profile ON workout_sessions(profileId)',
-    'CREATE INDEX idx_legacy_session_groups_group ON workout_session_group_selections(workoutGroupId)',
-    'CREATE INDEX idx_legacy_session_groups_variant ON workout_session_group_selections(groupVariantId)',
-    'CREATE INDEX idx_legacy_session_slots_slot ON workout_session_slot_selections(workoutSlotId)',
-    'CREATE INDEX idx_legacy_session_slots_exercise ON workout_session_slot_selections(exerciseId)',
-    'CREATE INDEX idx_entries_workout ON workout_entries(workoutId)',
-    'CREATE INDEX idx_entries_exercise ON workout_entries(exerciseId)',
-    'CREATE INDEX idx_entries_session ON workout_entries(sessionId)',
-    'CREATE UNIQUE INDEX idx_entries_session_exercise_unique ON workout_entries(sessionId, exerciseId) WHERE sessionId IS NOT NULL',
+    ..._entryIndexes,
   ];
 
   static const _triggerStatements = <String>[
@@ -1713,18 +777,6 @@ abstract final class DatabaseSchemaV2 {
         WHERE wt.workout_id = NEW.workout_id AND td.kind = 'domain'
       ) AND (SELECT kind FROM tag_definitions WHERE code = NEW.tag_code) <> 'domain'
       BEGIN SELECT RAISE(ABORT, 'workout requires a domain tag'); END''',
-    '''CREATE TRIGGER redirect_cycle_insert
-      BEFORE INSERT ON exercise_redirects_v2
-      WHEN EXISTS(
-        WITH RECURSIVE chain(id) AS (
-          SELECT NEW.target_exercise_id
-          UNION ALL
-          SELECT r.target_exercise_id FROM exercise_redirects_v2 r
-          JOIN chain c ON r.source_exercise_id = c.id
-          WHERE r.undone_at_utc IS NULL
-        ) SELECT 1 FROM chain WHERE id = NEW.source_exercise_id
-      )
-      BEGIN SELECT RAISE(ABORT, 'exercise redirect cycle'); END''',
     '''CREATE TRIGGER activity_item_group_session_insert
       BEFORE INSERT ON activity_items
       WHEN NEW.session_group_id IS NOT NULL AND NOT EXISTS(

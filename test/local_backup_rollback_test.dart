@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as path;
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -100,24 +101,65 @@ void main() {
     await root.delete(recursive: true);
   });
 
+  test('exercise photos round-trip with the current exercise table', () async {
+    const channel = MethodChannel('plugins.flutter.io/path_provider');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (_) async => root.path);
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    final db = await AppDatabase.instance.database;
+    await db.insert('exercises', {
+      'id': 42,
+      'name': 'Lift',
+      'description': '',
+      'trackedFields': '{}',
+      'defaultValues': '{}',
+      'lastValues': '{}',
+      'units': '{}',
+    });
+    await db.insert('exercise_images', {
+      'exerciseId': 42,
+      'relativePath': 'exercise_images/local.jpg',
+      'isCover': 1,
+    });
+    final snapshot = await service.exportZipFile();
+    await db.delete('exercise_images');
+    await original.writeAsBytes([9]);
+    await service.restoreZipFile(snapshot);
+
+    final restored = await AppDatabase.instance.database;
+    final photo = (await restored.query('exercise_images')).single;
+    expect(photo['exerciseId'], 42);
+    expect(photo['relativePath'], 'exercise_images/local.jpg');
+    expect(await original.readAsBytes(), [1, 2, 3]);
+  });
+
   test(
-    'empty tables are omitted but populated compatibility data survives',
+    'sparse backups preserve current training profiles and omit unused tables',
     () async {
       final db = await AppDatabase.instance.database;
-      await db.insert('training_profiles', {'id': 42, 'name': 'Gym'});
+      await db.insert('training_profiles_v2', {
+        'id': 'gym',
+        'name': 'Gym',
+        'created_at_utc': 1,
+        'updated_at_utc': 1,
+      });
       final data = await backupData(service);
       final tables = data['tables'] as Map;
       expect(tables.values, everyElement(isNotEmpty));
       expect(tables, isNot(contains('workout_variants')));
       expect(tables, isNot(contains('cardio_sensor_samples')));
-      expect(tables['training_profiles'].single['name'], 'Gym');
+      expect(tables['training_profiles_v2'].single['name'], 'Gym');
 
       final snapshot = await service.exportZipFile(includeImages: false);
-      await db.delete('training_profiles');
+      await db.delete('training_profiles_v2');
       await service.restoreZipFile(snapshot);
       final restored = await AppDatabase.instance.database;
-      expect((await restored.query('training_profiles')).single['id'], 42);
-      expect(await restored.query('workout_variants'), isEmpty);
+      expect(
+        (await restored.query('training_profiles_v2')).single['id'],
+        'gym',
+      );
+      expect(await restored.query('workout_variants_v2'), isEmpty);
     },
   );
 

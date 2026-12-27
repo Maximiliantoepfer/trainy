@@ -118,7 +118,6 @@ void main() {
     expect(provider.workouts, isEmpty);
     expect(await db.query('workout_templates'), isEmpty);
     expect(await db.query('workout_slots_v2'), isEmpty);
-    expect(await db.query('workouts'), isEmpty);
   });
 
   test(
@@ -280,15 +279,12 @@ void main() {
   );
 
   test(
-    'schema 5 upgrade offers optional onboarding without touching data',
+    'dismissing the onboarding offer preserves workouts and training locations',
     () async {
       await profiles.save(profile('home'));
       final workout = await planning.createWorkout(draft());
       final before = await db.query('workout_templates');
-      await db.execute(
-        'ALTER TABLE user_settings DROP COLUMN profile_setup_state',
-      );
-      await DatabaseSchemaV2.upgrade(db, 5, 6);
+      await db.update('user_settings', {'profile_setup_state': 'offer'});
       expect(await profiles.setupState(), ProfileSetupState.offer);
       expect(await db.query('workout_templates'), before);
       expect(

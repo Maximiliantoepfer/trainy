@@ -9,7 +9,6 @@ import 'package:trainy/repositories/activity_repository.dart';
 import 'package:trainy/repositories/workout_planning_repository.dart';
 import 'package:trainy/services/database_schema_v2.dart';
 import 'package:trainy/services/database_service.dart';
-import 'package:trainy/services/local_backup_service.dart';
 
 void main() {
   late Database db;
@@ -20,7 +19,7 @@ void main() {
       inMemoryDatabasePath,
       options: OpenDatabaseOptions(
         onConfigure: (db) => db.execute('PRAGMA foreign_keys = ON'),
-        version: 5,
+        version: DatabaseSchemaV2.schemaVersion,
         onCreate: (db, _) => DatabaseSchemaV2.create(db),
       ),
     );
@@ -176,35 +175,26 @@ void main() {
   );
 
   test(
-    'schema 4 upgrade preserves content and corrects warmup/core sort tie',
+    'normalizing a warmup/core sort tie is idempotent and preserves content',
     () async {
       final setup = await create();
-      await db.execute(
-        'ALTER TABLE activity_sessions DROP COLUMN selection_snapshot',
-      );
-      await db.execute(
-        'ALTER TABLE activity_session_groups DROP COLUMN plan_snapshot',
-      );
-      await db.update(
-        'workout_groups_v2',
-        {'sort_order': 0},
-        where: 'workout_id = ?',
-        whereArgs: [setup.workoutId],
-      );
-      await db.update('app_meta', {
-        'value': '4',
-      }, where: "key = 'schema_version'");
-      await DatabaseSchemaV2.upgrade(db, 4, 5);
+      final other = await create();
+      await db.update('workout_groups_v2', {'sort_order': 0});
+      await planning.reorderGroups(setup.workoutId, [core(setup).id]);
       final updated = (await planning.setupsForWorkout(setup.workoutId)).single;
       expect(updated.groups.first.kind, WorkoutGroupKind.warmup);
       expect(updated.groups.last.kind, WorkoutGroupKind.cooldown);
       expect(core(updated).selectedVariant.slots, hasLength(3));
-      await DatabaseSchemaV2.upgrade(db, 4, 5);
+      await planning.reorderGroups(setup.workoutId, [core(setup).id]);
+      final untouched = await db.query(
+        'workout_groups_v2',
+        where: 'workout_id = ?',
+        whereArgs: [other.workoutId],
+      );
+      expect(untouched, isNotEmpty);
+      expect(untouched.map((g) => g['sort_order']), everyElement(0));
       expect((await db.query('exercises')).length, 4);
       expect(await db.rawQuery('PRAGMA foreign_key_check'), isEmpty);
-      expect(LocalBackupService.isCompatibleSchema(4, '2026-10-16.4'), isTrue);
-      expect(LocalBackupService.isCompatibleSchema(4, 'unknown'), isFalse);
-      expect(LocalBackupService.isCompatibleSchema(3, '2026-10-16.3'), isFalse);
     },
   );
 

@@ -453,17 +453,7 @@ class ActivityRepository {
         whereArgs: [sessionId],
       );
       if (changed != 1) throw StateError('Session not found.');
-      if (entry == null) return;
-      if (entry.sessionId != null) {
-        final count = await txn.update(
-          'workout_sessions',
-          {'completedAt': ended},
-          where: 'id=? AND workoutId=?',
-          whereArgs: [entry.sessionId, entry.workoutId],
-        );
-        if (count != 1) throw StateError('session_changed');
-      }
-      if (entry.results.isNotEmpty) {
+      if (entry != null && entry.results.isNotEmpty) {
         await WorkoutEntryDatabase.instance.insertEntry(
           entry,
           sessionDurationSeconds: entry.durationSeconds!,

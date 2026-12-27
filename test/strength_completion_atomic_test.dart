@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -26,12 +27,12 @@ void main() {
         await dir.delete(recursive: true);
       });
       final db = await AppDatabase.instance.database;
-      await db.insert('workouts', {'id': 5, 'name': 'Strength'});
-      await db.insert('workout_sessions', {
-        'id': 12,
-        'workoutId': 5,
-        'startedAt': 1,
-        'snapshotJson': '{}',
+      await db.insert('workout_templates', {
+        'id': 'strength-template',
+        'legacy_local_id': 5,
+        'name': 'Strength',
+        'created_at_utc': 1,
+        'updated_at_utc': 1,
       });
       for (final id in [1, 2]) {
         await db.insert('exercises', {
@@ -44,6 +45,7 @@ void main() {
         });
       }
       final session = await repository.startWorkoutActivity(
+        workoutId: 'strength-template',
         localWorkoutId: 5,
         nameSnapshot: 'Strength',
         activityType: 'strength',
@@ -59,7 +61,6 @@ void main() {
       active.start(
         workout: Workout(id: 5, name: 'Strength'),
         exercises: const [],
-        sessionId: 12,
         activitySessionId: session.sessionId,
         activityItemIds: session.activityItemIds,
       );
@@ -70,7 +71,6 @@ void main() {
         workoutId: 5,
         durationSeconds: 30,
         setsByExercise: active.setsByExercise,
-        sessionId: active.sessionId,
         entryTimestamp: 43,
         persist:
             (entry) => active.completePersistedSession(
@@ -88,22 +88,28 @@ void main() {
     """);
       await expectLater(save(), throwsA(isA<DatabaseException>()));
       expect(await db.query('workout_entries'), isEmpty);
-      expect(
-        (await db.query('workout_sessions')).single['completedAt'],
-        isNull,
-      );
+      final pending = (await db.query('activity_sessions')).single;
+      expect(pending['status'], 'active');
+      expect(pending['ended_at_utc'], isNull);
       final recovery = (await repository.latestActiveWorkout())!;
-      expect(recovery.selection['legacySessionId'], 12);
+      expect(recovery.sessionId, session.sessionId);
+      expect(recovery.selection, isNot(contains('entryTimestamp')));
       expect(recovery.efforts.map((r) => r['id']).toSet(), hasLength(2));
       await db.execute('DROP TRIGGER simulate_full_disk');
       await save();
       await save();
       expect(await repository.latestActiveWorkout(), isNull);
-      expect(
-        (await db.query('workout_sessions')).single['completedAt'],
-        isNotNull,
-      );
-      expect(await db.query('workout_entries'), hasLength(2));
+      final completed = (await db.query('activity_sessions')).single;
+      expect(completed['id'], session.sessionId);
+      expect(completed['status'], 'completed');
+      expect(completed['ended_at_utc'], isNotNull);
+      final selection = jsonDecode(completed['selection_snapshot'] as String);
+      expect(selection['entryTimestamp'], 43);
+      expect(selection['partial'], isTrue);
+      expect(selection, isNot(contains('legacySessionId')));
+      final history = await db.query('workout_entries');
+      expect(history.map((row) => row['exerciseId']), unorderedEquals([1, 2]));
+      expect(history.map((row) => row['sessionId']), everyElement(isNull));
       expect(progress.entries.single.partial, isTrue);
       expect(progress.entries.single.results[1]!['weight'], 37.5);
       expect(await db.rawQuery('PRAGMA foreign_key_check'), isEmpty);

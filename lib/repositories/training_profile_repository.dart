@@ -4,7 +4,6 @@ import 'package:sqflite/sqflite.dart';
 
 import '../models/training_profile.dart';
 import '../models/strength_equipment.dart';
-import '../services/database_schema_v2.dart';
 import '../services/database_service.dart';
 
 class TrainingProfileRepositoryException implements Exception {
@@ -230,11 +229,6 @@ class TrainingProfileRepository implements TrainingProfilePreferencesStore {
       );
     });
   });
-
-  Future<int> migrateLegacyProfiles() => _guard(
-    'legacy migration',
-    () => _database.transaction(DatabaseSchemaV2.migrateLegacyProfiles),
-  );
 
   @override
   Future<ProfileSetupState> setupState() => _guard('load setup', () async {

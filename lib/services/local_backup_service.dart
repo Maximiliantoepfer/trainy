@@ -14,7 +14,7 @@ import 'database_schema_v2.dart';
 import 'data_operation.dart';
 import 'exercise_image_service.dart';
 import 'cardio_native_lifecycle.dart';
-import 'training_program_schema.dart';
+import 'planning_label_migration.dart';
 
 /// Versioned data-epoch-2 backup. Old row-merging JSON backups are rejected.
 class LocalBackupService {
@@ -136,23 +136,18 @@ class LocalBackupService {
       final imageManifest = <String, Map<String, Object>>{},
           images = <String, File>{};
       if (includeImages) {
-        for (final table in ['exercise_images', 'exercise_images_v2']) {
-          for (final row in (data['tables'][table] as List? ?? const [])) {
-            final relative =
-                ((row as Map)['relativePath'] ?? row['relative_path'])
-                    as String?;
-            if (relative == null || images.containsKey(relative)) continue;
-            final image = await ExerciseImageService.instance.resolve(relative);
-            if (await image.length() > _maxFileBytes) {
-              throw const DataOperationFailure('backup', 'metadata-too-large');
-            }
-            final copy = File(
-              path.join(staging.path, 'image-${images.length}'),
-            );
-            await image.copy(copy.path);
-            images[relative] = copy;
-            imageManifest[relative] = await digest(copy);
+        final rows = data['tables']['exercise_images'] as List? ?? const [];
+        for (final row in rows) {
+          final relative = row['relativePath'] as String;
+          if (images.containsKey(relative)) continue;
+          final image = await ExerciseImageService.instance.resolve(relative);
+          if (await image.length() > _maxFileBytes) {
+            throw const DataOperationFailure('backup', 'metadata-too-large');
           }
+          final copy = File(path.join(staging.path, 'image-${images.length}'));
+          await image.copy(copy.path);
+          images[relative] = copy;
+          imageManifest[relative] = await digest(copy);
         }
       }
       final manifest = File(path.join(staging.path, 'manifest.json'));
@@ -255,7 +250,7 @@ class LocalBackupService {
       jsonDecode(utf8.decode(manifestBytes)) as Map,
     );
     if (manifest['format'] != 'trainy-backup' ||
-        !const [2, _formatVersion].contains(manifest['formatVersion']) ||
+        manifest['formatVersion'] != _formatVersion ||
         manifest['dataEpoch'] != DatabaseSchemaV2.dataEpoch ||
         !isCompatibleSchema(
           manifest['schemaVersion'],
@@ -278,15 +273,7 @@ class LocalBackupService {
         data['schemaRevision'] != manifest['schemaRevision']) {
       throw const FormatException('Incompatible database epoch.');
     }
-    final tableData = Map<String, dynamic>.from(
-      data['tables'] as Map? ?? const {},
-    );
-    final unknown = tableData.keys.toSet().difference(
-      DatabaseSchemaV2.userDataTables.toSet(),
-    );
-    if (unknown.isNotEmpty) {
-      throw FormatException('Backup contains unknown tables: $unknown');
-    }
+    final tableData = _validateTables(data);
 
     final imagesManifest = Map<String, dynamic>.from(
       manifest['images'] as Map? ?? const {},
@@ -316,7 +303,7 @@ class LocalBackupService {
     final documents = await _documentsDirectory();
     final stagingRoot = Directory(path.join(documents.path, 'trainy_restore'));
     try {
-      await _stageDatabase(archive, manifest, data, tableData, temporaryPath);
+      await _stageDatabase(archive, manifest, tableData, temporaryPath);
       await _installBackup(
         temporaryPath,
         stagingRoot,
@@ -329,40 +316,67 @@ class LocalBackupService {
     }
   }
 
+  static Map<String, dynamic> _validateTables(Map<String, dynamic> data) {
+    final tables = data['tables'];
+    if (tables is! Map<String, dynamic>) {
+      throw const FormatException('Missing backup tables.');
+    }
+    for (final entry in tables.entries) {
+      final rows = entry.value;
+      if (rows is! List || rows.any((row) => row is! Map)) {
+        throw FormatException('Invalid backup table: ${entry.key}');
+      }
+    }
+    // Every export includes the singleton settings row. Sensor samples live
+    // exclusively in the checksummed stream, even in schema 11.
+    if ((tables['user_settings'] as List?)?.length != 1 ||
+        (tables['cardio_sensor_samples'] as List?)?.isNotEmpty == true) {
+      throw const FormatException('Invalid backup data.');
+    }
+    if (data['schemaVersion'] == 11) {
+      DatabaseSchemaV2.preparePreviousBackup(tables);
+    }
+    final unknown = tables.keys.toSet().difference(
+      DatabaseSchemaV2.userDataTables.toSet(),
+    );
+    if (unknown.isNotEmpty) {
+      throw FormatException('Backup contains unknown tables: $unknown');
+    }
+    return tables;
+  }
+
   Future<void> _stageDatabase(
     Archive archive,
     Map<String, dynamic> manifest,
-    Map<String, dynamic> data,
     Map<String, dynamic> tableData,
     String temporaryPath,
   ) async {
-    File? sensorRows;
+    final member = archive.find('sensors.ndjson');
+    final expected = manifest['sensors'];
+    if (member == null ||
+        expected is! Map ||
+        expected['path'] != 'sensors.ndjson') {
+      throw const FormatException('Missing sensor member');
+    }
     Directory? sensorStaging;
     await deleteDatabase(temporaryPath);
     final temporary = await AppDatabase.instance.openIsolated(temporaryPath);
     try {
-      if (manifest['formatVersion'] == _formatVersion) {
-        final member = archive.find('sensors.ndjson');
-        if (member == null || manifest['sensors'] is! Map) {
-          throw const FormatException('Missing sensor member');
-        }
-        final expected = Map<String, dynamic>.from(manifest['sensors'] as Map);
-        sensorStaging = await Directory.systemTemp.createTemp(
-          'trainy-sensor-restore-',
-        );
-        sensorRows = File(path.join(sensorStaging.path, 'sensors.ndjson'));
-        final output = OutputFileStream(sensorRows.path);
-        try {
-          member.decompress(output);
-        } finally {
-          await output.close();
-        }
-        final checksum =
-            (await sha256.bind(sensorRows.openRead()).first).toString();
-        if (expected['size'] != await sensorRows.length() ||
-            expected['sha256'] != checksum) {
-          throw const FormatException('Sensor checksum mismatch');
-        }
+      sensorStaging = await Directory.systemTemp.createTemp(
+        'trainy-sensor-restore-',
+      );
+      final sensorRows = File(path.join(sensorStaging.path, 'sensors.ndjson'));
+      final output = OutputFileStream(sensorRows.path);
+      try {
+        member.decompress(output);
+      } finally {
+        await output.close();
+      }
+      final checksum =
+          (await sha256.bind(sensorRows.openRead()).first).toString();
+      if (expected['size'] != await sensorRows.length() ||
+          expected['sha256'] != checksum) {
+        throw const FormatException('Sensor checksum mismatch');
       }
       await temporary.transaction((txn) async {
         for (final table in DatabaseSchemaV2.userDataTables.reversed) {
@@ -372,47 +386,43 @@ class LocalBackupService {
             if (table == 'user_settings') {
               row['sync_enabled'] = 0;
               row['last_sync_millis'] = 0;
-              if ((data['schemaVersion'] as int) < 6) {
-                row['profile_setup_state'] = 'offer';
-              }
             }
             await txn.insert(
               table,
               row,
-              conflictAlgorithm: ConflictAlgorithm.replace,
+              // Only the singleton settings row is seeded in a fresh DB.
+              conflictAlgorithm:
+                  table == 'user_settings'
+                      ? ConflictAlgorithm.replace
+                      : ConflictAlgorithm.abort,
             );
           }
         }
-        if (data['schemaVersion'] == 4) {
-          await DatabaseSchemaV2.normalizeWorkoutGroupOrder(txn);
-        }
-        if ((data['schemaVersion'] as int) < 8) {
-          await TrainingProgramSchema.migrate(txn);
-        }
-        if (sensorRows != null) {
-          var batch = txn.batch(), count = 0;
-          await for (final line in sensorRows
-              .openRead()
-              .transform(utf8.decoder)
-              .transform(const LineSplitter())) {
-            if (line.length > 65536) {
-              throw const FormatException('Invalid sensor row');
-            }
-            final row = Map<String, Object?>.from(jsonDecode(line) as Map);
-            if (row.keys.toSet().difference({
-              'session_id',
-              'sequence',
-              'sample_json',
-            }).isNotEmpty) {
-              throw const FormatException('Invalid sensor fields');
-            }
-            batch.insert('cardio_sensor_samples', row);
-            if (++count % 500 == 0) {
-              await batch.commit(noResult: true);
-              batch = txn.batch();
-            }
+        var batch = txn.batch(), count = 0;
+        await for (final line in sensorRows
+            .openRead()
+            .transform(utf8.decoder)
+            .transform(const LineSplitter())) {
+          if (line.length > 65536) {
+            throw const FormatException('Invalid sensor row');
           }
-          await batch.commit(noResult: true);
+          final row = Map<String, Object?>.from(jsonDecode(line) as Map);
+          if (row.keys.toSet().difference({
+            'session_id',
+            'sequence',
+            'sample_json',
+          }).isNotEmpty) {
+            throw const FormatException('Invalid sensor fields');
+          }
+          batch.insert('cardio_sensor_samples', row);
+          if (++count % 500 == 0) {
+            await batch.commit(noResult: true);
+            batch = txn.batch();
+          }
+        }
+        if (count % 500 != 0) await batch.commit(noResult: true);
+        if (manifest['schemaVersion'] == 11) {
+          await PlanningLabelMigration.apply(txn);
         }
       });
       await AppDatabase.instance.assertIntegrity(database: temporary);
@@ -526,15 +536,7 @@ class LocalBackupService {
   static bool isCompatibleSchema(Object? version, Object? revision) =>
       (version == DatabaseSchemaV2.schemaVersion &&
           revision == DatabaseSchemaV2.schemaRevision) ||
-      // v11 only added nullable duration_seconds to workout prescriptions.
-      // SQLite supplies NULL when the v10 row omits this field.
-      (version == 10 && revision == '2026-10-20.10') ||
-      (version == 9 && revision == '2026-10-20.9') ||
-      (version == 8 && revision == '2026-10-19.8') ||
-      (version == 7 && revision == '2026-10-19.7') ||
-      (version == 6 && revision == '2026-10-19.6') ||
-      (version == 5 && revision == '2026-10-16.5') ||
-      (version == 4 && revision == '2026-10-16.4');
+      (version == 11 && revision == DatabaseSchemaV2.previousRevision);
 
   static void _validateArchivePath(String value) {
     final normalized = value.replaceAll('\\', '/');

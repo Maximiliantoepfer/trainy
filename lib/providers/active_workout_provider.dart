@@ -6,10 +6,10 @@ import '../models/workout_entry.dart';
 import '../models/exercise.dart';
 import '../models/workout_plan.dart';
 import '../repositories/activity_repository.dart';
+import '../repositories/workout_planning_repository.dart';
 import '../utils/uuid_v4.dart';
 import '../services/exercise_database.dart';
 import '../services/strength_progression.dart';
-import '../services/workout_database.dart';
 
 /// Hält eine aktuell laufende Workout-Session unabhängig vom Screen am Leben.
 ///
@@ -22,7 +22,7 @@ class ActiveWorkoutProvider extends ChangeNotifier {
     Future<List<Workout>> Function()? loadWorkouts,
     Future<List<Exercise>> Function()? loadExercises,
   }) : _activityRepository = activityRepository ?? ActivityRepository(),
-       _loadWorkouts = loadWorkouts ?? WorkoutDatabase.instance.getAllWorkouts,
+       _loadWorkouts = loadWorkouts ?? WorkoutPlanningRepository().workouts,
        _loadExercises =
            loadExercises ?? ExerciseDatabase.instance.getAllExercises;
 
@@ -38,7 +38,6 @@ class ActiveWorkoutProvider extends ChangeNotifier {
   DateTime? _pausedAt;
   bool _isPaused = false;
   int? _sessionId;
-  int? _profileId;
   int? _workoutVariantId;
   String? _activitySessionId;
   String? canonicalProfileId;
@@ -118,8 +117,6 @@ class ActiveWorkoutProvider extends ChangeNotifier {
   List<Exercise> get exercises => _exercises;
   Map<int, List<Map<String, String>>> get setsByExercise => _setsByExercise;
   int? get sessionId => _sessionId;
-  int? get profileId => _profileId;
-  int? get workoutVariantId => _workoutVariantId;
   String? get activitySessionId => _activitySessionId;
   Object? get persistenceError => _persistenceError;
   bool get hasPendingWrites => _pendingWrites.isNotEmpty || _drainingWrites;
@@ -179,10 +176,6 @@ class ActiveWorkoutProvider extends ChangeNotifier {
       activitySessionId: snapshot.sessionId,
       sessionId: snapshot.selection['legacySessionId'] as int?,
       activityItemIds: itemIds,
-      profileId:
-          snapshot.profileId?.startsWith('legacy-profile:') == true
-              ? int.tryParse(snapshot.profileId!.split(':').last)
-              : null,
       startedAt: snapshot.startedAt,
       planExercisePool: allExercises,
       canonicalProfileId: snapshot.profileId,
@@ -250,7 +243,6 @@ class ActiveWorkoutProvider extends ChangeNotifier {
     required Workout workout,
     required List<Exercise> exercises,
     int? sessionId,
-    int? profileId,
     int? workoutVariantId,
     Map<int, int> groupSelections = const {},
     Map<int, int> slotSelections = const {},
@@ -275,7 +267,6 @@ class ActiveWorkoutProvider extends ChangeNotifier {
     _lastSetSecond.clear();
     _setsByExercise.clear();
     _sessionId = sessionId;
-    _profileId = profileId;
     _workoutVariantId = workoutVariantId;
     _activitySessionId = activitySessionId;
     this.canonicalProfileId = canonicalProfileId;
@@ -621,7 +612,6 @@ class ActiveWorkoutProvider extends ChangeNotifier {
     _lastSetSecond.clear();
     _setsByExercise.clear();
     _sessionId = null;
-    _profileId = null;
     _workoutVariantId = null;
     _activitySessionId = null;
     canonicalSetupId = null;

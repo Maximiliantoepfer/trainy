@@ -18,7 +18,6 @@ import '../services/cardio_training.dart';
 import '../services/database_service.dart';
 import '../services/training_program_schema.dart';
 import '../services/profile_readiness.dart';
-import '../services/planning_label_migration.dart';
 import '../utils/uuid_v4.dart';
 import 'training_profile_repository.dart';
 
@@ -27,8 +26,7 @@ class TrainingProgramRepository {
     : db = database ?? DatabaseService();
   final DatabaseService db;
   Future<void> initialize() => db.transaction((txn) async {
-    await TrainingProgramSchema.migrate(txn);
-    await PlanningLabelMigration.apply(txn);
+    await TrainingProgramSchema.ensurePlanState(txn);
     final rows = await txn.query('user_training_profile');
     final user =
         rows.isEmpty
@@ -2256,7 +2254,7 @@ class TrainingProgramRepository {
     final id =
             '${WorkoutPlanningRepository.occurrencePrefix}${UuidV4.generate()}',
         setupId = UuidV4.generate(),
-        localId = DateTime.now().microsecondsSinceEpoch;
+        localId = await WorkoutPlanningRepository.nextLocalWorkoutId(txn);
     final name =
         part == null
             ? original['name'] as String
@@ -2274,12 +2272,6 @@ class TrainingProgramRepository {
     )) {
       await txn.insert('workout_tags', {...tag, 'workout_id': id});
     }
-    await txn.insert('workouts', {
-      'id': localId,
-      'name': name,
-      'description': original['description'] ?? '',
-      'goalCodes': jsonEncode([original['primary_goal_code'] ?? 'strength']),
-    });
     await txn.insert('workout_variants_v2', {
       ...setup,
       'id': setupId,
@@ -2297,7 +2289,6 @@ class TrainingProgramRepository {
     ''',
       [setup['id']],
     );
-    var order = 0;
     for (final selection in selections) {
       final edits = editedGroups?[selection['workout_group_id']];
       final selected =
@@ -2393,18 +2384,6 @@ class TrainingProgramRepository {
             'workout_slot_id': slotId,
           });
         }
-        final exercise =
-            (await txn.query(
-              'exercise_items',
-              where: 'id=?',
-              whereArgs: [slot['exercise_id']],
-            )).single;
-        await txn.insert('exercises_in_workouts', {
-          'id': localId + ++order,
-          'workoutId': localId,
-          'exerciseId': exercise['legacy_local_id'],
-          'sort': order,
-        });
       }
     }
     return id;
@@ -2438,24 +2417,16 @@ class TrainingProgramRepository {
     if (!id.startsWith(WorkoutPlanningRepository.occurrencePrefix)) return;
     final unused = await txn.rawQuery(
       '''
-      SELECT legacy_local_id FROM workout_templates w WHERE w.id=?
+      SELECT 1 FROM workout_templates w WHERE w.id=?
         AND NOT EXISTS (SELECT 1 FROM strength_occurrence_parts WHERE workout_id=w.id)
         AND NOT EXISTS (SELECT 1 FROM plan_slot_overrides WHERE workout_id=w.id)
-        AND NOT EXISTS (SELECT 1 FROM training_plan_workouts WHERE workout_id=w.id)
         AND NOT EXISTS (SELECT 1 FROM training_programs WHERE instr(program_json,w.id)>0)
         AND NOT EXISTS (SELECT 1 FROM activity_sessions WHERE workout_id=w.id)
-        AND NOT EXISTS (SELECT 1 FROM workout_sessions WHERE workoutId=w.legacy_local_id)
+        AND NOT EXISTS (SELECT 1 FROM workout_entries WHERE workoutId=w.legacy_local_id)
     ''',
       [id],
     );
     if (unused.isEmpty) return;
-    final local = unused.single['legacy_local_id'];
-    await txn.delete(
-      'exercises_in_workouts',
-      where: 'workoutId=?',
-      whereArgs: [local],
-    );
-    await txn.delete('workouts', where: 'id=?', whereArgs: [local]);
     await txn.delete('workout_templates', where: 'id=?', whereArgs: [id]);
   }
 

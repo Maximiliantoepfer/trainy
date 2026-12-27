@@ -63,21 +63,15 @@ void main() {
     expect(await database.rawQuery('PRAGMA foreign_key_check'), isEmpty);
   });
 
-  test('legacy profile migration is idempotent and keeps stable IDs', () async {
-    await database.insert('training_profiles', {
-      'id': 42,
-      'name': 'My old profile',
-      'equipmentCodesJson': '["bodyweight","dumbbells"]',
-      'isArchived': 0,
-      'sort': 0,
-    });
-    expect(await repository.migrateLegacyProfiles(), 1);
-    expect(await repository.migrateLegacyProfiles(), 0);
-
-    final profile = (await repository.profiles()).single;
-    expect(profile.id, 'legacy-profile:42');
-    expect(profile.equipmentCodes, {'bodyweight', 'dumbbell'});
-    expect(await repository.selectedProfileId(), profile.id);
+  test('training locations only use the current profile tables', () async {
+    expect(
+      await database.rawQuery(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='training_profiles'",
+      ),
+      isEmpty,
+    );
+    expect(await repository.profiles(), isEmpty);
+    expect(await repository.selectedProfileId(), isNull);
   });
 
   test('rejects unknown equipment without partial writes', () async {

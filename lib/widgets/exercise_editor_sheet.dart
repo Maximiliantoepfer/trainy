@@ -12,10 +12,46 @@ import '../providers/cloud_sync_provider.dart';
 import '../utils/goal_utils.dart';
 import '../utils/utils.dart';
 import '../utils/exercise_localization.dart';
+import '../services/exercise_database.dart';
 import '../services/exercise_image_service.dart';
 import '../l10n/l10n.dart';
 import 'exercise_editor_form.dart';
 import 'local_save_dialog.dart';
+
+/// Manual merges and catalog suggestions share the same collision check.
+Future<bool> tryMergeExercises(
+  BuildContext context,
+  Future<void> Function() merge,
+) async {
+  try {
+    await merge();
+    return true;
+  } on ExerciseMergeConflict catch (conflict) {
+    if (!context.mounted) return false;
+    final german = Localizations.localeOf(context).languageCode == 'de';
+    await showDialog<void>(
+      context: context,
+      builder:
+          (dialog) => AlertDialog(
+            title: Text(
+              german ? 'Übungen bleiben getrennt' : 'Exercises kept separate',
+            ),
+            content: Text(
+              german
+                  ? '„${conflict.workoutName}“ enthält beide Übungen. Entferne dort zuerst eine davon, damit ihre Sätze getrennt bleiben.'
+                  : '“${conflict.workoutName}” contains both exercises. Remove one from that workout first to keep their sets separate.',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dialog),
+                child: Text(dialog.l10n.ok),
+              ),
+            ],
+          ),
+    );
+    return false;
+  }
+}
 
 @immutable
 class ExerciseEditorOutcome {
@@ -674,8 +710,11 @@ class _MergeManagementSheetState extends State<_MergeManagementSheet> {
 
     if (confirmed != true || !mounted) return;
 
-    // Merge: source wird gelöscht, aktuelle Übung ist target
-    await provider.mergeExercise(source.id, widget.exercise.id);
+    final merged = await tryMergeExercises(
+      context,
+      () => provider.mergeExercise(source.id, widget.exercise.id),
+    );
+    if (!merged) return;
     try {
       cloud.scheduleBackupSoon();
     } catch (_) {}

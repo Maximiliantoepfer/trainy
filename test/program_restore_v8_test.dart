@@ -12,27 +12,10 @@ import 'package:trainy/services/app_database.dart';
 import 'package:trainy/services/database_schema_v2.dart';
 import 'package:trainy/services/local_backup_service.dart';
 
-import 'support/backup_fixture.dart';
-
-// Commit 7621209 shipped these same prescription rows without duration_seconds.
-Future<File> _v10Archive(
-  Directory directory,
-  LocalBackupService service,
-) async {
-  final data = await backupData(service);
-  const revision = '2026-10-20.10';
-  data['schemaVersion'] = 10;
-  data['schemaRevision'] = revision;
-  for (final row in data['tables']['workout_slot_prescriptions']) {
-    (row as Map).remove('duration_seconds');
-  }
-  return format2Fixture(directory, data);
-}
-
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   test(
-    'schema 10 backup, restart, current backup and cold start preserve one fixed appointment',
+    'restoring a plan and restarting preserve the draft and one fixed appointment',
     () async {
       sqfliteFfiInit();
       databaseFactory = databaseFactoryFfi;
@@ -100,7 +83,7 @@ void main() {
           'step': 2,
           'program': source.toJson(),
         });
-        final archive = await _v10Archive(directory, backup);
+        final archive = await backup.exportZipFile(includeImages: false);
         await programs.clearDraft('plan:new');
         await backup.restoreZipFile(archive);
         await programs.initialize();
@@ -112,7 +95,6 @@ void main() {
         expect(slot.prescription!.sets, 3);
         expect(slot.prescription!.restSeconds, 100);
         expect(slot.prescription!.durationSeconds, isNull);
-        expect(LocalBackupService.isCompatibleSchema(10, 'unknown'), isFalse);
         final choices = await programs.carryOverOptions(source);
         expect(choices, hasLength(2));
         final next = TrainingProgram(

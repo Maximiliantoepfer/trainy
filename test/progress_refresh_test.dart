@@ -552,7 +552,14 @@ void main() {
         final progress = ProgressProvider();
         try {
           final db = await AppDatabase.instance.database;
-          await db.insert('workouts', {'id': 1, 'name': 'Template'});
+          await db.insert('workout_templates', {
+            'id': 'hidden-template',
+            'legacy_local_id': 1,
+            'name': 'Template',
+            'is_archived': 1,
+            'created_at_utc': 1,
+            'updated_at_utc': 1,
+          });
           await db.insert('exercises', {
             'id': 1,
             'name': 'Squat',
@@ -564,6 +571,7 @@ void main() {
           for (final stamp in [3, 4]) {
             await db.insert('activity_sessions', {
               'id': 'activity-$stamp',
+              'workout_id': 'hidden-template',
               'source_local_id': '1',
               'name_snapshot': 'Copy $stamp',
               'started_at_utc': stamp,

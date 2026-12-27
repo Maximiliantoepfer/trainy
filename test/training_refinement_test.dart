@@ -458,25 +458,23 @@ void main() {
         expect(restored.map((e) => calendarDays(e.date, monday)), [1, 8, 17]);
       },
     );
-    test('schema 8 upgrade is additive and idempotent', () async {
-      final (p, setup, entry) = await fixture();
-      for (final table in [
-        'strength_session_links',
-        'strength_occurrence_parts',
-        'workout_slot_prescriptions',
-      ]) {
-        await db.execute('DROP TABLE $table');
-      }
-      await DatabaseSchemaV2.upgrade(db, 8, 9);
-      await DatabaseSchemaV2.upgrade(db, 8, 9);
-      expect((await programs.plans()).single.id, p.id);
-      expect(
-        (await workouts.setupsForWorkout(entry.workoutId!)).single.id,
-        setup.id,
-      );
-      expect((await db.query('exercises')).length, 4);
-      expect(await db.query('strength_occurrence_parts'), isEmpty);
-    });
+    test(
+      'reopening a current plan preserves workout data without schema writes',
+      () async {
+        final (p, setup, entry) = await fixture();
+        final version = await db.rawQuery('PRAGMA schema_version');
+        await programs.initialize();
+        await programs.initialize();
+        expect(await db.rawQuery('PRAGMA schema_version'), version);
+        expect((await programs.plans()).single.id, p.id);
+        expect(
+          (await workouts.setupsForWorkout(entry.workoutId!)).single.id,
+          setup.id,
+        );
+        expect((await db.query('exercises')).length, 4);
+        expect(await db.query('strength_occurrence_parts'), isEmpty);
+      },
+    );
     test(
       'editing a started slot preserves history and only changes future recurrences',
       () async {

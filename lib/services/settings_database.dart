@@ -30,15 +30,7 @@ class SettingsDatabase {
     }
   }
 
-  Future<void> setWeeklyGoal(int value) async {
-    final db = await _db;
-    await db.update(
-      'user_settings',
-      {'weekly_goal': value},
-      where: 'id = ?',
-      whereArgs: [0],
-    );
-  }
+  Future<void> setWeeklyGoal(int value) => _update('weekly_goal', value);
 
   // --- Cloud Sync Flags ---
   Future<String?> backupOwner() async =>
@@ -77,125 +69,40 @@ class SettingsDatabase {
     await preferences.setInt(lastSyncPreferenceKey, tsMillis);
   }
 
-  // ----- Training Days -----
-  Future<String> getTrainingDays() async {
-    final db = await _db;
-    try {
-      final r = await db.query(
-        'user_settings',
-        columns: ['training_days'],
-        limit: 1,
-      );
-      if (r.isNotEmpty) {
-        return (r.first['training_days'] ?? '') as String;
-      }
-      return '';
-    } catch (_) {
-      return '';
-    }
-  }
+  Future<String> getTrainingDays() => _textSetting('training_days');
 
-  Future<void> setTrainingDays(String value) async {
-    final db = await _db;
-    try {
-      await db.update(
-        'user_settings',
-        {'training_days': value},
-        where: 'id = ?',
-        whereArgs: [0],
-      );
-    } catch (e) {
-      try {
-        await db.execute(
-          "ALTER TABLE user_settings ADD COLUMN training_days TEXT NOT NULL DEFAULT ''",
-        );
-      } catch (_) {}
-      await db.update(
-        'user_settings',
-        {'training_days': value},
-        where: 'id = ?',
-        whereArgs: [0],
-      );
-    }
-  }
+  Future<void> setTrainingDays(String value) => _update('training_days', value);
 
-  // ----- Insights Order -----
-  Future<String> getInsightsOrder() async {
-    final db = await _db;
-    try {
-      final r = await db.query(
-        'user_settings',
-        columns: ['insights_order'],
-        limit: 1,
-      );
-      if (r.isNotEmpty) {
-        return (r.first['insights_order'] ?? '') as String;
-      }
-      return '';
-    } catch (_) {
-      return '';
-    }
-  }
+  Future<String> getInsightsOrder() => _textSetting('insights_order');
 
-  Future<void> setInsightsOrder(String value) async {
-    final db = await _db;
-    try {
-      await db.update(
-        'user_settings',
-        {'insights_order': value},
-        where: 'id = ?',
-        whereArgs: [0],
-      );
-    } catch (e) {
-      try {
-        await db.execute(
-          "ALTER TABLE user_settings ADD COLUMN insights_order TEXT NOT NULL DEFAULT ''",
-        );
-      } catch (_) {}
-      await db.update(
-        'user_settings',
-        {'insights_order': value},
-        where: 'id = ?',
-        whereArgs: [0],
-      );
-    }
-  }
+  Future<void> setInsightsOrder(String value) =>
+      _update('insights_order', value);
 
-  // ----- Onboarding Flag -----
   Future<bool> getOnboardingDone() async {
     final db = await _db;
     final rows = await db.query(
       'user_settings',
       columns: ['onboarding_done'],
-      where: 'id=?',
-      whereArgs: [0],
-      limit: 1,
+      where: 'id = 0',
     );
     return rows.firstOrNull?['onboarding_done'] == 1;
   }
 
-  Future<void> setOnboardingDone(bool done) async {
+  Future<void> setOnboardingDone(bool done) =>
+      _update('onboarding_done', done ? 1 : 0);
+
+  Future<String> _textSetting(String column) async {
     final db = await _db;
-    try {
-      await db.update(
-        'user_settings',
-        {'onboarding_done': done ? 1 : 0},
-        where: 'id = ?',
-        whereArgs: [0],
-      );
-    } catch (e) {
-      // add column if missing, then retry once
-      try {
-        await db.execute(
-          'ALTER TABLE user_settings ADD COLUMN onboarding_done INTEGER NOT NULL DEFAULT 0',
-        );
-      } catch (_) {}
-      await db.update(
-        'user_settings',
-        {'onboarding_done': done ? 1 : 0},
-        where: 'id = ?',
-        whereArgs: [0],
-      );
-    }
+    final rows = await db.query(
+      'user_settings',
+      columns: [column],
+      where: 'id = 0',
+    );
+    return rows.firstOrNull?[column] as String? ?? '';
+  }
+
+  Future<void> _update(String column, Object value) async {
+    final db = await _db;
+    await db.update('user_settings', {column: value}, where: 'id = 0');
   }
 }

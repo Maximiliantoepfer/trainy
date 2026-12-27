@@ -1,5 +1,4 @@
 import 'dart:convert';
-import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:trainy/models/cardio.dart';
@@ -10,7 +9,6 @@ import 'package:trainy/services/cardio_health_service.dart';
 import 'package:trainy/services/database_schema_v2.dart';
 import 'package:trainy/services/database_service.dart';
 import 'package:trainy/services/local_backup_service.dart';
-import 'package:trainy/services/cardio_schema.dart';
 
 import 'support/confirmed_profiles.dart';
 
@@ -217,76 +215,17 @@ void main() {
       isFalse,
     );
   });
-  test('schema 6 backup compatibility stays explicit', () {
-    expect(LocalBackupService.isCompatibleSchema(6, '2026-10-19.6'), isTrue);
-    expect(LocalBackupService.isCompatibleSchema(7, 'unknown'), isFalse);
+  test('a backup needs a supported schema and its exact revision', () {
+    expect(LocalBackupService.isCompatibleSchema(6, '2026-10-19.6'), isFalse);
+    expect(LocalBackupService.isCompatibleSchema(11, 'unknown'), isFalse);
+    expect(
+      LocalBackupService.isCompatibleSchema(
+        11,
+        DatabaseSchemaV2.previousRevision,
+      ),
+      isTrue,
+    );
   });
-
-  test(
-    'schema 6 upgrades in place without deleting an existing workout',
-    () async {
-      sqfliteFfiInit();
-      final directory = await Directory.systemTemp.createTemp(
-        'trainy-cardio-migration-test-',
-      );
-      final file = '${directory.path}/migration.db';
-      Database? db;
-      try {
-        db = await databaseFactoryFfi.openDatabase(
-          file,
-          options: OpenDatabaseOptions(
-            version: 6,
-            onCreate: (db, _) async {
-              await DatabaseSchemaV2.create(db);
-              for (final table in CardioSchema.tables) {
-                await db.execute('DROP TABLE $table');
-              }
-              await db.update(
-                'app_meta',
-                {'value': '6'},
-                where: 'key = ?',
-                whereArgs: ['schema_version'],
-              );
-              await db.insert('workout_templates', {
-                'id': 'existing-strength',
-                'name': 'Preserved strength',
-                'created_at_utc': 1,
-                'updated_at_utc': 1,
-              });
-            },
-          ),
-        );
-        await db.close();
-        db = await databaseFactoryFfi.openDatabase(
-          file,
-          options: OpenDatabaseOptions(
-            version: 7,
-            onConfigure: (db) => db.execute('PRAGMA foreign_keys = ON'),
-            onUpgrade: DatabaseSchemaV2.upgrade,
-          ),
-        );
-        expect(
-          (await db.query('workout_templates')).single['name'],
-          'Preserved strength',
-        );
-        for (final table in CardioSchema.tables) {
-          expect(await db.query(table), isEmpty);
-        }
-        expect(await db.rawQuery('PRAGMA foreign_key_check'), isEmpty);
-        expect(
-          (await db.query(
-            'app_meta',
-            where: 'key = ?',
-            whereArgs: ['schema_version'],
-          )).single['value'],
-          '${DatabaseSchemaV2.schemaVersion}',
-        );
-      } finally {
-        await db?.close();
-        await directory.delete(recursive: true);
-      }
-    },
-  );
 
   group('local repository', () {
     late Database database;
@@ -313,7 +252,9 @@ void main() {
         await repo.saveWorkout(w);
         expect((await repo.workouts()).single.toJson(), w.toJson());
         expect((await repo.profile()).toJson(), profile.toJson());
-        expect(await database.query('workouts'), isEmpty);
+        final template = (await database.query('workout_templates')).single;
+        expect(template['id'], w.id);
+        expect(template['legacy_local_id'], isNull);
         expect(await database.rawQuery('PRAGMA foreign_key_check'), isEmpty);
       },
     );

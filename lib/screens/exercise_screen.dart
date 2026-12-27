@@ -859,10 +859,13 @@ class _ExerciseScreenState extends State<ExerciseScreen>
                         ),
                         FilledButton(
                           onPressed: () async {
-                            await provider.acceptCatalogDuplicateSuggestion(
-                              suggestion,
+                            final merged = await tryMergeExercises(
+                              sheetContext,
+                              () => provider.acceptCatalogDuplicateSuggestion(
+                                suggestion,
+                              ),
                             );
-                            if (sheetContext.mounted) {
+                            if (merged && sheetContext.mounted) {
                               Navigator.pop(sheetContext);
                             }
                           },

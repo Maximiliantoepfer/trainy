@@ -7,18 +7,25 @@ import '../models/workout.dart';
 import '../models/workout_planning.dart';
 import '../models/strength_plan.dart';
 import '../services/catalog_repository.dart';
-import '../services/database_schema_v2.dart';
 import '../services/database_service.dart';
 import '../utils/uuid_v4.dart';
 
-/// The only writer for workout templates, setups and the recurring weekly
-/// schedule.  The integer tables are maintained solely as a short-term
-/// runtime facade for the already-shipped workout runner.
+/// Stores workout templates, setups and the recurring weekly schedule.
 class WorkoutPlanningRepository {
   WorkoutPlanningRepository({DatabaseService? database})
     : _database = database ?? DatabaseService();
 
   final DatabaseService _database;
+
+  /// Keep the integer ID used by history stable without a second workout row.
+  /// Allocate while holding the same transaction as the template insert.
+  static Future<int> nextLocalWorkoutId(DatabaseExecutor txn) async {
+    final rows = await txn.rawQuery(
+      'SELECT MAX(?, COALESCE(MAX(legacy_local_id), 0) + 1) FROM workout_templates',
+      [DateTime.now().microsecondsSinceEpoch],
+    );
+    return Sqflite.firstIntValue(rows)!;
+  }
 
   // Snapshots are launchable in a plan, never editable library templates.
   static const occurrencePrefix = 'occurrence:';
@@ -114,11 +121,7 @@ class WorkoutPlanningRepository {
       }
       final templateId = exists ? UuidV4.generate() : workout.id;
       bindings[workout.slotId] = templateId;
-      final localId = await txn.insert('workouts', {
-        'name': workout.name,
-        'description': '',
-        'goalCodes': jsonEncode(['strength']),
-      });
+      final localId = await nextLocalWorkoutId(txn);
       await txn.insert('workout_templates', {
         'id': templateId,
         'legacy_local_id': localId,
@@ -235,13 +238,6 @@ class WorkoutPlanningRepository {
               'duration_seconds': p.durationSeconds,
               'source': p.source,
             });
-            if (vi == 0) {
-              await txn.insert('exercises_in_workouts', {
-                'workoutId': localId,
-                'exerciseId': exerciseLocalId,
-                'sort': i,
-              });
-            }
           }
         }
       }
@@ -307,9 +303,8 @@ class WorkoutPlanningRepository {
     }
     final canonicalId = draft.creationId ?? UuidV4.generate();
     final setupId = UuidV4.generate();
-    final localId = DateTime.now().microsecondsSinceEpoch;
     final now = DateTime.now().toUtc().millisecondsSinceEpoch;
-    final created = await _database.transaction((txn) async {
+    final localId = await _database.transaction<int?>((txn) async {
       if (draft.profileId == null) {
         throw ArgumentError('An active profile is required.');
       }
@@ -324,7 +319,8 @@ class WorkoutPlanningRepository {
         where: 'id = ?',
         whereArgs: [canonicalId],
       );
-      if (previous.isNotEmpty) return false;
+      if (previous.isNotEmpty) return null;
+      final localId = await nextLocalWorkoutId(txn);
       await txn.insert('workout_templates', {
         'id': canonicalId,
         'legacy_local_id': localId,
@@ -336,12 +332,6 @@ class WorkoutPlanningRepository {
         'updated_at_utc': now,
       });
       await _replaceWorkoutTags(txn, canonicalId, draft.primaryGoal);
-      await txn.insert('workouts', {
-        'id': localId,
-        'name': cleanName,
-        'description': draft.description.trim(),
-        'goalCodes': jsonEncode(draft.primaryGoal.statisticTags),
-      });
       await txn.insert('workout_variants_v2', {
         'id': setupId,
         'workout_id': canonicalId,
@@ -418,16 +408,10 @@ class WorkoutPlanningRepository {
             'source': prescription.source,
           });
         }
-        await txn.insert('exercises_in_workouts', {
-          'id': localId + index + 1,
-          'workoutId': localId,
-          'exerciseId': draft.exerciseIds[index],
-          'sort': index,
-        }, conflictAlgorithm: ConflictAlgorithm.replace);
       }
-      return true;
+      return localId;
     });
-    if (!created) {
+    if (localId == null) {
       return (await workouts()).firstWhere((w) => w.canonicalId == canonicalId);
     }
     return Workout(
@@ -480,35 +464,17 @@ class WorkoutPlanningRepository {
         whereArgs: [workout.canonicalId],
       );
       await _replaceWorkoutTags(txn, workout.canonicalId, nextGoal);
-      await txn.update(
-        'workouts',
-        {
-          'name': cleanName,
-          if (description != null) 'description': description.trim(),
-          'goalCodes': jsonEncode(nextGoal.statisticTags),
-        },
-        where: 'id = ?',
-        whereArgs: [workout.id],
-      );
     });
   }
 
   Future<void> archiveWorkout(Workout workout) async {
     final now = DateTime.now().toUtc().millisecondsSinceEpoch;
-    await _database.transaction((txn) async {
-      await txn.update(
-        'workout_templates',
-        {'is_archived': 1, 'updated_at_utc': now},
-        where: 'id = ?',
-        whereArgs: [workout.canonicalId],
-      );
-      await txn.update(
-        'workouts',
-        {'isArchived': 1},
-        where: 'id = ?',
-        whereArgs: [workout.id],
-      );
-    });
+    await _database.update(
+      'workout_templates',
+      {'is_archived': 1, 'updated_at_utc': now},
+      where: 'id = ?',
+      whereArgs: [workout.canonicalId],
+    );
   }
 
   Future<List<WorkoutSetup>> setupsForWorkout(String workoutId) async {
@@ -720,92 +686,6 @@ class WorkoutPlanningRepository {
     });
   }
 
-  Future<void> replaceSetupExercises({
-    required String setupId,
-    required List<int> exerciseIds,
-  }) async {
-    await _database.transaction((txn) async {
-      final selected = await txn.query(
-        'workout_variant_group_selections_v2',
-        columns: const ['workout_group_id', 'group_variant_id'],
-        where: 'workout_variant_id = ?',
-        whereArgs: [setupId],
-        orderBy: '''
-          CASE (SELECT group_kind FROM workout_groups_v2 group_row
-            WHERE group_row.id = workout_group_id)
-            WHEN 'core' THEN 0 ELSE 1 END,
-          workout_group_id ASC''',
-        limit: 1,
-      );
-      if (selected.isEmpty) throw StateError('Setup has no exercise group.');
-      final groupVariantId = selected.single['group_variant_id'] as String;
-      await txn.delete(
-        'workout_slots_v2',
-        where: 'group_variant_id = ?',
-        whereArgs: [groupVariantId],
-      );
-      final now = DateTime.now().toUtc().millisecondsSinceEpoch;
-      for (var index = 0; index < exerciseIds.length; index++) {
-        final canonicalId = await ensureCanonicalExercise(
-          txn,
-          exerciseIds[index],
-          now,
-        );
-        if (canonicalId == null) continue;
-        await txn.insert('workout_slots_v2', {
-          'id': UuidV4.generate(),
-          'group_variant_id': groupVariantId,
-          'exercise_id': canonicalId,
-          'slot_kind': 'core',
-          'sort_order': index,
-        });
-      }
-      final workoutRows = await txn.query(
-        'workout_variants_v2',
-        columns: const ['workout_id'],
-        where: 'id = ?',
-        whereArgs: [setupId],
-        limit: 1,
-      );
-      final workoutId = workoutRows.single['workout_id'] as String;
-      final localRows = await txn.query(
-        'workout_templates',
-        columns: const ['legacy_local_id'],
-        where: 'id = ?',
-        whereArgs: [workoutId],
-        limit: 1,
-      );
-      final localWorkoutId = localRows.single['legacy_local_id'] as int?;
-      if (localWorkoutId != null) {
-        await txn.delete(
-          'exercises_in_workouts',
-          where: 'workoutId = ?',
-          whereArgs: [localWorkoutId],
-        );
-        for (var index = 0; index < exerciseIds.length; index++) {
-          await txn.insert('exercises_in_workouts', {
-            'id': localWorkoutId + index + 1,
-            'workoutId': localWorkoutId,
-            'exerciseId': exerciseIds[index],
-            'sort': index,
-          }, conflictAlgorithm: ConflictAlgorithm.replace);
-        }
-      }
-    });
-  }
-
-  Future<void> replaceDefaultExercises({
-    required String workoutId,
-    required List<int> exerciseIds,
-  }) async {
-    final setups = await setupsForWorkout(workoutId);
-    if (setups.isEmpty) throw StateError('Workout has no setup.');
-    await replaceSetupExercises(
-      setupId: setups.first.id,
-      exerciseIds: exerciseIds,
-    );
-  }
-
   /// Appends rather than replaces: selection in the mobile picker must not
   /// silently erase a setup that already contains exercises.
   Future<void> addExercisesToCore({
@@ -851,12 +731,15 @@ class WorkoutPlanningRepository {
       for (final localId in ids) {
         final canonicalId = await ensureCanonicalExercise(txn, localId, now);
         if (canonicalId == null) continue;
-        final duplicate = await txn.query(
-          'workout_slots_v2',
-          columns: const ['id'],
-          where: 'group_variant_id = ? AND exercise_id = ?',
-          whereArgs: [groupVariantId, canonicalId],
-          limit: 1,
+        final duplicate = await txn.rawQuery(
+          '''
+          $_resolvedExercises
+          SELECT 1 FROM workout_templates w
+          JOIN workout_variants_v2 setup ON setup.workout_id = w.id
+          $_selectedSlots
+          WHERE setup.id = ? AND item.legacy_local_id = ? LIMIT 1
+          ''',
+          [setupId, localId],
         );
         if (duplicate.isNotEmpty) continue;
         final slotId = UuidV4.generate();
@@ -907,46 +790,6 @@ class WorkoutPlanningRepository {
         where: 'id = ?',
         whereArgs: [setupId],
       );
-    });
-  }
-
-  Future<void> replaceWorkoutDays({
-    required String workoutId,
-    required Set<int> weekdays,
-  }) async {
-    if (weekdays.any((day) => day < 1 || day > 7)) {
-      throw ArgumentError.value(weekdays, 'weekdays');
-    }
-    await _database.transaction((txn) async {
-      final existing = await txn.query(
-        'workout_weekly_schedule',
-        columns: const ['id', 'weekday'],
-        where: 'workout_id = ?',
-        whereArgs: [workoutId],
-      );
-      for (final row in existing) {
-        final day = (row['weekday'] as num).toInt();
-        if (!weekdays.contains(day)) {
-          await txn.delete(
-            'workout_weekly_schedule',
-            where: 'id = ?',
-            whereArgs: [row['id']],
-          );
-        }
-      }
-      for (final day in weekdays) {
-        final exists = existing.any(
-          (row) => (row['weekday'] as num).toInt() == day,
-        );
-        if (exists) continue;
-        final rows = await _dayRows(txn, day);
-        await txn.insert('workout_weekly_schedule', {
-          'id': UuidV4.generate(),
-          'workout_id': workoutId,
-          'weekday': day,
-          'sort_order': rows.length,
-        });
-      }
     });
   }
 
@@ -1020,7 +863,7 @@ class WorkoutPlanningRepository {
           );
         }
       }
-      await DatabaseSchemaV2.normalizeWorkoutGroupOrder(txn);
+      await _orderGroups(txn, workoutId);
     });
   }
 
@@ -1045,33 +888,6 @@ class WorkoutPlanningRepository {
       await _moveSlotsToVariant(
         txn,
         slotIds: [slotId],
-        targetGroupVariantId: selection.single['group_variant_id'] as String,
-        targetIndex: targetIndex,
-      );
-    });
-  }
-
-  Future<void> moveSlotsToGroup({
-    required String setupId,
-    required Iterable<String> slotIds,
-    required String targetGroupId,
-    int? targetIndex,
-  }) async {
-    final values = slotIds.toSet().toList(growable: false);
-    if (values.isEmpty) return;
-    await _database.transaction((txn) async {
-      await _assertSetupSlots(txn, setupId, values);
-      final selection = await txn.query(
-        'workout_variant_group_selections_v2',
-        columns: const ['group_variant_id'],
-        where: 'workout_variant_id = ? AND workout_group_id = ?',
-        whereArgs: [setupId, targetGroupId],
-        limit: 1,
-      );
-      if (selection.isEmpty) throw StateError('Target group is unavailable.');
-      await _moveSlotsToVariant(
-        txn,
-        slotIds: values,
         targetGroupVariantId: selection.single['group_variant_id'] as String,
         targetIndex: targetIndex,
       );
@@ -1118,30 +934,56 @@ class WorkoutPlanningRepository {
   }
 
   Future<void> reorderGroups(String workoutId, List<String> orderedGroupIds) =>
-      _database.transaction((txn) async {
-        final middle = await txn.query(
-          'workout_groups_v2',
-          where: "workout_id = ? AND group_kind NOT IN ('warmup','cooldown')",
-          whereArgs: [workoutId],
-        );
-        final expected = middle.map((row) => row['id'] as String).toSet();
-        if (orderedGroupIds.length != expected.length ||
-            orderedGroupIds.toSet().length != expected.length ||
-            !expected.containsAll(orderedGroupIds)) {
-          throw ArgumentError(
-            'Group order must contain every middle group exactly once.',
-          );
-        }
-        for (var i = 0; i < orderedGroupIds.length; i++) {
-          await txn.update(
-            'workout_groups_v2',
-            {'sort_order': i},
-            where: 'id = ?',
-            whereArgs: [orderedGroupIds[i]],
-          );
-        }
-        await DatabaseSchemaV2.normalizeWorkoutGroupOrder(txn);
-      });
+      _database.transaction(
+        (txn) => _orderGroups(txn, workoutId, orderedGroupIds),
+      );
+
+  // Only the middle groups can be reordered. When inserting a new group,
+  // keep their existing order and place the cooldown after the new group.
+  static Future<void> _orderGroups(
+    DatabaseExecutor db,
+    String workoutId, [
+    List<String>? requested,
+  ]) async {
+    final groups = await db.query(
+      'workout_groups_v2',
+      columns: ['id', 'group_kind', 'sort_order'],
+      where: 'workout_id = ?',
+      whereArgs: [workoutId],
+      orderBy: 'sort_order, id',
+    );
+    final warmup = <String>[], middle = <String>[], cooldown = <String>[];
+    final positions = <String, int>{};
+    for (final group in groups) {
+      final id = group['id'] as String;
+      positions[id] = group['sort_order'] as int;
+      final section = switch (group['group_kind']) {
+        'warmup' => warmup,
+        'cooldown' => cooldown,
+        _ => middle,
+      };
+      section.add(id);
+    }
+    if (requested != null &&
+        (requested.length != middle.length ||
+            !requested.toSet().containsAll(middle))) {
+      throw ArgumentError(
+        'Group order must contain every middle group exactly once.',
+      );
+    }
+    final ids = [...warmup, ...(requested ?? middle), ...cooldown];
+    final batch = db.batch();
+    for (var i = 0; i < ids.length; i++) {
+      if (positions[ids[i]] == i) continue;
+      batch.update(
+        'workout_groups_v2',
+        {'sort_order': i},
+        where: 'id = ?',
+        whereArgs: [ids[i]],
+      );
+    }
+    if (batch.length > 0) await batch.commit(noResult: true);
+  }
 
   static Future<void> _assertSetupSlots(
     DatabaseExecutor db,
@@ -1158,32 +1000,6 @@ class WorkoutPlanningRepository {
     if (rows.length != ids.toSet().length) {
       throw StateError('Selection does not belong to this setup.');
     }
-  }
-
-  Future<void> addSlotAlternative({
-    required String slotId,
-    required int localExerciseId,
-    String? profileId,
-  }) async {
-    await _database.transaction((txn) async {
-      final exerciseId = await ensureCanonicalExercise(
-        txn,
-        localExerciseId,
-        DateTime.now().toUtc().millisecondsSinceEpoch,
-      );
-      if (exerciseId == null) throw StateError('Exercise no longer exists.');
-      final count = await txn.rawQuery(
-        'SELECT COUNT(*) AS count FROM workout_slot_alternatives_v2 WHERE workout_slot_id = ?',
-        [slotId],
-      );
-      await txn.insert('workout_slot_alternatives_v2', {
-        'id': UuidV4.generate(),
-        'workout_slot_id': slotId,
-        'exercise_id': exerciseId,
-        'profile_id': profileId,
-        'sort_order': (count.single['count'] as num).toInt(),
-      });
-    });
   }
 
   Future<List<WeeklyWorkoutPlacement>> weeklyPlacements() async {
@@ -1229,25 +1045,6 @@ class WorkoutPlanningRepository {
         'workout_id': workoutId,
       });
       await _writeDayRows(txn, weekday, rows);
-    });
-  }
-
-  Future<void> removePlacement(String placementId) async {
-    await _database.transaction((txn) async {
-      final current = await txn.query(
-        'workout_weekly_schedule',
-        where: 'id = ?',
-        whereArgs: [placementId],
-        limit: 1,
-      );
-      if (current.isEmpty) return;
-      final weekday = (current.single['weekday'] as num).toInt();
-      await txn.delete(
-        'workout_weekly_schedule',
-        where: 'id = ?',
-        whereArgs: [placementId],
-      );
-      await _writeDayRows(txn, weekday, await _dayRows(txn, weekday));
     });
   }
 
@@ -1328,16 +1125,28 @@ class WorkoutPlanningRepository {
     );
   }
 
-  // The list needs only the default setup's ordered IDs. Keep this projection
-  // in sync with setupsForWorkout and its fallback for older unselected groups.
-  Future<Map<String, List<int>>> _defaultExerciseIds() async {
-    final rows = await _database.rawQuery('''
-      SELECT g.workout_id, item.legacy_local_id
-      FROM workout_templates w
-      JOIN workout_variants_v2 setup ON setup.id = (
-        SELECT v.id FROM workout_variants_v2 v WHERE v.workout_id = w.id
-        ORDER BY v.is_default DESC, v.sort_order, v.name COLLATE NOCASE LIMIT 1
+  // Resolve each chain of active merges backwards from its final target.
+  // The canonical slot ID remains unchanged so that undo restores the original
+  // exercise without rewriting a template or completed activity.
+  static const _resolvedExercises = '''
+    WITH RECURSIVE redirects(source, target) AS (
+      SELECT r.sourceExerciseId, r.targetExerciseId
+      FROM exercise_redirects r
+      WHERE r.undoneAt IS NULL AND NOT EXISTS (
+        SELECT 1 FROM exercise_redirects n
+        WHERE n.sourceExerciseId = r.targetExerciseId AND n.undoneAt IS NULL
       )
+      UNION ALL
+      SELECT r.sourceExerciseId, chain.target
+      FROM exercise_redirects r JOIN redirects chain ON r.targetExerciseId = chain.source
+      WHERE r.undoneAt IS NULL
+    ), resolved_exercises AS (
+      SELECT i.id, COALESCE(r.target, i.legacy_local_id) AS legacy_local_id
+      FROM exercise_items i LEFT JOIN redirects r ON r.source = i.legacy_local_id
+    )
+    ''';
+
+  static const _selectedSlots = '''
       JOIN workout_groups_v2 g ON g.workout_id = w.id
       LEFT JOIN workout_variant_group_selections_v2 selected
         ON selected.workout_variant_id = setup.id AND selected.workout_group_id = g.id
@@ -1347,20 +1156,58 @@ class WorkoutPlanningRepository {
           ORDER BY v.sort_order, v.name COLLATE NOCASE LIMIT 1
         )
       )
-      JOIN exercise_items item ON item.id = slot.exercise_id
+      JOIN resolved_exercises item ON item.id = slot.exercise_id
+      ''';
+
+  /// A set is keyed by its local exercise ID. Never merge two independent
+  /// slots into one ID within the same setup, even through an older redirect.
+  static Future<String?> mergeConflict(
+    DatabaseExecutor txn,
+    int sourceId,
+    int targetId,
+  ) async {
+    final rows = await txn.rawQuery(
+      '''
+      $_resolvedExercises
+      SELECT w.name
+      FROM workout_templates w
+      JOIN workout_variants_v2 setup ON setup.workout_id = w.id
+      $_selectedSlots
+      WHERE w.is_archived = 0 AND item.legacy_local_id IN (?, ?)
+      GROUP BY setup.id
+      HAVING COUNT(DISTINCT item.legacy_local_id) = 2
+      ORDER BY w.name LIMIT 1
+      ''',
+      [sourceId, targetId],
+    );
+    return rows.isEmpty ? null : rows.single['name'] as String;
+  }
+
+  // The list needs only the default setup's ordered IDs. Keep this projection
+  // in sync with setupsForWorkout and its fallback for older unselected groups.
+  Future<Map<String, List<int>>> _defaultExerciseIds() async {
+    final rows = await _database.rawQuery('''
+      $_resolvedExercises
+      SELECT g.workout_id, item.legacy_local_id
+      FROM workout_templates w
+      JOIN workout_variants_v2 setup ON setup.id = (
+        SELECT v.id FROM workout_variants_v2 v WHERE v.workout_id = w.id
+        ORDER BY v.is_default DESC, v.sort_order, v.name COLLATE NOCASE LIMIT 1
+      )
+      $_selectedSlots
       WHERE w.is_archived = 0 AND w.legacy_local_id IS NOT NULL
         AND item.legacy_local_id IS NOT NULL
       ORDER BY g.workout_id,
         CASE g.group_kind WHEN 'warmup' THEN 0 WHEN 'cooldown' THEN 2 ELSE 1 END,
         g.sort_order, g.id, slot.sort_order, slot.id
       ''');
-    final ids = <String, List<int>>{};
+    final ids = <String, Set<int>>{};
     for (final row in rows) {
-      (ids[row['workout_id'] as String] ??= []).add(
+      (ids[row['workout_id'] as String] ??= {}).add(
         row['legacy_local_id'] as int,
       );
     }
-    return ids;
+    return ids.map((key, values) => MapEntry(key, values.toList()));
   }
 
   Future<List<WorkoutSetupGroup>> _groupsForSetup(
@@ -1384,6 +1231,9 @@ class WorkoutPlanningRepository {
         row['workout_group_id'] as String: row['group_variant_id'] as String,
     };
     final result = <WorkoutSetupGroup>[];
+    // Older backups may contain conflicts from before the merge check.
+    // Keep every stored slot for undo, but never book the same ID twice.
+    final selectedExercises = <int>{};
     for (final group in groups) {
       final groupId = group['id'] as String;
       final selectedId = selectedByGroup[groupId];
@@ -1400,13 +1250,15 @@ class WorkoutPlanningRepository {
       for (final variant in variantRows) {
         final variantId = variant['id'] as String;
         final slots = await _slotsForGroupVariant(variantId);
+        final seen = variants.isEmpty ? selectedExercises : <int>{};
         variants.add(
           WorkoutSetupGroupVariant(
             id: variantId,
             name: variant['name'] as String,
             profileId: variant['profile_id'] as String?,
             sortOrder: (variant['sort_order'] as num).toInt(),
-            slots: slots,
+            slots:
+                slots.where((slot) => seen.add(slot.localExerciseId)).toList(),
           ),
         );
       }
@@ -1431,9 +1283,10 @@ class WorkoutPlanningRepository {
   ) async {
     final slots = await _database.rawQuery(
       '''
+      $_resolvedExercises
       SELECT slot.*, item.legacy_local_id, p.sets, p.min_reps, p.max_reps, p.rest_seconds, p.duration_seconds, p.source
       FROM workout_slots_v2 slot
-      INNER JOIN exercise_items item ON item.id = slot.exercise_id
+      INNER JOIN resolved_exercises item ON item.id = slot.exercise_id
       LEFT JOIN workout_slot_prescriptions p ON p.slot_id=slot.id
       WHERE slot.group_variant_id = ?
       ORDER BY slot.sort_order ASC, slot.id ASC
@@ -1442,9 +1295,10 @@ class WorkoutPlanningRepository {
     );
     final alternatives = await _database.rawQuery(
       '''
+      $_resolvedExercises
       SELECT alternative.workout_slot_id, item.legacy_local_id
       FROM workout_slot_alternatives_v2 alternative
-      INNER JOIN exercise_items item ON item.id = alternative.exercise_id
+      INNER JOIN resolved_exercises item ON item.id = alternative.exercise_id
       WHERE alternative.workout_slot_id IN (
         SELECT id FROM workout_slots_v2 WHERE group_variant_id = ?
       )
@@ -1452,14 +1306,14 @@ class WorkoutPlanningRepository {
       ''',
       [groupVariantId],
     );
-    final alternativesBySlot = <String, List<int>>{};
+    final alternativesBySlot = <String, Set<int>>{};
     for (final alternative in alternatives) {
       final localId = alternative['legacy_local_id'] as int?;
       if (localId != null) {
         alternativesBySlot
             .putIfAbsent(
               alternative['workout_slot_id'] as String,
-              () => <int>[],
+              () => <int>{},
             )
             .add(localId);
       }
@@ -1486,7 +1340,10 @@ class WorkoutPlanningRepository {
                       source: slot['source'] as String? ?? 'manual',
                     ),
             alternativeLocalExerciseIds:
-                alternativesBySlot[slot['id'] as String] ?? const [],
+                alternativesBySlot[slot['id'] as String]
+                    ?.where((id) => id != slot['legacy_local_id'])
+                    .toList() ??
+                const [],
           ),
         )
         .toList(growable: false);
