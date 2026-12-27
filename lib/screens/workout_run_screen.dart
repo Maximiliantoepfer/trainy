@@ -35,13 +35,12 @@ class WorkoutRunScreen extends StatefulWidget {
   final bool autoStart;
   final String? canonicalWorkoutSetupId;
   final String? canonicalProfileId;
-  final List<int?> workoutSlotIds;
-  final Map<int, List<Exercise>> slotAlternatives;
-  final Map<int, int> initialSlotSelections;
-  final Map<int, int> initialGroupSelections;
+  final List<String?> workoutSlotIds;
+  final Map<String, String> initialSlotSelections;
+  final Map<String, String> initialGroupSelections;
   final List<WorkoutSessionPlanGroup> sessionPlanGroups;
   final List<Exercise> allExercises;
-  final Set<int> initiallyEnabledOptionalSlotIds;
+  final Set<String> initiallyEnabledOptionalSlotIds;
 
   const WorkoutRunScreen({
     this.plannedOccurrenceId,
@@ -53,7 +52,6 @@ class WorkoutRunScreen extends StatefulWidget {
     this.canonicalWorkoutSetupId,
     this.canonicalProfileId,
     this.workoutSlotIds = const [],
-    this.slotAlternatives = const {},
     this.initialSlotSelections = const {},
     this.initialGroupSelections = const {},
     this.sessionPlanGroups = const [],
@@ -70,14 +68,14 @@ class _WorkoutRunScreenState extends State<WorkoutRunScreen> {
   bool _isStarting = false;
   bool _pickingExercise = false;
   late List<Exercise> _exercises;
-  late List<int?> _workoutSlotIds;
-  late Map<int, int> _slotSelections;
-  late Map<int, int> _groupSelections;
-  late Map<int, Exercise> _allExercisesById;
-  late Set<int> _enabledOptionalSlotIds;
+  late List<String?> _workoutSlotIds;
+  late Map<String, String> _slotSelections;
+  late Map<String, String> _groupSelections;
+  late Map<String, Exercise> _allExercisesById;
+  late Set<String> _enabledOptionalSlotIds;
   late List<WorkoutSessionPlanGroup> _sessionPlanGroups;
   final List<Exercise> _adHocExercises = [];
-  final _history = <int, Future<List<StrengthAttempt>>>{};
+  final _history = <String, Future<List<StrengthAttempt>>>{};
 
   Future<List<StrengthAttempt>> _previous(Exercise exercise) {
     final active = context.read<ActiveWorkoutProvider>();
@@ -103,17 +101,17 @@ class _WorkoutRunScreenState extends State<WorkoutRunScreen> {
   void initState() {
     super.initState();
     _exercises = List<Exercise>.from(widget.exercises);
-    _workoutSlotIds = List<int?>.from(widget.workoutSlotIds);
+    _workoutSlotIds = List<String?>.from(widget.workoutSlotIds);
     while (_workoutSlotIds.length < _exercises.length) {
       _workoutSlotIds.add(null);
     }
-    _slotSelections = Map<int, int>.from(widget.initialSlotSelections);
-    _groupSelections = Map<int, int>.from(widget.initialGroupSelections);
+    _slotSelections = Map<String, String>.from(widget.initialSlotSelections);
+    _groupSelections = Map<String, String>.from(widget.initialGroupSelections);
     _allExercisesById = {
       for (final exercise in [...widget.allExercises, ...widget.exercises])
         exercise.id: exercise,
     };
-    _enabledOptionalSlotIds = Set<int>.from(
+    _enabledOptionalSlotIds = Set<String>.from(
       widget.initiallyEnabledOptionalSlotIds,
     );
     _sessionPlanGroups = List<WorkoutSessionPlanGroup>.from(
@@ -138,7 +136,7 @@ class _WorkoutRunScreenState extends State<WorkoutRunScreen> {
 
   void _rebuildExercisesFromPlan() {
     final exercises = <Exercise>[];
-    final slotIds = <int?>[];
+    final slotIds = <String?>[];
     for (final group in _sessionPlanGroups) {
       final selectedVariantId =
           _groupSelections[group.workoutGroupId] ??
@@ -165,14 +163,14 @@ class _WorkoutRunScreenState extends State<WorkoutRunScreen> {
       }
     }
     exercises.addAll(_adHocExercises);
-    slotIds.addAll(List<int?>.filled(_adHocExercises.length, null));
+    slotIds.addAll(List<String?>.filled(_adHocExercises.length, null));
     _exercises = exercises;
     _workoutSlotIds = slotIds;
   }
 
   Future<void> _selectGroupVariant(
     WorkoutSessionPlanGroup group,
-    int groupVariantId,
+    String groupVariantId,
   ) async {
     if (!group.variants.any((value) => value.id == groupVariantId)) return;
     final active = context.read<ActiveWorkoutProvider>();
@@ -240,7 +238,7 @@ class _WorkoutRunScreenState extends State<WorkoutRunScreen> {
   Future<void> _chooseGroupVariant(WorkoutSessionPlanGroup group) async {
     final selected =
         _groupSelections[group.workoutGroupId] ?? group.selectedGroupVariantId;
-    final result = await showModalBottomSheet<int>(
+    final result = await showModalBottomSheet<String>(
       context: context,
       showDragHandle: true,
       builder:
@@ -255,7 +253,7 @@ class _WorkoutRunScreenState extends State<WorkoutRunScreen> {
                 ),
                 const SizedBox(height: 8),
                 for (final variant in group.variants)
-                  RadioListTile<int>(
+                  RadioListTile<String>(
                     value: variant.id,
                     groupValue: selected,
                     title: Text(variant.name),
@@ -280,7 +278,7 @@ class _WorkoutRunScreenState extends State<WorkoutRunScreen> {
     final optionalSlots =
         variant.slots.where((slot) => slot.isOptional).toList();
     if (optionalSlots.isEmpty) return;
-    final result = await showModalBottomSheet<Set<int>>(
+    final result = await showModalBottomSheet<Set<String>>(
       context: context,
       showDragHandle: true,
       builder:
@@ -341,8 +339,7 @@ class _WorkoutRunScreenState extends State<WorkoutRunScreen> {
           startedAt: startTime,
           plannedOccurrenceId: widget.plannedOccurrenceId,
           trainingProgramId: widget.trainingProgramId,
-          localWorkoutId: widget.workout.id,
-          workoutId: widget.workout.canonicalId,
+          workoutId: widget.workout.id,
           workoutVariantId: widget.canonicalWorkoutSetupId,
           nameSnapshot: widget.workout.name,
           activityType: _activityTypeForGoals(goals),
@@ -435,15 +432,15 @@ class _WorkoutRunScreenState extends State<WorkoutRunScreen> {
     final duration = active.elapsedTotalSeconds;
     final workoutId = widget.workout.id;
     final workoutName = widget.workout.name;
-    final sessionId = active.sessionId;
-    final setsByExerciseCopy = Map<int, List<Map<String, String>>>.fromEntries(
-      active.setsByExercise.entries.map(
-        (e) => MapEntry(
-          e.key,
-          e.value.map((m) => Map<String, String>.from(m)).toList(),
-        ),
-      ),
-    );
+    final setsByExerciseCopy =
+        Map<String, List<Map<String, String>>>.fromEntries(
+          active.setsByExercise.entries.map(
+            (e) => MapEntry(
+              e.key,
+              e.value.map((m) => Map<String, String>.from(m)).toList(),
+            ),
+          ),
+        );
     final totalSets = setsByExerciseCopy.values.fold<int>(
       0,
       (s, l) => s + l.length,
@@ -497,7 +494,7 @@ class _WorkoutRunScreenState extends State<WorkoutRunScreen> {
         workoutId: workoutId,
         durationSeconds: effectiveDuration,
         setsByExercise: hasAnySets ? setsByExerciseCopy : const {},
-        sessionId: sessionId,
+        sessionId: activityId,
         entryTimestamp: entryTimestamp,
         persist:
             (entry) => active.completePersistedSession(
@@ -687,7 +684,7 @@ class _WorkoutRunScreenState extends State<WorkoutRunScreen> {
     );
   }
 
-  StrengthPrescription? _prescription(int exerciseId) {
+  StrengthPrescription? _prescription(String exerciseId) {
     final index = _exercises.indexWhere((e) => e.id == exerciseId);
     if (index < 0) return null;
     final slotId = _workoutSlotIds[index];
@@ -802,8 +799,8 @@ class _WorkoutRunScreenState extends State<WorkoutRunScreen> {
 
   Map<String, Object?> get _selectionSnapshot => {
     'exercises': _exercises.map((e) => e.id).toList(),
-    'groups': {for (final e in _groupSelections.entries) '${e.key}': e.value},
-    'slots': {for (final e in _slotSelections.entries) '${e.key}': e.value},
+    'groups': Map.of(_groupSelections),
+    'slots': Map.of(_slotSelections),
     'optional': _enabledOptionalSlotIds.toList(),
   };
 
@@ -1169,7 +1166,8 @@ class _LastAttempt extends StatelessWidget {
 class _RestTime extends StatelessWidget {
   const _RestTime(this.active, this.exerciseId, this.seconds);
   final ActiveWorkoutProvider active;
-  final int exerciseId, seconds;
+  final String exerciseId;
+  final int seconds;
   @override
   Widget build(BuildContext context) {
     final start = active.lastSetSecond(exerciseId);
@@ -1196,15 +1194,15 @@ class _OptionalSlotsSheet extends StatefulWidget {
   });
 
   final List<WorkoutSessionPlanSlot> slots;
-  final Map<int, Exercise> exercisesById;
-  final Set<int> initiallyEnabled;
+  final Map<String, Exercise> exercisesById;
+  final Set<String> initiallyEnabled;
 
   @override
   State<_OptionalSlotsSheet> createState() => _OptionalSlotsSheetState();
 }
 
 class _OptionalSlotsSheetState extends State<_OptionalSlotsSheet> {
-  late final Set<int> _enabled;
+  late final Set<String> _enabled;
 
   String _exerciseName(BuildContext context, WorkoutSessionPlanSlot slot) {
     final exercise = widget.exercisesById[slot.exerciseId];
@@ -1216,7 +1214,7 @@ class _OptionalSlotsSheetState extends State<_OptionalSlotsSheet> {
   @override
   void initState() {
     super.initState();
-    _enabled = Set<int>.from(widget.initiallyEnabled);
+    _enabled = Set<String>.from(widget.initiallyEnabled);
   }
 
   @override
@@ -1248,7 +1246,8 @@ class _OptionalSlotsSheetState extends State<_OptionalSlotsSheet> {
             ),
           const SizedBox(height: 8),
           FilledButton(
-            onPressed: () => Navigator.of(context).pop(Set<int>.from(_enabled)),
+            onPressed:
+                () => Navigator.of(context).pop(Set<String>.from(_enabled)),
             child: Text(context.l10n.save),
           ),
         ],

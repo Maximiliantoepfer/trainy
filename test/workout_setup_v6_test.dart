@@ -66,8 +66,8 @@ class Exercises extends ExerciseProvider {
   @override
   List<Exercise> get exercises => List.unmodifiable(values);
   @override
-  Future<int> addOrUpdateExercise({
-    int? id,
+  Future<String> addOrUpdateExercise({
+    String? id,
     required String name,
     String description = '',
     required bool trackSets,
@@ -94,7 +94,7 @@ class Exercises extends ExerciseProvider {
       throw StateError('write failure');
     }
     final value = Exercise(
-      id: id ?? values.length + 10,
+      id: id ?? '${values.length + 10}',
       name: name,
       description: description,
       trackSets: trackSets,
@@ -129,7 +129,7 @@ class Workouts extends WorkoutProvider {
     WorkoutPrimaryGoal primaryGoal = WorkoutPrimaryGoal.strength,
     String setupName = 'Standard',
     String? profileId,
-    List<int> exerciseIds = const [],
+    List<String> exerciseIds = const [],
     String? creationId,
   }) async {
     if (failNextSave) {
@@ -138,7 +138,7 @@ class Workouts extends WorkoutProvider {
     }
     this.profileId = profileId;
     return saved = Workout(
-      id: 123,
+      id: creationId ?? 'new-workout',
       name: name,
       description: description,
       exerciseIds: exerciseIds,
@@ -152,7 +152,7 @@ class Progress extends ProgressProvider {
 }
 
 class Planning extends WorkoutPlanningRepository {
-  final workout = Workout(id: 7, name: 'Ganzkörper', canonicalId: 'workout');
+  final workout = Workout(id: 'workout', name: 'Ganzkörper');
   final Profiles profiles;
   Planning(this.profiles);
   final setups = <WorkoutSetup>[
@@ -745,7 +745,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('exerciseEditorSubmit')));
       await tester.pumpAndSettle();
-      expect(result!.exerciseIds, {10});
+      expect(result!.exerciseIds, {'10'});
       expect(find.byType(WorkoutExercisePicker), findsNothing);
       expect(tester.takeException(), isNull);
     },

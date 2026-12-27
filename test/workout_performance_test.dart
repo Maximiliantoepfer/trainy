@@ -232,7 +232,7 @@ void main() {
     });
     for (var i = 1; i <= 3; i++) {
       await db.insert('exercises', {
-        'id': i,
+        'id': 'ex:$i',
         'name': 'Exercise $i',
         'description': '',
         'trackedFields': '{}',
@@ -256,8 +256,8 @@ void main() {
             primaryGoal: WorkoutPrimaryGoal.strength,
             setupName: 'Home',
             profileId: 'home',
-            exerciseIds: const [3, 1, 2],
-            optionalExerciseIds: const {1},
+            exerciseIds: const ['ex:3', 'ex:1', 'ex:2'],
+            optionalExerciseIds: const {'ex:1'},
           ),
         );
       }
@@ -271,7 +271,7 @@ void main() {
       );
       expect(list, hasLength(n));
       for (final item in list) {
-        expect(item.exerciseIds, [3, 1, 2]);
+        expect(item.exerciseIds, ['ex:3', 'ex:1', 'ex:2']);
       }
     }
     expect(counts, everyElement(lessThanOrEqualTo(3)));

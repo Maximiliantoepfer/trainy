@@ -3,6 +3,7 @@ import 'package:sqflite/sqflite.dart';
 
 import 'app_database.dart';
 import '../models/exercise.dart';
+import '../utils/uuid_v4.dart';
 import '../repositories/workout_planning_repository.dart';
 
 class ExerciseMergeConflict implements Exception {
@@ -16,8 +17,8 @@ class ExerciseDatabase {
 
   Future<Database> get _db async => AppDatabase.instance.database;
 
-  Future<int> addOrUpdateExercise({
-    int? id,
+  Future<String> addOrUpdateExercise({
+    String? id,
     required String name,
     String description = '',
     required bool trackSets,
@@ -51,7 +52,14 @@ class ExerciseDatabase {
     }
     final existingStandardKey = existing?['standardKey'] as String?;
     final existingName = existing?['name'] as String?;
-    final exerciseId = id ?? DateTime.now().microsecondsSinceEpoch;
+    final exerciseId =
+        id ??
+        (catalogId == null
+            ? UuidV4.generate()
+            : await WorkoutPlanningRepository.catalogExerciseId(
+              await _db,
+              catalogId,
+            ));
     final e = Exercise(
       id: exerciseId,
       name: name,
@@ -141,7 +149,7 @@ class ExerciseDatabase {
       );
       for (var index = 0; index < e.imagePaths.length; index++) {
         await txn.insert('exercise_images', {
-          'id': DateTime.now().microsecondsSinceEpoch + index,
+          'id': UuidV4.generate(),
           'exerciseId': e.id,
           'relativePath': e.imagePaths[index],
           'isCover': index == 0 ? 1 : 0,
@@ -152,7 +160,7 @@ class ExerciseDatabase {
   }
 
   Future<void> updateLastValues(
-    int exerciseId,
+    String exerciseId,
     Map<String, String> lastValues,
   ) async {
     final db = await _db;
@@ -172,17 +180,17 @@ class ExerciseDatabase {
       orderBy: 'name COLLATE NOCASE ASC',
     );
     final labelRows = await db.query('exercise_goal_labels');
-    final labels = <int, List<String>>{};
+    final labels = <String, List<String>>{};
     for (final row in labelRows) {
       labels
-          .putIfAbsent((row['exerciseId'] as num).toInt(), () => [])
+          .putIfAbsent(row['exerciseId'] as String, () => [])
           .add(row['goalCode'] as String);
     }
     final imageRows = await db.query('exercise_images', orderBy: 'sort ASC');
-    final images = <int, List<String>>{};
+    final images = <String, List<String>>{};
     for (final row in imageRows) {
       images
-          .putIfAbsent((row['exerciseId'] as num).toInt(), () => [])
+          .putIfAbsent(row['exerciseId'] as String, () => [])
           .add(row['relativePath'] as String);
     }
     return rows.map((row) => _fromRow(row, labels, images)).toList();
@@ -190,7 +198,7 @@ class ExerciseDatabase {
 
   /// Re-selecting an archived catalog exercise restores its identity and notes.
   /// A merge can only be undone explicitly, never by opening a template.
-  Future<int?> activateCatalogExercise(String catalogId) async {
+  Future<String?> activateCatalogExercise(String catalogId) async {
     final db = await _db;
     final rows = await db.query(
       'exercises',
@@ -201,7 +209,7 @@ class ExerciseDatabase {
       limit: 1,
     );
     if (rows.isEmpty) return null;
-    final id = rows.single['id'] as int;
+    final id = rows.single['id'] as String;
     if (rows.single['isArchived'] == 1) {
       final restored = await db.update(
         'exercises',
@@ -216,7 +224,7 @@ class ExerciseDatabase {
     return id;
   }
 
-  Future<void> deleteExercise(int id) async {
+  Future<void> deleteExercise(String id) async {
     final db = await _db;
     await db.update(
       'exercises',
@@ -239,7 +247,7 @@ class ExerciseDatabase {
         catalogByName.putIfAbsent(normalized, () => <String>{}).add(entry.key);
       }
     }
-    final candidates = <int, String>{};
+    final candidates = <String, String>{};
     for (final exercise in exercises.where((item) => item.catalogId == null)) {
       final matches = <String>{};
       for (final value in [exercise.name, exercise.alias]) {
@@ -259,11 +267,11 @@ class ExerciseDatabase {
         'duplicate_suggestions',
         orderBy: "CASE WHEN status = 'open' THEN 1 ELSE 0 END, id",
       );
-      final known = <String>{};
+      final known = <(String, Object?)>{};
       for (final row in existing) {
-        final source = (row['sourceExerciseId'] as num).toInt();
+        final source = row['sourceExerciseId'] as String;
         final target = row['targetCatalogId'];
-        final key = '$source:$target';
+        final key = (source, target);
         if (row['status'] == 'open' &&
             (candidates[source] != target || known.contains(key))) {
           await txn.delete(
@@ -276,8 +284,9 @@ class ExerciseDatabase {
         }
       }
       for (final entry in candidates.entries) {
-        if (known.contains('${entry.key}:${entry.value}')) continue;
+        if (known.contains((entry.key, entry.value))) continue;
         await txn.insert('duplicate_suggestions', {
+          'id': UuidV4.generate(),
           'sourceExerciseId': entry.key,
           'targetCatalogId': entry.value,
           'confidence': 'high',
@@ -297,9 +306,9 @@ class ExerciseDatabase {
     return rows
         .map(
           (row) => DuplicateSuggestion(
-            id: (row['id'] as num).toInt(),
-            sourceExerciseId: (row['sourceExerciseId'] as num).toInt(),
-            targetExerciseId: row['targetExerciseId'] as int?,
+            id: row['id'] as String,
+            sourceExerciseId: row['sourceExerciseId'] as String,
+            targetExerciseId: row['targetExerciseId'] as String?,
             targetCatalogId: row['targetCatalogId'] as String?,
             confidence: row['confidence'] as String,
           ),
@@ -307,7 +316,7 @@ class ExerciseDatabase {
         .toList();
   }
 
-  Future<void> setDuplicateSuggestionStatus(int id, String status) async {
+  Future<void> setDuplicateSuggestionStatus(String id, String status) async {
     await (await _db).update(
       'duplicate_suggestions',
       {'status': status},
@@ -319,7 +328,7 @@ class ExerciseDatabase {
   // ---- Merge ----
 
   /// Zählt wie viele workout_entries für eine Übung existieren.
-  Future<int> countEntriesForExercise(int exerciseId) async {
+  Future<int> countEntriesForExercise(String exerciseId) async {
     final db = await _db;
     return Sqflite.firstIntValue(
           await db.rawQuery(
@@ -331,15 +340,15 @@ class ExerciseDatabase {
   }
 
   /// Lädt alle Merge-Aliase (sourceName → targetId) in einem Query.
-  Future<Map<int, List<String>>> getAllMergeAliases() async {
+  Future<Map<String, List<String>>> getAllMergeAliases() async {
     final db = await _db;
     final rows = await db.query(
       'merge_history',
       columns: ['targetId', 'sourceName'],
     );
-    final map = <int, List<String>>{};
+    final map = <String, List<String>>{};
     for (final r in rows) {
-      final targetId = (r['targetId'] as num).toInt();
+      final targetId = r['targetId'] as String;
       final sourceName = r['sourceName'] as String;
       map.putIfAbsent(targetId, () => []).add(sourceName);
     }
@@ -347,7 +356,9 @@ class ExerciseDatabase {
   }
 
   /// Gibt die vollständigen Merge-History-Einträge für [exerciseId] zurück.
-  Future<List<Map<String, dynamic>>> getMergeHistoryFull(int exerciseId) async {
+  Future<List<Map<String, dynamic>>> getMergeHistoryFull(
+    String exerciseId,
+  ) async {
     final db = await _db;
     return db.query(
       'merge_history',
@@ -357,13 +368,13 @@ class ExerciseDatabase {
     );
   }
 
-  Future<void> deleteMergeHistoryEntry(int id) async {
+  Future<void> deleteMergeHistoryEntry(String id) async {
     await (await _db).delete('merge_history', where: 'id = ?', whereArgs: [id]);
   }
 
   /// Redirects a personal exercise to a target without touching completed
   /// entries. The source is archived and can be restored with [undoMerge].
-  Future<void> mergeExercises(int sourceId, int targetId) async {
+  Future<void> mergeExercises(String sourceId, String targetId) async {
     final db = await _db;
     return db.transaction((txn) async {
       final sourceRows = await txn.query(
@@ -393,7 +404,7 @@ class ExerciseDatabase {
         whereArgs: [sourceId],
       );
       await txn.insert('exercise_redirects', {
-        'id': DateTime.now().microsecondsSinceEpoch,
+        'id': UuidV4.generate(),
         'sourceExerciseId': sourceId,
         'targetExerciseId': targetId,
         'sourceSnapshotJson': jsonEncode(source),
@@ -401,6 +412,7 @@ class ExerciseDatabase {
         'createdAt': now,
       });
       await txn.insert('merge_history', {
+        'id': UuidV4.generate(),
         'sourceName': sourceName,
         'targetId': targetId,
         'mergedAt': DateTime.now().toUtc().toIso8601String(),
@@ -408,7 +420,7 @@ class ExerciseDatabase {
     });
   }
 
-  Future<void> undoMerge(int redirectId) async {
+  Future<void> undoMerge(String redirectId) async {
     final db = await _db;
     await db.transaction((txn) async {
       final rows = await txn.query(
@@ -419,7 +431,7 @@ class ExerciseDatabase {
       );
       if (rows.isEmpty) return;
       final redirect = rows.single;
-      final sourceId = (redirect['sourceExerciseId'] as num).toInt();
+      final sourceId = redirect['sourceExerciseId'] as String;
       await txn.update(
         'exercises',
         {'isArchived': 0},
@@ -436,7 +448,7 @@ class ExerciseDatabase {
   }
 
   Future<List<Map<String, dynamic>>> getActiveRedirectsForTarget(
-    int targetId,
+    String targetId,
   ) async {
     final rows = await (await _db).query(
       'exercise_redirects',
@@ -451,8 +463,8 @@ class ExerciseDatabase {
 
   Exercise _fromRow(
     Map<String, Object?> r,
-    Map<int, List<String>> labels,
-    Map<int, List<String>> images,
+    Map<String, List<String>> labels,
+    Map<String, List<String>> images,
   ) {
     Map<String, dynamic> parseMap(Object? v) {
       if (v == null) return {};
@@ -477,7 +489,7 @@ class ExerciseDatabase {
     Map<String, String> toStrMap(Map<String, dynamic> m) =>
         m.map((k, v) => MapEntry(k, v?.toString() ?? ''));
 
-    final id = (r['id'] as num).toInt();
+    final id = r['id'] as String;
     return Exercise(
       id: id,
       name: (r['name'] ?? '') as String,

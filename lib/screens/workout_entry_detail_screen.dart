@@ -26,7 +26,7 @@ class WorkoutEntryDetailScreen extends StatefulWidget {
 }
 
 class _WorkoutEntryDetailScreenState extends State<WorkoutEntryDetailScreen> {
-  late Map<int, Map<String, dynamic>> _results;
+  late Map<String, Map<String, dynamic>> _results;
   late int? _durationSeconds;
 
   @override
@@ -67,6 +67,7 @@ class _WorkoutEntryDetailScreenState extends State<WorkoutEntryDetailScreen> {
 
     await WorkoutEntryDatabase.instance.updateSessionDuration(
       workoutId: widget.entry.workoutId,
+      sessionId: widget.entry.sessionId,
       timestamp: widget.entry.date.millisecondsSinceEpoch,
       durationSeconds: newDuration,
     );
@@ -79,7 +80,7 @@ class _WorkoutEntryDetailScreenState extends State<WorkoutEntryDetailScreen> {
   // ---- Single-Modus: Einzelmetrik bearbeiten ----
 
   Future<void> _editMetric({
-    required int exerciseId,
+    required String exerciseId,
     required String field,
     required num? current,
   }) async {
@@ -96,6 +97,7 @@ class _WorkoutEntryDetailScreenState extends State<WorkoutEntryDetailScreen> {
 
       await WorkoutEntryDatabase.instance.updateMetric(
         workoutId: widget.entry.workoutId,
+        sessionId: widget.entry.sessionId,
         exerciseId: exerciseId,
         timestamp: widget.entry.date.millisecondsSinceEpoch,
         field: field,
@@ -124,6 +126,7 @@ class _WorkoutEntryDetailScreenState extends State<WorkoutEntryDetailScreen> {
 
     await WorkoutEntryDatabase.instance.updateMetric(
       workoutId: widget.entry.workoutId,
+      sessionId: widget.entry.sessionId,
       exerciseId: exerciseId,
       timestamp: widget.entry.date.millisecondsSinceEpoch,
       field: field,
@@ -142,7 +145,7 @@ class _WorkoutEntryDetailScreenState extends State<WorkoutEntryDetailScreen> {
   // ---- Per-Set Bearbeitung ----
 
   Future<void> _editPerSetValue({
-    required int exerciseId,
+    required String exerciseId,
     required int setIndex,
     required String field,
     required num? current,
@@ -176,7 +179,7 @@ class _WorkoutEntryDetailScreenState extends State<WorkoutEntryDetailScreen> {
     await _persistExerciseValues(exerciseId);
   }
 
-  void _removeSet(int exerciseId, int setIndex) {
+  void _removeSet(String exerciseId, int setIndex) {
     setState(() {
       final data = _results[exerciseId]!;
       final perSet = data['perSet'] as List<Map<String, dynamic>>;
@@ -186,7 +189,7 @@ class _WorkoutEntryDetailScreenState extends State<WorkoutEntryDetailScreen> {
     _persistExerciseValues(exerciseId);
   }
 
-  void _addSet(int exerciseId, Exercise exercise) {
+  void _addSet(String exerciseId, Exercise exercise) {
     setState(() {
       final data = _results[exerciseId]!;
       final perSet = data['perSet'] as List<Map<String, dynamic>>;
@@ -259,9 +262,10 @@ class _WorkoutEntryDetailScreenState extends State<WorkoutEntryDetailScreen> {
     }
   }
 
-  Future<void> _persistExerciseValues(int exerciseId) async {
+  Future<void> _persistExerciseValues(String exerciseId) async {
     await WorkoutEntryDatabase.instance.updateExerciseValues(
       workoutId: widget.entry.workoutId,
+      sessionId: widget.entry.sessionId,
       exerciseId: exerciseId,
       timestamp: widget.entry.date.millisecondsSinceEpoch,
       values: _results[exerciseId]!,
@@ -424,7 +428,7 @@ class _WorkoutEntryDetailScreenState extends State<WorkoutEntryDetailScreen> {
                         exerciseName:
                             ex != null
                                 ? displayExerciseName(context, ex)
-                                : context.l10n.deletedExercise(exerciseId),
+                                : context.l10n.deletedExercise,
                         values: data,
                         onEdit: _editMetric,
                       ),
@@ -459,18 +463,18 @@ class _WorkoutEntryDetailScreenState extends State<WorkoutEntryDetailScreen> {
 // ---------------------------------------------------------------------------
 
 class _PerSetExerciseCard extends StatelessWidget {
-  final int exerciseId;
+  final String exerciseId;
   final Exercise exercise;
   final Map<String, dynamic> data;
   final Future<void> Function({
-    required int exerciseId,
+    required String exerciseId,
     required int setIndex,
     required String field,
     required num? current,
   })
   onEditValue;
-  final void Function(int exerciseId, int setIndex) onRemoveSet;
-  final void Function(int exerciseId, Exercise exercise) onAddSet;
+  final void Function(String exerciseId, int setIndex) onRemoveSet;
+  final void Function(String exerciseId, Exercise exercise) onAddSet;
 
   const _PerSetExerciseCard({
     required this.exerciseId,
@@ -777,12 +781,12 @@ class _TappableValue extends StatelessWidget {
 // ---------------------------------------------------------------------------
 
 class _SingleExerciseCard extends StatelessWidget {
-  final int exerciseId;
+  final String exerciseId;
   final Exercise? exercise;
   final String exerciseName;
   final Map<String, dynamic> values;
   final Future<void> Function({
-    required int exerciseId,
+    required String exerciseId,
     required String field,
     required num? current,
   })

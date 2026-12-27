@@ -1,7 +1,6 @@
-import 'dart:convert';
-
 import 'package:sqflite/sqflite.dart';
 
+import '../models/catalog_exercise.dart';
 import '../models/training_profile.dart';
 import '../models/workout.dart';
 import '../models/workout_planning.dart';
@@ -16,16 +15,6 @@ class WorkoutPlanningRepository {
     : _database = database ?? DatabaseService();
 
   final DatabaseService _database;
-
-  /// Keep the integer ID used by history stable without a second workout row.
-  /// Allocate while holding the same transaction as the template insert.
-  static Future<int> nextLocalWorkoutId(DatabaseExecutor txn) async {
-    final rows = await txn.rawQuery(
-      'SELECT MAX(?, COALESCE(MAX(legacy_local_id), 0) + 1) FROM workout_templates',
-      [DateTime.now().microsecondsSinceEpoch],
-    );
-    return Sqflite.firstIntValue(rows)!;
-  }
 
   // Snapshots are launchable in a plan, never editable library templates.
   static const occurrencePrefix = 'occurrence:';
@@ -121,10 +110,8 @@ class WorkoutPlanningRepository {
       }
       final templateId = exists ? UuidV4.generate() : workout.id;
       bindings[workout.slotId] = templateId;
-      final localId = await nextLocalWorkoutId(txn);
       await txn.insert('workout_templates', {
         'id': templateId,
-        'legacy_local_id': localId,
         'name': workout.name,
         'description': '',
         'primary_goal_code': 'strength',
@@ -190,27 +177,11 @@ class WorkoutPlanningRepository {
             if (item == null) {
               throw StateError('Unknown exercise ${exercise.catalogId}');
             }
-            final existing = await txn.query(
-              'exercises',
-              where: 'catalogId=?',
-              whereArgs: [exercise.catalogId],
+            final exerciseLocalId = await materializeCatalogExercise(
+              txn,
+              item,
+              goal: group.key == 'core' ? 'strength' : 'mobility',
             );
-            final exerciseLocalId =
-                existing.isNotEmpty
-                    ? existing.first['id'] as int
-                    : await txn.insert('exercises', {
-                      'name': item.content.name,
-                      'description': item.content.description,
-                      'trackedFields':
-                          item.definition.tracking.toTrackedFieldsJson(),
-                      'defaultValues': '{}',
-                      'lastValues': '{}',
-                      'units': '{}',
-                      'goal': group.key == 'core' ? 'strength' : 'mobility',
-                      'catalogId': exercise.catalogId,
-                      'origin': 'catalog',
-                      'isNameCustom': 0,
-                    });
             final exerciseId = await ensureCanonicalExercise(
               txn,
               exerciseLocalId,
@@ -252,6 +223,7 @@ class WorkoutPlanningRepository {
           AND p.id NOT LIKE '$occurrencePrefix%')) AS occurrence_part
       FROM workout_templates template
       WHERE template.is_archived = 0
+        AND NOT EXISTS (SELECT 1 FROM cardio_workouts c WHERE c.id=template.id)
       ORDER BY template.name COLLATE NOCASE ASC
       ''');
     final schedules = await _database.query(
@@ -266,18 +238,15 @@ class WorkoutPlanningRepository {
     final exerciseIds = await _defaultExerciseIds();
     final result = <Workout>[];
     for (final row in rows) {
-      final canonicalId = row['id'] as String;
-      final localId = row['legacy_local_id'] as int?;
-      if (localId == null) continue;
-      final schedule = scheduleByWorkout[canonicalId] ?? const [];
+      final workoutId = row['id'] as String;
+      final schedule = scheduleByWorkout[workoutId] ?? const [];
       result.add(
         Workout(
-          id: localId,
-          canonicalId: canonicalId,
+          id: workoutId,
           isOccurrencePart: row['occurrence_part'] == 1,
           name: row['name'] as String,
           description: row['description'] as String? ?? '',
-          exerciseIds: exerciseIds[canonicalId] ?? const [],
+          exerciseIds: exerciseIds[workoutId] ?? const [],
           assignedDays:
               schedule
                   .map((value) => (value['weekday'] as num).toInt())
@@ -301,10 +270,10 @@ class WorkoutPlanningRepository {
     if (cleanSetupName.isEmpty) {
       throw ArgumentError.value(draft.setupName, 'setupName');
     }
-    final canonicalId = draft.creationId ?? UuidV4.generate();
+    final workoutId = draft.creationId ?? UuidV4.generate();
     final setupId = UuidV4.generate();
     final now = DateTime.now().toUtc().millisecondsSinceEpoch;
-    final localId = await _database.transaction<int?>((txn) async {
+    final created = await _database.transaction<bool>((txn) async {
       if (draft.profileId == null) {
         throw ArgumentError('An active profile is required.');
       }
@@ -317,13 +286,11 @@ class WorkoutPlanningRepository {
       final previous = await txn.query(
         'workout_templates',
         where: 'id = ?',
-        whereArgs: [canonicalId],
+        whereArgs: [workoutId],
       );
-      if (previous.isNotEmpty) return null;
-      final localId = await nextLocalWorkoutId(txn);
+      if (previous.isNotEmpty) return false;
       await txn.insert('workout_templates', {
-        'id': canonicalId,
-        'legacy_local_id': localId,
+        'id': workoutId,
         'name': cleanName,
         'description': draft.description.trim(),
         'primary_goal_code': draft.primaryGoal.code,
@@ -331,10 +298,10 @@ class WorkoutPlanningRepository {
         'created_at_utc': now,
         'updated_at_utc': now,
       });
-      await _replaceWorkoutTags(txn, canonicalId, draft.primaryGoal);
+      await _replaceWorkoutTags(txn, workoutId, draft.primaryGoal);
       await txn.insert('workout_variants_v2', {
         'id': setupId,
-        'workout_id': canonicalId,
+        'workout_id': workoutId,
         'profile_id': draft.profileId,
         'name': cleanSetupName,
         'is_default': 1,
@@ -351,7 +318,7 @@ class WorkoutPlanningRepository {
         groupIds[entry.$1] = groupId;
         await txn.insert('workout_groups_v2', {
           'id': groupId,
-          'workout_id': canonicalId,
+          'workout_id': workoutId,
           'name': entry.$1.code,
           'group_kind': entry.$1.code,
           'sort_order': entry.$2,
@@ -376,19 +343,19 @@ class WorkoutPlanningRepository {
         groupId: groupIds[WorkoutGroupKind.core]!,
       );
       for (var index = 0; index < draft.exerciseIds.length; index++) {
-        final canonicalExerciseId = await ensureCanonicalExercise(
+        final exerciseId = await ensureCanonicalExercise(
           txn,
           draft.exerciseIds[index],
           now,
         );
-        if (canonicalExerciseId == null) {
+        if (exerciseId == null) {
           throw StateError('Exercise unavailable');
         }
         final slotId = UuidV4.generate();
         await txn.insert('workout_slots_v2', {
           'id': slotId,
           'group_variant_id': coreVariant,
-          'exercise_id': canonicalExerciseId,
+          'exercise_id': exerciseId,
           'slot_kind':
               draft.optionalExerciseIds.contains(draft.exerciseIds[index])
                   ? 'optional'
@@ -409,17 +376,16 @@ class WorkoutPlanningRepository {
           });
         }
       }
-      return localId;
+      return true;
     });
-    if (localId == null) {
-      return (await workouts()).firstWhere((w) => w.canonicalId == canonicalId);
+    if (!created) {
+      return (await workouts()).firstWhere((w) => w.id == workoutId);
     }
     return Workout(
-      id: localId,
-      canonicalId: canonicalId,
+      id: workoutId,
       name: cleanName,
       description: draft.description.trim(),
-      exerciseIds: List<int>.from(draft.exerciseIds),
+      exerciseIds: List<String>.from(draft.exerciseIds),
       primaryGoalCode: draft.primaryGoal.code,
     );
   }
@@ -461,9 +427,9 @@ class WorkoutPlanningRepository {
           'updated_at_utc': now,
         },
         where: 'id = ?',
-        whereArgs: [workout.canonicalId],
+        whereArgs: [workout.id],
       );
-      await _replaceWorkoutTags(txn, workout.canonicalId, nextGoal);
+      await _replaceWorkoutTags(txn, workout.id, nextGoal);
     });
   }
 
@@ -473,7 +439,7 @@ class WorkoutPlanningRepository {
       'workout_templates',
       {'is_archived': 1, 'updated_at_utc': now},
       where: 'id = ?',
-      whereArgs: [workout.canonicalId],
+      whereArgs: [workout.id],
     );
   }
 
@@ -690,10 +656,10 @@ class WorkoutPlanningRepository {
   /// silently erase a setup that already contains exercises.
   Future<void> addExercisesToCore({
     required String setupId,
-    required Iterable<int> exerciseIds,
+    required Iterable<String> exerciseIds,
     String? groupId,
     bool replaceRoutine = false,
-    Map<int, StrengthPrescription> prescriptions = const {},
+    Map<String, StrengthPrescription> prescriptions = const {},
   }) async {
     final ids = exerciseIds.toSet().toList(growable: false);
     if (ids.isEmpty && !replaceRoutine) return;
@@ -729,15 +695,14 @@ class WorkoutPlanningRepository {
       final now = DateTime.now().toUtc().millisecondsSinceEpoch;
       var sortOrder = (count.single['count'] as num).toInt();
       for (final localId in ids) {
-        final canonicalId = await ensureCanonicalExercise(txn, localId, now);
-        if (canonicalId == null) continue;
+        if (await ensureCanonicalExercise(txn, localId, now) == null) continue;
         final duplicate = await txn.rawQuery(
           '''
           $_resolvedExercises
           SELECT 1 FROM workout_templates w
           JOIN workout_variants_v2 setup ON setup.workout_id = w.id
           $_selectedSlots
-          WHERE setup.id = ? AND item.legacy_local_id = ? LIMIT 1
+          WHERE setup.id = ? AND item.resolved_id = ? LIMIT 1
           ''',
           [setupId, localId],
         );
@@ -746,7 +711,7 @@ class WorkoutPlanningRepository {
         await txn.insert('workout_slots_v2', {
           'id': slotId,
           'group_variant_id': groupVariantId,
-          'exercise_id': canonicalId,
+          'exercise_id': localId,
           'slot_kind': 'core',
           'sort_order': sortOrder++,
         });
@@ -1110,7 +1075,7 @@ class WorkoutPlanningRepository {
     final setup = (await setupsForWorkout(
       setupRows.single['workout_id'] as String,
     )).firstWhere((value) => value.id == setupId);
-    final exercises = <int>[];
+    final exercises = <String>[];
     final optional = <String>{};
     for (final group in setup.groups) {
       for (final slot in group.selectedVariant.slots) {
@@ -1141,8 +1106,8 @@ class WorkoutPlanningRepository {
       FROM exercise_redirects r JOIN redirects chain ON r.targetExerciseId = chain.source
       WHERE r.undoneAt IS NULL
     ), resolved_exercises AS (
-      SELECT i.id, COALESCE(r.target, i.legacy_local_id) AS legacy_local_id
-      FROM exercise_items i LEFT JOIN redirects r ON r.source = i.legacy_local_id
+      SELECT e.id, COALESCE(r.target, e.id) AS resolved_id
+      FROM exercises e LEFT JOIN redirects r ON r.source = e.id
     )
     ''';
 
@@ -1163,8 +1128,8 @@ class WorkoutPlanningRepository {
   /// slots into one ID within the same setup, even through an older redirect.
   static Future<String?> mergeConflict(
     DatabaseExecutor txn,
-    int sourceId,
-    int targetId,
+    String sourceId,
+    String targetId,
   ) async {
     final rows = await txn.rawQuery(
       '''
@@ -1173,9 +1138,9 @@ class WorkoutPlanningRepository {
       FROM workout_templates w
       JOIN workout_variants_v2 setup ON setup.workout_id = w.id
       $_selectedSlots
-      WHERE w.is_archived = 0 AND item.legacy_local_id IN (?, ?)
+      WHERE w.is_archived = 0 AND item.resolved_id IN (?, ?)
       GROUP BY setup.id
-      HAVING COUNT(DISTINCT item.legacy_local_id) = 2
+      HAVING COUNT(DISTINCT item.resolved_id) = 2
       ORDER BY w.name LIMIT 1
       ''',
       [sourceId, targetId],
@@ -1185,26 +1150,25 @@ class WorkoutPlanningRepository {
 
   // The list needs only the default setup's ordered IDs. Keep this projection
   // in sync with setupsForWorkout and its fallback for older unselected groups.
-  Future<Map<String, List<int>>> _defaultExerciseIds() async {
+  Future<Map<String, List<String>>> _defaultExerciseIds() async {
     final rows = await _database.rawQuery('''
       $_resolvedExercises
-      SELECT g.workout_id, item.legacy_local_id
+      SELECT g.workout_id, item.resolved_id
       FROM workout_templates w
       JOIN workout_variants_v2 setup ON setup.id = (
         SELECT v.id FROM workout_variants_v2 v WHERE v.workout_id = w.id
         ORDER BY v.is_default DESC, v.sort_order, v.name COLLATE NOCASE LIMIT 1
       )
       $_selectedSlots
-      WHERE w.is_archived = 0 AND w.legacy_local_id IS NOT NULL
-        AND item.legacy_local_id IS NOT NULL
+      WHERE w.is_archived = 0
       ORDER BY g.workout_id,
         CASE g.group_kind WHEN 'warmup' THEN 0 WHEN 'cooldown' THEN 2 ELSE 1 END,
         g.sort_order, g.id, slot.sort_order, slot.id
       ''');
-    final ids = <String, Set<int>>{};
+    final ids = <String, Set<String>>{};
     for (final row in rows) {
       (ids[row['workout_id'] as String] ??= {}).add(
-        row['legacy_local_id'] as int,
+        row['resolved_id'] as String,
       );
     }
     return ids.map((key, values) => MapEntry(key, values.toList()));
@@ -1233,7 +1197,7 @@ class WorkoutPlanningRepository {
     final result = <WorkoutSetupGroup>[];
     // Older backups may contain conflicts from before the merge check.
     // Keep every stored slot for undo, but never book the same ID twice.
-    final selectedExercises = <int>{};
+    final selectedExercises = <String>{};
     for (final group in groups) {
       final groupId = group['id'] as String;
       final selectedId = selectedByGroup[groupId];
@@ -1250,7 +1214,7 @@ class WorkoutPlanningRepository {
       for (final variant in variantRows) {
         final variantId = variant['id'] as String;
         final slots = await _slotsForGroupVariant(variantId);
-        final seen = variants.isEmpty ? selectedExercises : <int>{};
+        final seen = variants.isEmpty ? selectedExercises : <String>{};
         variants.add(
           WorkoutSetupGroupVariant(
             id: variantId,
@@ -1284,7 +1248,7 @@ class WorkoutPlanningRepository {
     final slots = await _database.rawQuery(
       '''
       $_resolvedExercises
-      SELECT slot.*, item.legacy_local_id, p.sets, p.min_reps, p.max_reps, p.rest_seconds, p.duration_seconds, p.source
+      SELECT slot.*, item.resolved_id, p.sets, p.min_reps, p.max_reps, p.rest_seconds, p.duration_seconds, p.source
       FROM workout_slots_v2 slot
       INNER JOIN resolved_exercises item ON item.id = slot.exercise_id
       LEFT JOIN workout_slot_prescriptions p ON p.slot_id=slot.id
@@ -1296,7 +1260,7 @@ class WorkoutPlanningRepository {
     final alternatives = await _database.rawQuery(
       '''
       $_resolvedExercises
-      SELECT alternative.workout_slot_id, item.legacy_local_id
+      SELECT alternative.workout_slot_id, item.resolved_id
       FROM workout_slot_alternatives_v2 alternative
       INNER JOIN resolved_exercises item ON item.id = alternative.exercise_id
       WHERE alternative.workout_slot_id IN (
@@ -1306,25 +1270,21 @@ class WorkoutPlanningRepository {
       ''',
       [groupVariantId],
     );
-    final alternativesBySlot = <String, Set<int>>{};
+    final alternativesBySlot = <String, Set<String>>{};
     for (final alternative in alternatives) {
-      final localId = alternative['legacy_local_id'] as int?;
-      if (localId != null) {
-        alternativesBySlot
-            .putIfAbsent(
-              alternative['workout_slot_id'] as String,
-              () => <int>{},
-            )
-            .add(localId);
-      }
+      alternativesBySlot
+          .putIfAbsent(
+            alternative['workout_slot_id'] as String,
+            () => <String>{},
+          )
+          .add(alternative['resolved_id'] as String);
     }
     return slots
-        .where((slot) => slot['legacy_local_id'] is int)
         .map(
           (slot) => WorkoutSetupSlot(
             id: slot['id'] as String,
             exerciseId: slot['exercise_id'] as String,
-            localExerciseId: slot['legacy_local_id'] as int,
+            localExerciseId: slot['resolved_id'] as String,
             isOptional: slot['slot_kind'] == 'optional',
             sortOrder: (slot['sort_order'] as num).toInt(),
             movementFamilyId: slot['movement_family_id'] as String?,
@@ -1341,7 +1301,7 @@ class WorkoutPlanningRepository {
                     ),
             alternativeLocalExerciseIds:
                 alternativesBySlot[slot['id'] as String]
-                    ?.where((id) => id != slot['legacy_local_id'])
+                    ?.where((id) => id != slot['resolved_id'])
                     .toList() ??
                 const [],
           ),
@@ -1520,110 +1480,112 @@ class WorkoutPlanningRepository {
     }
   }
 
+  /// Keep a catalog identity that was referenced by a previous plan even
+  /// when its editable details are materialized only now.
+  static Future<String> catalogExerciseId(
+    DatabaseExecutor db,
+    String catalogId,
+  ) async {
+    final existing = await db.query(
+      'exercise_items',
+      columns: ['id'],
+      where: 'catalog_id = ?',
+      whereArgs: [catalogId],
+      limit: 1,
+    );
+    return existing.isEmpty
+        ? 'catalog:$catalogId'
+        : existing.single['id'] as String;
+  }
+
+  /// Generated plans and individual swaps use the same exercise identity.
+  static Future<String> materializeCatalogExercise(
+    DatabaseExecutor db,
+    LocalizedCatalogExercise item, {
+    String? goal,
+  }) async {
+    final definition = item.definition;
+    final existing = await db.query(
+      'exercises',
+      columns: ['id'],
+      where: 'catalogId = ?',
+      whereArgs: [definition.id],
+      limit: 1,
+    );
+    if (existing.isNotEmpty) return existing.single['id'] as String;
+    final id = await catalogExerciseId(db, definition.id);
+    await db.insert('exercises', {
+      'id': id,
+      'name': item.content.name,
+      'description': item.content.description,
+      'trackedFields': definition.tracking.toTrackedFieldsJson(),
+      'defaultValues': '{}',
+      'lastValues': '{}',
+      'units': '{}',
+      'goal': goal ?? definition.goalCodes.firstOrNull ?? 'strength',
+      'catalogId': definition.id,
+      'origin': 'catalog',
+      'isNameCustom': 0,
+    });
+    return id;
+  }
+
+  /// The editable record and the plan reference share one ID. Only
+  /// exercises used in workouts need a corresponding graph record.
   static Future<String?> ensureCanonicalExercise(
     DatabaseExecutor db,
-    int legacyExerciseId,
+    String id,
     int now,
   ) async {
-    final current = await db.query(
-      'exercise_items',
-      columns: const ['id'],
-      where: 'legacy_local_id = ?',
-      whereArgs: [legacyExerciseId],
-      limit: 1,
+    final rows = await db.rawQuery(
+      '''
+      SELECT e.name, e.description, e.catalogId, e.alias, e.notes, e.goal,
+        e.isArchived, i.id AS item_id, l.goalCode AS primary_goal
+      FROM exercises e
+      LEFT JOIN exercise_items i ON i.id=e.id
+      LEFT JOIN exercise_goal_labels l ON l.exerciseId=e.id AND l.position=0
+      WHERE e.id=?
+    ''',
+      [id],
     );
-    if (current.isNotEmpty) return current.single['id'] as String;
-    final legacy = await db.query(
-      'exercises',
-      where: 'id = ?',
-      whereArgs: [legacyExerciseId],
-      limit: 1,
-    );
-    if (legacy.isEmpty) return null;
-    final row = legacy.single;
+    if (rows.isEmpty) return null;
+    final row = rows.single;
+    if (row['item_id'] != null) return id;
     final catalogId = row['catalogId'] as String?;
-    final byCatalog =
-        catalogId == null
-            ? const <Map<String, Object?>>[]
-            : await db.query(
-              'exercise_items',
-              columns: const ['id'],
-              where: 'catalog_id = ?',
-              whereArgs: [catalogId],
-              limit: 1,
-            );
-    final id =
-        byCatalog.isEmpty
-            ? 'legacy-exercise:$legacyExerciseId'
-            : byCatalog.single['id'] as String;
-    final goal = _legacyGoal(row['goalCodes'], row['goal']);
-    if (byCatalog.isEmpty) {
-      final isCatalog = catalogId != null && catalogId.isNotEmpty;
-      await db.insert('exercise_items', {
-        'id': id,
-        'legacy_local_id': legacyExerciseId,
-        'source_type': isCatalog ? 'catalog' : 'custom',
-        'catalog_id': isCatalog ? catalogId : null,
-        'custom_name': isCatalog ? null : row['name'] as String,
-        'custom_description':
-            isCatalog ? null : row['description'] as String? ?? '',
-        'personal_alias': row['alias'] as String?,
-        'notes': row['notes'] as String? ?? '',
-        'tracking_mode':
-            goal == WorkoutPrimaryGoal.mobility
-                ? 'mobility'
-                : goal == WorkoutPrimaryGoal.strength
-                ? 'strength'
-                : 'cardio',
-        'is_archived': (row['isArchived'] as num?)?.toInt() ?? 0,
-        'created_at_utc': now,
-        'updated_at_utc': now,
-      });
-    } else {
-      await db.update(
-        'exercise_items',
-        {'legacy_local_id': legacyExerciseId},
-        where: 'id = ?',
-        whereArgs: [id],
-      );
-    }
-    await db.delete('exercise_tags', where: 'exercise_id = ?', whereArgs: [id]);
-    for (var index = 0; index < goal.statisticTags.length; index++) {
+    final isCatalog = catalogId != null && catalogId.isNotEmpty;
+    final rawGoal = (row['primary_goal'] ?? row['goal']) as String?;
+    final goal = switch (rawGoal) {
+      'Ausdauer' => WorkoutPrimaryGoal.endurance,
+      'Cardio' => WorkoutPrimaryGoal.cardio,
+      'Mobilität' => WorkoutPrimaryGoal.mobility,
+      _ => WorkoutPrimaryGoal.fromCode(rawGoal),
+    };
+    await db.insert('exercise_items', {
+      'id': id,
+      'source_type': isCatalog ? 'catalog' : 'custom',
+      'catalog_id': isCatalog ? catalogId : null,
+      'custom_name': isCatalog ? null : row['name'] as String,
+      'custom_description':
+          isCatalog ? null : row['description'] as String? ?? '',
+      'personal_alias': row['alias'] as String?,
+      'notes': row['notes'] as String? ?? '',
+      'tracking_mode': switch (goal) {
+        WorkoutPrimaryGoal.mobility => 'mobility',
+        WorkoutPrimaryGoal.strength => 'strength',
+        _ => 'cardio',
+      },
+      'is_archived': row['isArchived'] ?? 0,
+      'created_at_utc': now,
+      'updated_at_utc': now,
+    });
+    for (final (index, tag) in goal.statisticTags.indexed) {
       await db.insert('exercise_tags', {
         'exercise_id': id,
-        'tag_code': goal.statisticTags[index],
+        'tag_code': tag,
         'position': index,
       });
     }
     return id;
-  }
-
-  static WorkoutPrimaryGoal _legacyGoal(Object? raw, Object? fallback) {
-    final values = <String>[];
-    if (raw is String) {
-      try {
-        final parsed = jsonDecode(raw);
-        if (parsed is List) values.addAll(parsed.map((value) => '$value'));
-      } catch (_) {}
-    }
-    if (fallback is String) values.add(fallback);
-    for (final goal in const [
-      WorkoutPrimaryGoal.strength,
-      WorkoutPrimaryGoal.endurance,
-      WorkoutPrimaryGoal.cardio,
-      WorkoutPrimaryGoal.mobility,
-    ]) {
-      if (values.contains(goal.code) ||
-          (goal == WorkoutPrimaryGoal.strength && values.contains('Kraft')) ||
-          (goal == WorkoutPrimaryGoal.endurance &&
-              values.contains('Ausdauer')) ||
-          (goal == WorkoutPrimaryGoal.cardio && values.contains('Cardio')) ||
-          (goal == WorkoutPrimaryGoal.mobility &&
-              values.contains('Mobilität'))) {
-        return goal;
-      }
-    }
-    return WorkoutPrimaryGoal.strength;
   }
 
   static void _assertWeekday(int value) {

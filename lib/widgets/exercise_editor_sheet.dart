@@ -11,6 +11,7 @@ import '../providers/exercise_provider.dart';
 import '../providers/cloud_sync_provider.dart';
 import '../utils/goal_utils.dart';
 import '../utils/utils.dart';
+import '../utils/uuid_v4.dart';
 import '../utils/exercise_localization.dart';
 import '../services/exercise_database.dart';
 import '../services/exercise_image_service.dart';
@@ -56,7 +57,7 @@ Future<bool> tryMergeExercises(
 @immutable
 class ExerciseEditorOutcome {
   const ExerciseEditorOutcome(this.exerciseId);
-  final int exerciseId;
+  final String exerciseId;
 }
 
 /// Shared BottomSheet zum Erstellen / Bearbeiten einer Übung.
@@ -115,7 +116,7 @@ Future<ExerciseEditorOutcome?> showExerciseEditorSheet(
   }
 
   final provider = context.read<ExerciseProvider>();
-  Future<int> persist(List<String> imagePaths, {int? exerciseId}) =>
+  Future<String> persist(List<String> imagePaths, {String? exerciseId}) =>
       provider.addOrUpdateExercise(
         id: exerciseId ?? existing?.id,
         name: result.name,
@@ -141,7 +142,7 @@ Future<ExerciseEditorOutcome?> showExerciseEditorSheet(
   final previousImages = List<String>.from(existing?.imagePaths ?? const []);
   final initialImages =
       result.removeExistingImage ? <String>[] : previousImages;
-  int? savedId;
+  String? savedId;
   String? committedImage;
   bool imageLinked = false;
   final outcome = await showLocalSave(context, () async {
@@ -151,7 +152,6 @@ Future<ExerciseEditorOutcome?> showExerciseEditorSheet(
     if (result.draftImagePath case final draft?) {
       committedImage ??= await ExerciseImageService.instance.commitDraftCover(
         draft,
-        exerciseId: savedId!,
       );
       await persist([committedImage!], exerciseId: savedId);
       imageLinked = true;
@@ -261,8 +261,7 @@ class _ExerciseEditorSheetState extends State<_ExerciseEditorSheet> {
           ? List<String>.from(existing!.goalCodes)
           : (existing?.goal == null ? <String>[] : [existing!.goal!]),
     );
-    _draftId =
-        'exercise-${existing?.id ?? 'new'}-${DateTime.now().microsecondsSinceEpoch}';
+    _draftId = UuidV4.generate();
     unawaited(ExerciseImageService.instance.cleanupStaleDrafts());
     _mergeHistory =
         existing == null
@@ -597,7 +596,7 @@ class _MergeManagementSheetState extends State<_MergeManagementSheet> {
     });
   }
 
-  Future<void> _undoRedirect(int id) async {
+  Future<void> _undoRedirect(String id) async {
     final provider = context.read<ExerciseProvider>();
     final cloud = context.read<CloudSyncProvider>();
     await provider.undoMerge(id);
@@ -640,7 +639,7 @@ class _MergeManagementSheetState extends State<_MergeManagementSheet> {
     );
     if (confirmed != true || !mounted) return;
 
-    await provider.deleteMergeHistoryEntry(entry['id'] as int);
+    await provider.deleteMergeHistoryEntry(entry['id'] as String);
     try {
       cloud.scheduleBackupSoon();
     } catch (_) {}
@@ -794,7 +793,7 @@ class _MergeManagementSheetState extends State<_MergeManagementSheet> {
                             subtitle: Text(context.l10n.merged),
                             trailing: TextButton(
                               onPressed:
-                                  () => _undoRedirect(redirect['id'] as int),
+                                  () => _undoRedirect(redirect['id'] as String),
                               child: Text(context.l10n.undo),
                             ),
                           ),

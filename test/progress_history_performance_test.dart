@@ -14,11 +14,11 @@ class _History extends ProgressProvider {
     : entries = List.generate(
         count,
         (i) => WorkoutEntry(
-          id: i,
-          workoutId: 1,
+          id: i.toString(),
+          workoutId: '1',
           date: DateTime(2026, 12, 27).subtract(Duration(days: i)),
           results: const {
-            1: {'sets': 3},
+            '1': {'sets': 3},
           },
           durationSeconds: 2400,
         ),

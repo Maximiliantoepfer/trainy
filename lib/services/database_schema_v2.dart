@@ -2,14 +2,31 @@ import 'package:sqflite/sqflite.dart';
 import 'cardio_schema.dart';
 import 'planning_label_migration.dart';
 import 'training_program_schema.dart';
+import 'previous_id_mapping.dart';
 
 /// Epoch 2 stores workouts in the template/variant graph exclusively.
-/// Integer IDs link exercises and strength history to the canonical graph.
+/// The same text IDs link templates and exercises to plans and history.
 abstract final class DatabaseSchemaV2 {
   static const int dataEpoch = 2;
-  static const int schemaVersion = 12;
-  static const String schemaRevision = '2026-12-27.12';
-  static const String previousRevision = '2026-10-21.11';
+  static const int schemaVersion = 13;
+  static const String schemaRevision = '2026-12-27.13';
+  static const String schema12Revision = '2026-12-27.12';
+  static const String schema11Revision = '2026-10-21.11';
+
+  static bool supports(Object? version, Object? revision) =>
+      version is int &&
+      ((version == schemaVersion && revision == schemaRevision) ||
+          (version == 12 && revision == schema12Revision) ||
+          (version == 11 && revision == schema11Revision));
+
+  /// Rebuilding referenced parent tables with FK actions enabled would
+  /// cascade into unrelated plans. The upgrade checks all foreign keys before
+  /// commit, and AppDatabase enables enforcement again before exposing the DB.
+  static Future<void> configure(Database db) async {
+    final version = await db.getVersion();
+    final rebuild = version == 11 || version == 12;
+    await db.execute('PRAGMA foreign_keys = ${rebuild ? "OFF" : "ON"}');
+  }
 
   // Child tables precede their parents. Only the two workout mirrors and the
   // unused seed marker may contain rows on a current schema-11 installation.
@@ -142,51 +159,95 @@ abstract final class DatabaseSchemaV2 {
     await requireCurrentTables(db);
     final metadata = await db.query('app_meta');
     final meta = {for (final row in metadata) row['key']: row['value']};
-    if (oldVersion != 11 ||
+    if ((oldVersion != 11 && oldVersion != 12) ||
         newVersion != schemaVersion ||
-        meta['schema_version'] != '11' ||
-        meta['schema_revision'] != previousRevision) {
+        meta['schema_version'] != '$oldVersion' ||
+        !supports(oldVersion, meta['schema_revision'])) {
       throw StateError('Unsupported local schema. Recovery required.');
     }
-    // Check the same invariants as a restore. Only the ID columns are needed.
-    final previous = <String, dynamic>{
-      'workout_templates': await db.query(
-        'workout_templates',
-        columns: ['legacy_local_id'],
-      ),
-      'workouts': await db.query('workouts', columns: ['id']),
-      'exercises_in_workouts': await db.rawQuery(
+    if (Sqflite.firstIntValue(await db.rawQuery('PRAGMA foreign_keys')) != 0) {
+      throw StateError(
+        'Cannot rebuild referenced tables with cascading actions',
+      );
+    }
+    final tables = <String, dynamic>{};
+    for (final name in PreviousIdMapping.tablesToConvert) {
+      tables[name] = await db.query(name);
+    }
+    if (oldVersion == 11) {
+      tables['workouts'] = await db.query('workouts', columns: ['id']);
+      tables['exercises_in_workouts'] = await db.rawQuery(
         'SELECT DISTINCT workoutId FROM exercises_in_workouts',
-      ),
-    };
-    for (final name in retiredTables) {
-      if (previous.containsKey(name) || name == 'seeded_standards') continue;
-      previous[name] = await db.rawQuery('SELECT 1 FROM $name LIMIT 1');
+      );
+      for (final name in retiredTables) {
+        if (tables.containsKey(name) || name == 'seeded_standards') continue;
+        tables[name] = await db.rawQuery('SELECT 1 FROM $name LIMIT 1');
+      }
+      preparePreviousBackup(tables);
+      for (final name in retiredTables) {
+        await db.execute('DROP TABLE $name');
+      }
     }
-    preparePreviousBackup(previous);
-
-    // Foreign keys require a full unique index. SQLite permits several NULLs.
-    await db.execute('DROP INDEX idx_workout_templates_legacy_local');
-    await db.execute(_workoutLocalIdIndex);
-    await db.execute('ALTER TABLE workout_entries RENAME TO previous_entries');
-    await db.execute(_workoutEntries);
-    const columns =
-        'id, workoutId, exerciseId, timestamp, valuesJson, durationSeconds, sessionId';
-    await db.execute(
-      'INSERT INTO workout_entries ($columns) SELECT $columns FROM previous_entries',
-    );
-    await db.execute('DROP TABLE previous_entries');
-    for (final statement in _entryIndexes) {
-      await db.execute(statement);
-    }
-    for (final table in retiredTables) {
-      await db.execute('DROP TABLE $table');
-    }
+    PreviousIdMapping.convert(tables);
+    await _replaceIntegerIds(db, tables);
+    if (oldVersion == 11) await PlanningLabelMigration.apply(db);
     if ((await db.rawQuery('PRAGMA foreign_key_check')).isNotEmpty) {
       throw StateError('Invalid references after schema update');
     }
-    await PlanningLabelMigration.apply(db);
     await _writeCurrentMetadata(db);
+  }
+
+  /// Reuse fresh-install DDL. Keep recordings, GPS samples and all unaffected
+  /// tables in place. Snapshot IDs are rewritten in place on the existing rows.
+  static Future<void> _replaceIntegerIds(
+    Database db,
+    Map<String, dynamic> tables,
+  ) async {
+    const sessions = 'activity_sessions';
+    final rebuild = PreviousIdMapping.tablesToConvert.toSet()..remove(sessions);
+    for (final name in rebuild) {
+      await db.execute('DROP TABLE $name');
+    }
+    for (final name in rebuild) {
+      await db.execute(
+        _tableStatements.singleWhere(
+          (sql) => sql.startsWith('CREATE TABLE $name('),
+        ),
+      );
+    }
+    for (final sql in _triggerStatements) {
+      if (rebuild.any((name) => sql.contains(' ON $name\n'))) {
+        await db.execute(sql);
+      }
+    }
+    var batch = db.batch();
+    for (final name in PreviousIdMapping.tablesToConvert) {
+      for (final row in tables[name] as List<Map<String, Object?>>) {
+        if (name != sessions) {
+          batch.insert(name, row);
+        } else {
+          batch.update(
+            name,
+            {
+              'source_local_id': row['source_local_id'],
+              'selection_snapshot': row['selection_snapshot'],
+            },
+            where: 'id = ?',
+            whereArgs: [row['id']],
+          );
+        }
+        if (batch.length == 500) {
+          await batch.commit(noResult: true);
+          batch = db.batch();
+        }
+      }
+    }
+    if (batch.length > 0) await batch.commit(noResult: true);
+    for (final sql in _indexStatements) {
+      if (rebuild.any((name) => sql.contains(' ON $name('))) {
+        await db.execute(sql);
+      }
+    }
   }
 
   static String normalizeEquipmentCode(String value) {
@@ -313,18 +374,15 @@ abstract final class DatabaseSchemaV2 {
     }, conflictAlgorithm: ConflictAlgorithm.ignore);
   }
 
-  static const _workoutLocalIdIndex =
-      'CREATE UNIQUE INDEX idx_workout_templates_legacy_local ON workout_templates(legacy_local_id)';
-
   static const _workoutEntries = '''CREATE TABLE workout_entries(
-      id INTEGER PRIMARY KEY,
-      workoutId INTEGER NOT NULL,
-      exerciseId INTEGER NOT NULL,
+      id TEXT NOT NULL PRIMARY KEY,
+      workoutId TEXT NOT NULL,
+      exerciseId TEXT NOT NULL,
       timestamp INTEGER NOT NULL,
       valuesJson TEXT NOT NULL,
       durationSeconds INTEGER NOT NULL CHECK(durationSeconds >= 0),
-      sessionId INTEGER,
-      FOREIGN KEY(workoutId) REFERENCES workout_templates(legacy_local_id) ON DELETE RESTRICT,
+      sessionId TEXT,
+      FOREIGN KEY(workoutId) REFERENCES workout_templates(id) ON DELETE RESTRICT,
       FOREIGN KEY(exerciseId) REFERENCES exercises(id) ON DELETE RESTRICT
     )''';
 
@@ -386,8 +444,7 @@ abstract final class DatabaseSchemaV2 {
       FOREIGN KEY(profile_id) REFERENCES training_profiles_v2(id) ON DELETE SET NULL
     )''',
     '''CREATE TABLE exercise_items(
-      id TEXT PRIMARY KEY,
-      legacy_local_id INTEGER,
+      id TEXT NOT NULL PRIMARY KEY,
       source_type TEXT NOT NULL CHECK(source_type IN ('catalog','custom')),
       catalog_id TEXT UNIQUE,
       custom_name TEXT,
@@ -418,8 +475,7 @@ abstract final class DatabaseSchemaV2 {
 
     // Canonical workout/plan graph.
     '''CREATE TABLE workout_templates(
-      id TEXT PRIMARY KEY,
-      legacy_local_id INTEGER,
+      id TEXT NOT NULL PRIMARY KEY,
       name TEXT NOT NULL CHECK(length(trim(name)) > 0),
       description TEXT NOT NULL DEFAULT '',
       icon_key TEXT,
@@ -621,7 +677,7 @@ abstract final class DatabaseSchemaV2 {
 
     // Editable exercise details, personal images, labels and history.
     '''CREATE TABLE exercises(
-      id INTEGER PRIMARY KEY,
+      id TEXT NOT NULL PRIMARY KEY,
       name TEXT NOT NULL,
       description TEXT NOT NULL DEFAULT '',
       trackedFields TEXT NOT NULL,
@@ -639,23 +695,23 @@ abstract final class DatabaseSchemaV2 {
       isArchived INTEGER NOT NULL DEFAULT 0 CHECK(isArchived IN (0,1))
     )''',
     '''CREATE TABLE merge_history(
-      id INTEGER PRIMARY KEY,
+      id TEXT NOT NULL PRIMARY KEY,
       sourceName TEXT NOT NULL,
       sourceKey TEXT,
-      targetId INTEGER NOT NULL,
+      targetId TEXT NOT NULL,
       mergedAt TEXT NOT NULL,
       FOREIGN KEY(targetId) REFERENCES exercises(id) ON DELETE CASCADE
     )''',
     '''CREATE TABLE pinned_charts(
-      id INTEGER PRIMARY KEY,
-      exerciseId INTEGER NOT NULL,
+      id TEXT NOT NULL PRIMARY KEY,
+      exerciseId TEXT NOT NULL,
       metric TEXT NOT NULL,
       sort INTEGER NOT NULL DEFAULT 0,
       UNIQUE(exerciseId, metric),
       FOREIGN KEY(exerciseId) REFERENCES exercises(id) ON DELETE CASCADE
     )''',
     '''CREATE TABLE exercise_goal_labels(
-      exerciseId INTEGER NOT NULL,
+      exerciseId TEXT NOT NULL,
       goalCode TEXT NOT NULL CHECK(goalCode IN ('strength','cardio','mobility','endurance')),
       position INTEGER NOT NULL DEFAULT 0 CHECK(position IN (0,1)),
       PRIMARY KEY(exerciseId, goalCode),
@@ -664,8 +720,8 @@ abstract final class DatabaseSchemaV2 {
       CHECK(position = 1 OR goalCode IN ('strength','cardio','mobility'))
     )''',
     '''CREATE TABLE exercise_images(
-      id INTEGER PRIMARY KEY,
-      exerciseId INTEGER NOT NULL,
+      id TEXT NOT NULL PRIMARY KEY,
+      exerciseId TEXT NOT NULL,
       relativePath TEXT NOT NULL,
       isCover INTEGER NOT NULL DEFAULT 0 CHECK(isCover IN (0,1)),
       sort INTEGER NOT NULL DEFAULT 0,
@@ -673,9 +729,9 @@ abstract final class DatabaseSchemaV2 {
       CHECK(relativePath NOT LIKE '/%' AND relativePath NOT LIKE '%..%')
     )''',
     '''CREATE TABLE duplicate_suggestions(
-      id INTEGER PRIMARY KEY,
-      sourceExerciseId INTEGER NOT NULL,
-      targetExerciseId INTEGER,
+      id TEXT NOT NULL PRIMARY KEY,
+      sourceExerciseId TEXT NOT NULL,
+      targetExerciseId TEXT,
       targetCatalogId TEXT,
       confidence TEXT NOT NULL CHECK(confidence IN ('high','medium','low')),
       status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open','accepted','dismissed')),
@@ -685,9 +741,9 @@ abstract final class DatabaseSchemaV2 {
       CHECK((targetExerciseId IS NULL) <> (targetCatalogId IS NULL))
     )''',
     '''CREATE TABLE exercise_redirects(
-      id INTEGER PRIMARY KEY,
-      sourceExerciseId INTEGER NOT NULL,
-      targetExerciseId INTEGER NOT NULL,
+      id TEXT NOT NULL PRIMARY KEY,
+      sourceExerciseId TEXT NOT NULL,
+      targetExerciseId TEXT NOT NULL,
       sourceSnapshotJson TEXT NOT NULL,
       changedWorkoutMappingsJson TEXT NOT NULL,
       createdAt INTEGER NOT NULL,
@@ -703,10 +759,8 @@ abstract final class DatabaseSchemaV2 {
     'CREATE INDEX idx_profile_equipment_profile ON training_profile_equipment(profile_id)',
     'CREATE INDEX idx_selected_profile_profile ON selected_training_profile(profile_id)',
     'CREATE INDEX idx_exercise_tags_exercise ON exercise_tags(exercise_id)',
-    'CREATE UNIQUE INDEX idx_exercise_items_legacy_local ON exercise_items(legacy_local_id) WHERE legacy_local_id IS NOT NULL',
     'CREATE INDEX idx_exercise_tags_tag ON exercise_tags(tag_code)',
     'CREATE INDEX idx_workout_tags_workout ON workout_tags(workout_id)',
-    _workoutLocalIdIndex,
     'CREATE INDEX idx_weekly_schedule_workout ON workout_weekly_schedule(workout_id)',
     'CREATE INDEX idx_weekly_schedule_day_order ON workout_weekly_schedule(weekday, sort_order, id)',
     'CREATE INDEX idx_workout_tags_tag ON workout_tags(tag_code)',
@@ -791,7 +845,7 @@ abstract final class DatabaseSchemaV2 {
         WHERE g.id = NEW.session_group_id AND g.session_id = NEW.session_id
       )
       BEGIN SELECT RAISE(ABORT, 'activity group belongs to another session'); END''',
-    '''CREATE TRIGGER legacy_redirect_cycle_insert
+    '''CREATE TRIGGER exercise_redirect_cycle_insert
       BEFORE INSERT ON exercise_redirects
       WHEN EXISTS(
         WITH RECURSIVE chain(id) AS (

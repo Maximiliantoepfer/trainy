@@ -18,7 +18,7 @@ class PinnedChartCard extends StatefulWidget {
 
   /// Empfehlungs-Modus (kein PinnedChart, automatisch ermittelt)
   final bool isRecommendation;
-  final int? recommendedExerciseId;
+  final String? recommendedExerciseId;
   final String? recommendedMetric;
 
   const PinnedChartCard({
@@ -36,8 +36,8 @@ class PinnedChartCard extends StatefulWidget {
 class _PinnedChartCardState extends State<PinnedChartCard> {
   int? _highlightedIndex;
 
-  int get _exerciseId =>
-      widget.pinnedChart?.exerciseId ?? widget.recommendedExerciseId ?? 0;
+  String get _exerciseId =>
+      widget.pinnedChart?.exerciseId ?? widget.recommendedExerciseId ?? '';
   String get _metric =>
       widget.pinnedChart?.metric ?? widget.recommendedMetric ?? 'reps';
 

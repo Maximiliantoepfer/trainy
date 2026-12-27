@@ -15,7 +15,7 @@ import 'package:trainy/services/database_service.dart';
 import 'package:trainy/services/strength_progression.dart';
 
 const _exercise = Exercise(
-  id: 1,
+  id: '1',
   name: 'Rudern',
   description: '',
   trackSets: true,
@@ -31,23 +31,23 @@ const _exercise = Exercise(
 const _target = StrengthPrescription(sets: 3, minReps: 8, maxReps: 12);
 const _groups = [
   WorkoutSessionPlanGroup(
-    workoutGroupId: 1,
+    workoutGroupId: '1',
     name: 'Rücken',
-    selectedGroupVariantId: 2,
+    selectedGroupVariantId: '2',
     variants: [
       WorkoutSessionPlanGroupVariant(
-        id: 2,
+        id: '2',
         name: 'Studio',
         slots: [
           WorkoutSessionPlanSlot(
-            id: 3,
-            exerciseId: 1,
+            id: '3',
+            exerciseId: '1',
             isOptional: false,
             prescription: _target,
           ),
           WorkoutSessionPlanSlot(
-            id: 4,
-            exerciseId: 2,
+            id: '4',
+            exerciseId: '2',
             isOptional: true,
             prescription: StrengthPrescription(sets: 2, durationSeconds: 30),
           ),
@@ -145,7 +145,7 @@ void main() {
       final repository = ActivityRepository(
         databaseService: DatabaseService(database: db),
       );
-      final workout = Workout(id: 5, name: 'Workout');
+      final workout = Workout(id: 'w', name: 'Workout');
       ActiveWorkoutProvider provider() => ActiveWorkoutProvider(
         activityRepository: repository,
         loadWorkouts: () async => [workout],
@@ -153,7 +153,7 @@ void main() {
       );
       for (final id in ['gym', 'home']) {
         final session = await repository.startWorkoutActivity(
-          localWorkoutId: 5,
+          workoutId: 'w',
           nameSnapshot: 'Workout',
           activityType: 'strength',
           tags: ['strength'],
@@ -162,14 +162,14 @@ void main() {
           groups: _groups,
           items: const [
             ActivityItemSnapshotInput(
-              localExerciseId: 1,
+              localExerciseId: '1',
               displayName: 'Rudern',
             ),
           ],
           selectionSnapshot: const {
-            'exercises': [1],
-            'slots': {'3': 1},
-            'groups': {'1': 2},
+            'exercises': ['1'],
+            'slots': {'3': '1'},
+            'groups': {'1': '2'},
           },
         );
         final active = provider();
@@ -187,21 +187,24 @@ void main() {
           30,
         );
         for (var i = 0; i < 3; i++) {
-          active.addSet(1, {'reps': '12', 'weight': id == 'gym' ? '20' : '5'});
+          active.addSet('1', {
+            'reps': '12',
+            'weight': id == 'gym' ? '20' : '5',
+          });
         }
-        active.confirmControlled(1, true);
+        active.confirmControlled('1', true);
         await active.flushPendingWrites();
         active.dispose();
         final restored = provider();
         await restored.restorePersistedWorkout();
-        expect(restored.controlled(1), isTrue);
+        expect(restored.controlled('1'), isTrue);
         if (id == 'home') {
-          restored.removeLastSet(1);
-          expect(restored.controlled(1), isFalse);
-          restored.closeExercise(1, true);
+          restored.removeLastSet('1');
+          expect(restored.controlled('1'), isFalse);
+          restored.closeExercise('1', true);
           await restored.flushPendingWrites();
           final snapshot = await repository.latestActiveWorkout();
-          expect(snapshot!.selection['closedExercises'], [1]);
+          expect(snapshot!.selection['closedExercises'], ['1']);
         }
         expect(restored.activitySessionId, session.sessionId);
         await restored.completePersistedSession();
@@ -209,8 +212,8 @@ void main() {
       }
       Future<List<StrengthAttempt>> previous(String setup, String place) =>
           repository.recentStrengthAttempts(
-            workoutId: 5,
-            exerciseId: 1,
+            workoutId: 'w',
+            exerciseId: '1',
             catalogId: null,
             profileId: place,
             setupId: setup,
@@ -234,7 +237,7 @@ void main() {
       tester.view.physicalSize = const Size(320, 568);
       addTearDown(tester.view.resetDevicePixelRatio);
       addTearDown(tester.view.resetPhysicalSize);
-      final workout = Workout(id: 5, name: 'Krafttraining');
+      final workout = Workout(id: 'w', name: 'Krafttraining');
       final active = _Active()..start(workout: workout, exercises: [_exercise]);
       addTearDown(active.dispose);
       await tester.pumpWidget(
@@ -255,7 +258,7 @@ void main() {
               workout: workout,
               exercises: const [_exercise],
               sessionPlanGroups: _groups,
-              initialSlotSelections: const {3: 1},
+              initialSlotSelections: const {'3': '1'},
             ),
           ),
         ),
@@ -281,7 +284,7 @@ void main() {
   testWidgets(
     'one of three is in progress, an early finish is explicit and weight needs consent',
     (tester) async {
-      final workout = Workout(id: 5, name: 'Workout');
+      final workout = Workout(id: 'w', name: 'Workout');
       final active = _Active()..start(workout: workout, exercises: [_exercise]);
       addTearDown(active.dispose);
       await tester.pumpWidget(
@@ -295,7 +298,7 @@ void main() {
               workout: workout,
               exercises: const [_exercise],
               sessionPlanGroups: _groups,
-              initialSlotSelections: const {3: 1},
+              initialSlotSelections: const {'3': '1'},
             ),
           ),
         ),
@@ -331,24 +334,24 @@ void main() {
       await tester.ensureVisible(save);
       await tester.tap(save);
       await tester.pumpAndSettle();
-      expect(active.setsByExercise[1]!.single['weight'], '22.5');
+      expect(active.setsByExercise['1']!.single['weight'], '22.5');
       expect(find.text('Sätze · 1 von 3'), findsWidgets);
-      expect(active.closed(1), isFalse);
+      expect(active.closed('1'), isFalse);
       expect(find.byKey(const ValueKey('done_1')), findsNothing);
       final close = find.text('Übung abschließen');
       await tester.ensureVisible(close);
       await tester.tap(close);
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('done_1')), findsOneWidget);
-      expect(active.closed(1), isTrue);
-      active.addSet(1, {'reps': '12'});
+      expect(active.closed('1'), isTrue);
+      active.addSet('1', {'reps': '12'});
       await tester.pumpAndSettle();
-      expect(active.closed(1), isFalse);
+      expect(active.closed('1'), isFalse);
       expect(find.byKey(const ValueKey('done_1')), findsNothing);
-      active.addSet(1, {'reps': '12'});
+      active.addSet('1', {'reps': '12'});
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('done_1')), findsOneWidget);
-      expect(active.controlled(1), isFalse);
+      expect(active.controlled('1'), isFalse);
       await tester.pumpWidget(const SizedBox());
       active.clearCompleted();
     },

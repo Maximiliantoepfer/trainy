@@ -56,7 +56,7 @@ class Exercises extends v6.Exercises {
   @override
   Future<void> loadExercises() async {}
   @override
-  Future<int> addCatalogExercise(LocalizedCatalogExercise item) async {
+  Future<String> addCatalogExercise(LocalizedCatalogExercise item) async {
     final found =
         values.where((e) => e.catalogId == item.definition.id).firstOrNull;
     if (found != null) return found.id;
@@ -75,7 +75,7 @@ class _TemplateRepo extends WorkoutPlanningRepository {
   Future<Workout> createWorkout(WorkoutEditorDraft draft) async {
     attempts.add(draft);
     if (attempts.length == 1) throw StateError('lost acknowledgement');
-    return Workout(id: 1, canonicalId: draft.creationId, name: draft.name);
+    return Workout(id: draft.creationId!, name: draft.name);
   }
 }
 
@@ -176,7 +176,7 @@ void main() {
     final first = repo.attempts.first;
     expect(first.creationId, isNotNull);
     expect(repo.attempts.last.creationId, first.creationId);
-    expect(workouts.workouts.single.canonicalId, first.creationId);
+    expect(workouts.workouts.single.id, first.creationId);
     expect(first.exerciseIds, isNotEmpty);
     expect(first.prescriptions.keys, orderedEquals(first.exerciseIds));
     expect(t.takeException(), isNull);
@@ -230,7 +230,7 @@ void main() {
       );
       await tester.tap(find.text('Workout speichern'));
       await tester.pumpAndSettle();
-      expect(workouts.saved!.exerciseIds, [7, 101]);
+      expect(workouts.saved!.exerciseIds, ['7', '101']);
       expect(tester.takeException(), isNull);
     },
   );
@@ -256,7 +256,7 @@ void main() {
                       MaterialPageRoute(
                         builder:
                             (_) => const WorkoutExercisePicker(
-                              selectedExerciseIds: {7},
+                              selectedExerciseIds: {'7'},
                               selectedCatalogIds: {'free:Pushups'},
                             ),
                       ),

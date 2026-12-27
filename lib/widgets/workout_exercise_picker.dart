@@ -17,22 +17,24 @@ import 'library_exercise_thumbnail.dart';
 class ExerciseSelectionRef {
   const ExerciseSelectionRef({this.exerciseId, this.catalogId})
     : assert(exerciseId != null || catalogId != null);
-  final int? exerciseId;
+  final String? exerciseId;
   final String? catalogId;
   String get key => catalogId ?? 'local:$exerciseId';
 }
 
 class ExercisePickerResult {
-  ExercisePickerResult(Iterable<int> exerciseIds, Iterable<String> catalogIds)
-    : references = List.unmodifiable([
+  ExercisePickerResult(
+    Iterable<String> exerciseIds,
+    Iterable<String> catalogIds,
+  ) : references = List.unmodifiable([
         for (final id in exerciseIds) ExerciseSelectionRef(exerciseId: id),
         for (final id in catalogIds) ExerciseSelectionRef(catalogId: id),
       ]);
   ExercisePickerResult.ordered(Iterable<ExerciseSelectionRef> values)
     : references = List.unmodifiable(values);
   final List<ExerciseSelectionRef> references;
-  Set<int> get exerciseIds =>
-      references.map((r) => r.exerciseId).whereType<int>().toSet();
+  Set<String> get exerciseIds =>
+      references.map((r) => r.exerciseId).whereType<String>().toSet();
   Set<String> get catalogIds =>
       references
           .where((r) => r.exerciseId == null)
@@ -44,7 +46,7 @@ class ExercisePickerResult {
     ExerciseProvider provider,
     String locale,
   ) async {
-    final ids = <int>{};
+    final ids = <String>{};
     for (final ref in references) {
       if (ref.exerciseId != null) {
         ids.add(ref.exerciseId!);
@@ -79,12 +81,12 @@ class WorkoutExercisePicker extends StatefulWidget {
     this.selectedReferences,
     this.initialGoal,
   });
-  final Set<int> selectedExerciseIds;
+  final Set<String> selectedExerciseIds;
   final Set<String> selectedCatalogIds;
   final Set<String>? availableEquipment;
   final String? preferredFamily;
   final bool single;
-  final Set<int> excludedIds;
+  final Set<String> excludedIds;
   final Set<String> excludedCatalogIds;
   final List<ExerciseSelectionRef>? selectedReferences;
   final String? initialGoal;
@@ -97,7 +99,7 @@ class _WorkoutExercisePickerState extends State<WorkoutExercisePicker> {
   final _search = TextEditingController();
   final _scroll = ScrollController();
   bool _creating = false;
-  int? _newExerciseId;
+  String? _newExerciseId;
   late final List<ExerciseSelectionRef> _selection = [
     ...?widget.selectedReferences,
     if (widget.selectedReferences == null) ...[

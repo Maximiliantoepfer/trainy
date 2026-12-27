@@ -63,7 +63,7 @@ void main() {
     tester,
   ) async {
     const standard = Exercise(
-      id: 1,
+      id: '1',
       name: 'Bankdrücken',
       description: '',
       trackSets: true,
@@ -79,7 +79,7 @@ void main() {
       isNameCustom: false,
     );
     const renamed = Exercise(
-      id: 2,
+      id: '2',
       name: 'My bench routine',
       description: '',
       trackSets: true,

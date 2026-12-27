@@ -253,7 +253,7 @@ class _TrainingsCalendarState extends State<TrainingsCalendar> {
               date: d,
               plannedWorkoutIds: [
                 ...cardioPlanned.map((o) => o.id),
-                ...planned.map((workout) => workout.canonicalId),
+                ...planned.map((workout) => workout.id),
                 ...?unified
                     ?.where((e) => !e.isFree)
                     .map((e) => e.workoutId ?? e.id),

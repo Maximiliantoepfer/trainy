@@ -4,6 +4,7 @@ import 'dart:math';
 import 'package:flutter/material.dart';
 
 import '../models/workout_entry.dart';
+import '../utils/uuid_v4.dart';
 import '../models/training_program.dart';
 import '../models/pinned_chart.dart';
 import '../services/workout_entry_database.dart';
@@ -333,6 +334,7 @@ class ProgressProvider extends ChangeNotifier {
   Future<void> deleteEntry(WorkoutEntry entry) async {
     await WorkoutEntryDatabase.instance.deleteEntry(
       workoutId: entry.workoutId,
+      sessionId: entry.sessionId,
       timestamp: entry.date.millisecondsSinceEpoch,
     );
     await refreshEntries();
@@ -357,14 +359,14 @@ class ProgressProvider extends ChangeNotifier {
   }
 
   /// Prüft ob eine bestimmte Übung+Metrik-Kombination bereits gepinnt ist.
-  bool isPinned(int exerciseId, String metric) => _pinnedCharts.any(
+  bool isPinned(String exerciseId, String metric) => _pinnedCharts.any(
     (pc) => pc.exerciseId == exerciseId && pc.metric == metric,
   );
 
-  final _pinRequests = <(int, String)>{};
+  final _pinRequests = <(String, String)>{};
 
   /// Pinnt eine Übung+Metrik-Kombination.
-  Future<void> pinChart(int exerciseId, String metric) async {
+  Future<void> pinChart(String exerciseId, String metric) async {
     if (isPinned(exerciseId, metric) ||
         !_pinRequests.add((exerciseId, metric))) {
       return;
@@ -383,7 +385,7 @@ class ProgressProvider extends ChangeNotifier {
   }
 
   /// Entfernt einen gepinnten Chart.
-  Future<void> unpinChart(int id) async {
+  Future<void> unpinChart(String id) async {
     await PinnedChartDatabase.instance.remove(id);
     _pinnedCharts = _pinnedCharts.where((pc) => pc.id != id).toList();
     _insightsOrder =
@@ -410,10 +412,10 @@ class ProgressProvider extends ChangeNotifier {
   /// Speichert eine Workout-Session (aufgerufen vom `WorkoutRunScreen`).
   /// `setsByExercise`: exerciseId → Liste von Sets (Felder reps/weight/sets/duration als Strings).
   Future<void> saveWorkoutEntries({
-    required int workoutId,
+    required String workoutId,
     required int durationSeconds,
-    required Map<int, List<Map<String, String>>> setsByExercise,
-    int? sessionId,
+    required Map<String, List<Map<String, String>>> setsByExercise,
+    String? sessionId,
     DateTime? when,
     int? entryTimestamp,
     Future<void> Function(WorkoutEntry entry)? persist,
@@ -427,9 +429,9 @@ class ProgressProvider extends ChangeNotifier {
               : DateTime.fromMillisecondsSinceEpoch(entryTimestamp);
 
       // Aggregation: Per-Set-Modus (kein 'sets'-Key) oder alter Modus
-      final Map<int, Map<String, dynamic>> results = {};
+      final Map<String, Map<String, dynamic>> results = {};
       for (final entry in setsByExercise.entries) {
-        final int exerciseId = entry.key;
+        final String exerciseId = entry.key;
         final List<Map<String, String>> sets = entry.value;
 
         // Erkennung: hat irgendein Set den 'sets'-Key? → alter Modus
@@ -518,7 +520,7 @@ class ProgressProvider extends ChangeNotifier {
       final effectiveDuration = max(durationSeconds, sumOfExerciseDurations);
 
       final entry = WorkoutEntry(
-        id: DateTime.now().millisecondsSinceEpoch,
+        id: UuidV4.generate(),
         workoutId: workoutId,
         date: date,
         results: results,

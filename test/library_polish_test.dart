@@ -17,8 +17,8 @@ import 'package:trainy/widgets/page_heading.dart';
 class _Workouts extends WorkoutProvider {
   @override
   List<Workout> get workouts => [
-    Workout(id: 1, name: 'Studio A', exerciseIds: [9]),
-    Workout(id: 2, name: 'Studio B', isOccurrencePart: true),
+    Workout(id: '1', name: 'Studio A', exerciseIds: ['9']),
+    Workout(id: '2', name: 'Studio B', isOccurrencePart: true),
   ];
 }
 
@@ -29,7 +29,7 @@ class _Exercises extends ExerciseProvider {
   @override
   List<Exercise> get exercises => [
     const Exercise(
-      id: 9,
+      id: '9',
       name: 'Hüftheben X',
       description: '',
       trackSets: true,

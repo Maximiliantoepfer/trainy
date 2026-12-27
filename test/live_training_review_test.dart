@@ -156,12 +156,12 @@ void main() {
       final provider = ActiveWorkoutProvider(activityRepository: repository);
       addTearDown(provider.dispose);
       provider.start(
-        workout: Workout(id: 1, name: 'Gym'),
+        workout: Workout(id: '1', name: 'Gym'),
         exercises: const [],
         activitySessionId: 'current',
-        activityItemIds: {1: 'current-1'},
+        activityItemIds: {'1': 'current-1'},
       );
-      provider.addSet(1, {'reps': '10'});
+      provider.addSet('1', {'reps': '10'});
       final first = provider.completePersistedSession();
       repository.first.completeError(StateError('temporary failure'));
       await expectLater(first, throwsStateError);
@@ -230,12 +230,12 @@ void main() {
         addTearDown(provider.dispose);
         void start(String id) {
           provider.start(
-            workout: Workout(id: 1, name: 'Gym'),
+            workout: Workout(id: '1', name: 'Gym'),
             exercises: const [],
             activitySessionId: id,
-            activityItemIds: {1: '$id-1'},
+            activityItemIds: {'1': '$id-1'},
           );
-          provider.addSet(1, {'reps': '10'});
+          provider.addSet('1', {'reps': '10'});
         }
 
         start('discarded');

@@ -12,7 +12,7 @@ class LocalExercises extends ExerciseProvider {
   @override
   List<Exercise> get exercises => [
     const Exercise(
-      id: 3,
+      id: '3',
       name: 'Pushups',
       description: '',
       catalogId: 'free:Pushups',
@@ -28,7 +28,7 @@ class LocalExercises extends ExerciseProvider {
       goalCodes: ['strength'],
     ),
     const Exercise(
-      id: 4,
+      id: '4',
       name: 'Custom mobility',
       description: '',
       trackSets: false,
@@ -45,9 +45,9 @@ class LocalExercises extends ExerciseProvider {
   ];
   int materializations = 0;
   @override
-  Future<int> addCatalogExercise(LocalizedCatalogExercise item) async {
+  Future<String> addCatalogExercise(LocalizedCatalogExercise item) async {
     materializations++;
-    return 99;
+    return 'catalog:${item.definition.id}';
   }
 }
 

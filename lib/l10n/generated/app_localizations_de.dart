@@ -1376,9 +1376,7 @@ class AppLocalizationsDe extends AppLocalizations {
   String get deleteEntryDescription => 'Dieser Trainingseintrag wird unwiderruflich gelöscht.';
 
   @override
-  String deletedExercise(int id) {
-    return 'Gelöschte Übung ($id)';
-  }
+  String get deletedExercise => 'Gelöschte Übung';
 
   @override
   String get notAvailable => 'Nicht mehr vorhanden';

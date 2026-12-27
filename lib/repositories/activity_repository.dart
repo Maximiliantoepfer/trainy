@@ -18,12 +18,11 @@ class ActivityRepository {
   /// Use the actual recorded sets. Exercise.lastValues is shared between
   /// locations and can otherwise put the gym load into a home workout.
   Future<List<StrengthAttempt>> recentStrengthAttempts({
-    required int workoutId,
-    required int exerciseId,
+    required String workoutId,
+    required String exerciseId,
     required String? catalogId,
     required String? profileId,
     required String? setupId,
-    int? legacyVariantId,
   }) async {
     final rows = await _database.rawQuery(
       '''
@@ -43,7 +42,7 @@ class ActivityRepository {
       WHERE e.effort_type = 'set'
       ORDER BY recent.started_at_utc DESC, recent.item_id, e.sort_order, e.id
       ''',
-      ['$workoutId', setupId, profileId, '$exerciseId', catalogId],
+      [workoutId, setupId, profileId, exerciseId, catalogId],
     );
     final attempts = <String, StrengthAttempt>{};
     final sets = <String, Map<String, String>>{};
@@ -52,7 +51,6 @@ class ActivityRepository {
       if (!attempts.containsKey(item)) {
         final selection =
             jsonDecode(row['selection_snapshot'] as String? ?? '{}') as Map;
-        if (selection['legacyVariantId'] != legacyVariantId) continue;
         attempts[item] = StrengthAttempt(
           date: DateTime.fromMillisecondsSinceEpoch(
             row['started_at_utc'] as int,
@@ -235,12 +233,11 @@ class ActivityRepository {
   Future<StartedWorkoutActivity> startWorkoutActivity({
     String? plannedOccurrenceId,
     String? trainingProgramId,
-    required int localWorkoutId,
+    required String workoutId,
     required String nameSnapshot,
     required String activityType,
     required List<String> tags,
     required List<ActivityItemSnapshotInput> items,
-    String? workoutId,
     String? workoutVariantId,
     String? profileId,
     DateTime? startedAt,
@@ -250,7 +247,7 @@ class ActivityRepository {
     final normalizedTags = _validateTags(tags);
     final localStart = startedAt ?? DateTime.now();
     final sessionId = UuidV4.generate();
-    final itemIds = <int, String>{};
+    final itemIds = <String, String>{};
     await _database.transaction((txn) async {
       if ((await txn.query(
         'activity_sessions',
@@ -259,11 +256,20 @@ class ActivityRepository {
       )).isNotEmpty) {
         throw StateError('A workout is already active.');
       }
+      // A free workout can start without a reusable template. Keep its ID
+      // in the snapshot and only set the foreign key for a saved template.
+      final template = await txn.query(
+        'workout_templates',
+        columns: ['id'],
+        where: 'id = ?',
+        whereArgs: [workoutId],
+        limit: 1,
+      );
       await txn.insert('activity_sessions', {
         'id': sessionId,
-        'source_local_id': '$localWorkoutId',
+        'source_local_id': workoutId,
         'selection_snapshot': jsonEncode({'explicitLink': true}),
-        'workout_id': workoutId,
+        'workout_id': template.firstOrNull?['id'],
         'workout_variant_id': workoutVariantId,
         'profile_id': profileId,
         'activity_type': activityType,
@@ -303,7 +309,7 @@ class ActivityRepository {
         await txn.insert('activity_items', {
           'id': id,
           'session_id': sessionId,
-          'source_local_id': '${item.localExerciseId}',
+          'source_local_id': item.localExerciseId,
           'catalog_id_snapshot': item.catalogId,
           'display_name_snapshot': item.displayName,
           'movement_family_snapshot': item.movementFamily,
@@ -365,10 +371,10 @@ class ActivityRepository {
       where: 'id = ?',
       whereArgs: [sessionId],
     );
-    final slotSelections = Map<String, dynamic>.from(
+    final slotSelections = Map<String, String>.from(
       selection['slots'] as Map? ?? {},
     );
-    final groupSelections = Map<String, dynamic>.from(
+    final groupSelections = Map<String, String>.from(
       selection['groups'] as Map? ?? {},
     );
     for (var index = 0; index < groups.length; index++) {
@@ -390,16 +396,15 @@ class ActivityRepository {
         await txn.insert('activity_session_groups', {'id': id, ...values});
       }
       final selected =
-          groupSelections['${group.workoutGroupId}'] ??
-          group.selectedGroupVariantId;
+          groupSelections[group.workoutGroupId] ?? group.selectedGroupVariantId;
       for (final variant in group.variants.where((v) => v.id == selected)) {
         for (final slot in variant.slots) {
-          final exerciseId = slotSelections['${slot.id}'] ?? slot.exerciseId;
+          final exerciseId = slotSelections[slot.id] ?? slot.exerciseId;
           await txn.update(
             'activity_items',
             {'session_group_id': id},
             where: 'session_id = ? AND source_local_id = ?',
-            whereArgs: [sessionId, '$exerciseId'],
+            whereArgs: [sessionId, exerciseId],
           );
         }
       }
@@ -429,7 +434,9 @@ class ActivityRepository {
               where: 'id=?',
               whereArgs: [sessionId],
             )).single;
-        if (entry != null && row['source_local_id'] != '${entry.workoutId}') {
+        if (entry != null &&
+            (row['source_local_id'] != entry.workoutId ||
+                (entry.sessionId != null && entry.sessionId != sessionId))) {
           throw StateError('session_changed');
         }
         // A retry after a successful commit (e.g. a failed screen refresh)
@@ -440,7 +447,6 @@ class ActivityRepository {
         values['selection_snapshot'] = jsonEncode({
           ...selection,
           ...?completion,
-          if (entry?.sessionId != null) 'legacySessionId': entry!.sessionId,
           if (entry != null && entry.results.isNotEmpty)
             'entryTimestamp': entry.date.millisecondsSinceEpoch,
           'explicitLink': true,
@@ -457,6 +463,7 @@ class ActivityRepository {
         await WorkoutEntryDatabase.instance.insertEntry(
           entry,
           sessionDurationSeconds: entry.durationSeconds!,
+          activitySessionId: sessionId,
           transaction: txn,
         );
       }
@@ -510,7 +517,7 @@ class ActivityRepository {
     );
     return RestorableActivitySession(
       sessionId: sessionId,
-      localWorkoutId: int.parse(session['source_local_id'] as String),
+      localWorkoutId: session['source_local_id'] as String,
       profileId: session['profile_id'] as String?,
       startedAt:
           DateTime.fromMillisecondsSinceEpoch(
@@ -590,7 +597,7 @@ class ActivityItemSnapshotInput {
     this.equipment,
   });
 
-  final int localExerciseId;
+  final String localExerciseId;
   final String displayName;
   final String? catalogId;
   final String? movementFamily;
@@ -604,7 +611,7 @@ class StartedWorkoutActivity {
   });
 
   final String sessionId;
-  final Map<int, String> activityItemIds;
+  final Map<String, String> activityItemIds;
 }
 
 class RestorableActivitySession {
@@ -622,7 +629,7 @@ class RestorableActivitySession {
   });
 
   final String sessionId;
-  final int localWorkoutId;
+  final String localWorkoutId;
   final String? profileId;
   final String? setupId;
   final String? nameSnapshot;

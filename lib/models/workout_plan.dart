@@ -1,8 +1,7 @@
 import 'workout_planning.dart';
 
-/// Immutable plan data passed into a running workout. It contains only local
-/// IDs and user-entered group names; exercises are resolved from the local
-/// database before the session starts.
+/// A session keeps the original group, variant, slot and exercise IDs even
+/// when the template or its ordering changes later.
 class WorkoutSessionPlanGroup {
   const WorkoutSessionPlanGroup({
     required this.workoutGroupId,
@@ -10,19 +9,16 @@ class WorkoutSessionPlanGroup {
     required this.selectedGroupVariantId,
     required this.variants,
     this.kind = WorkoutGroupKind.custom,
-    this.sourceId,
   });
 
-  final int workoutGroupId;
+  final String workoutGroupId;
   final String name;
-  final int selectedGroupVariantId;
+  final String selectedGroupVariantId;
   final List<WorkoutSessionPlanGroupVariant> variants;
   final WorkoutGroupKind kind;
-  final String? sourceId;
 
   Map<String, Object?> toJson() => {
     'id': workoutGroupId,
-    'sourceId': sourceId,
     'name': name,
     'kind': kind.code,
     'selectedVariantId': selectedGroupVariantId,
@@ -48,21 +44,20 @@ class WorkoutSessionPlanGroup {
 
   factory WorkoutSessionPlanGroup.fromJson(Map<String, dynamic> json) =>
       WorkoutSessionPlanGroup(
-        workoutGroupId: json['id'] as int,
-        sourceId: json['sourceId'] as String?,
+        workoutGroupId: json['id'] as String,
         name: json['name'] as String,
         kind: WorkoutGroupKind.fromCode(json['kind'] as String?),
-        selectedGroupVariantId: json['selectedVariantId'] as int,
+        selectedGroupVariantId: json['selectedVariantId'] as String,
         variants: [
           for (final variant in json['variants'] as List)
             WorkoutSessionPlanGroupVariant(
-              id: variant['id'] as int,
+              id: variant['id'] as String,
               name: variant['name'] as String,
               slots: [
                 for (final slot in variant['slots'] as List)
                   WorkoutSessionPlanSlot(
-                    id: slot['id'] as int,
-                    exerciseId: slot['exerciseId'] as int,
+                    id: slot['id'] as String,
+                    exerciseId: slot['exerciseId'] as String,
                     isOptional: slot['optional'] as bool,
                     prescription:
                         slot['prescription'] == null
@@ -72,7 +67,7 @@ class WorkoutSessionPlanGroup {
                                 slot['prescription'] as Map,
                               ),
                             ),
-                    alternativeExerciseIds: List<int>.from(
+                    alternativeExerciseIds: List<String>.from(
                       slot['alternatives'] as List? ?? [],
                     ),
                   ),
@@ -89,7 +84,7 @@ class WorkoutSessionPlanGroupVariant {
     required this.slots,
   });
 
-  final int id;
+  final String id;
   final String name;
   final List<WorkoutSessionPlanSlot> slots;
 }
@@ -103,9 +98,9 @@ class WorkoutSessionPlanSlot {
     this.prescription,
   });
 
-  final int id;
-  final int exerciseId;
+  final String id;
+  final String exerciseId;
   final bool isOptional;
-  final List<int> alternativeExerciseIds;
+  final List<String> alternativeExerciseIds;
   final StrengthPrescription? prescription;
 }

@@ -92,7 +92,7 @@ class _StrengthTemplateState extends State<StrengthTemplateScreen> {
     try {
       final provider = context.read<ExerciseProvider>();
       final locale = Localizations.localeOf(context).languageCode;
-      final ids = <int>[], targets = <int, StrengthPrescription>{};
+      final ids = <String>[], targets = <String, StrengthPrescription>{};
       for (final e in _exercises.where((e) => _selected.contains(e.key))) {
         final item = _catalog.localized(_choices[e.key]!.catalogId, locale)!;
         final id = await provider.addCatalogExercise(item);

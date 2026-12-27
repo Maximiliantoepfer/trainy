@@ -1376,9 +1376,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get deleteEntryDescription => 'This workout entry will be permanently deleted.';
 
   @override
-  String deletedExercise(int id) {
-    return 'Deleted exercise ($id)';
-  }
+  String get deletedExercise => 'Deleted exercise';
 
   @override
   String get notAvailable => 'No longer available';

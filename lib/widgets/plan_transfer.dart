@@ -92,7 +92,7 @@ Future<bool> applyStrengthChange(
       context
           .read<WorkoutProvider?>()
           ?.workouts
-          .where((w) => w.canonicalId == workoutId)
+          .where((w) => w.id == workoutId)
           .firstOrNull
           ?.name;
   final next = replacement ?? context.plan('replace');

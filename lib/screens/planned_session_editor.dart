@@ -38,7 +38,7 @@ class _PlannedSessionEditorState extends State<PlannedSessionEditor> {
   late final _draft = PlannedSessionDraft(widget.setup);
   bool _saving = false, _changed = false;
   bool get _de => Localizations.localeOf(context).languageCode == 'de';
-  Map<int, Exercise> _exercises = {};
+  Map<String, Exercise> _exercises = {};
 
   String _name(PlannedSlot slot) {
     final exercise = _exercises[slot.localId];
@@ -74,7 +74,7 @@ class _PlannedSessionEditorState extends State<PlannedSessionEditor> {
               _ => 'strength',
             },
             excludedIds:
-                _draft.slots.map((s) => s.localId).whereType<int>().toSet(),
+                _draft.slots.map((s) => s.localId).whereType<String>().toSet(),
             excludedCatalogIds:
                 _draft.slots
                     .map(

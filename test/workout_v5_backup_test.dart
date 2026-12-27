@@ -23,14 +23,13 @@ void main() {
     final db = await AppDatabase.instance.database;
     await db.insert('workout_templates', {
       'id': 'generated:history',
-      'legacy_local_id': 41,
       'name': 'Original',
       'primary_goal_code': 'strength',
       'created_at_utc': 1,
       'updated_at_utc': 1,
     });
     await db.insert('exercises', {
-      'id': 7,
+      'id': 'exercise:7',
       'name': 'Lift',
       'description': '',
       'trackedFields': '{}',
@@ -39,8 +38,9 @@ void main() {
       'units': '{}',
     });
     await db.insert('workout_entries', {
-      'workoutId': 41,
-      'exerciseId': 7,
+      'id': 'entry',
+      'workoutId': 'generated:history',
+      'exerciseId': 'exercise:7',
       'timestamp': 123,
       'valuesJson': '{"reps": 8}',
       'durationSeconds': 180,
@@ -59,16 +59,42 @@ void main() {
     expect(await db.getVersion(), DatabaseSchemaV2.schemaVersion);
     expect((await db.query('workout_templates')).single['name'], name);
     final entry = (await db.query('workout_entries')).single;
-    expect(entry['workoutId'], 41);
-    expect(entry['exerciseId'], 7);
+    expect(entry['workoutId'], 'generated:history');
+    expect(entry['exerciseId'], 'exercise:7');
     expect(entry['valuesJson'], '{"reps": 8}');
     await AppDatabase.instance.assertIntegrity();
   }
 
-  void previousSchema() {
-    data['schemaVersion'] = 11;
-    data['schemaRevision'] = '2026-10-21.11';
+  void previousSchema([int version = 11]) {
+    data['schemaVersion'] = version;
+    data['schemaRevision'] =
+        version == 11
+            ? DatabaseSchemaV2.schema11Revision
+            : DatabaseSchemaV2.schema12Revision;
+    final tables = data['tables'];
+    tables['workout_templates'].single['legacy_local_id'] = 41;
+    tables['exercises'].single['id'] = 7;
+    tables['workout_entries'].single.addAll({
+      'id': 3,
+      'workoutId': 41,
+      'exerciseId': 7,
+    });
   }
+
+  test(
+    'schema 12 ZIP resolves the workout and personal exercise IDs',
+    () async {
+      previousSchema(12);
+      await service.restoreZipFile(await backupFixture(directory, data));
+      await checkWorkout('Original');
+      final saved = (await backupData(service))['tables'];
+      expect(
+        saved['workout_templates'].single,
+        isNot(contains('legacy_local_id')),
+      );
+      expect(saved['workout_entries'].single['id'], '3');
+    },
+  );
 
   Future<void> expectRejected({int format = 3, bool sensors = true}) async {
     final file = await backupFixture(

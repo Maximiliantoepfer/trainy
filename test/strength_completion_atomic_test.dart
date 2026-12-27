@@ -29,7 +29,6 @@ void main() {
       final db = await AppDatabase.instance.database;
       await db.insert('workout_templates', {
         'id': 'strength-template',
-        'legacy_local_id': 5,
         'name': 'Strength',
         'created_at_utc': 1,
         'updated_at_utc': 1,
@@ -46,29 +45,29 @@ void main() {
       }
       final session = await repository.startWorkoutActivity(
         workoutId: 'strength-template',
-        localWorkoutId: 5,
         nameSnapshot: 'Strength',
         activityType: 'strength',
         tags: const ['strength'],
         items: [
           for (final id in [1, 2])
             ActivityItemSnapshotInput(
-              localExerciseId: id,
+              localExerciseId: id.toString(),
               displayName: 'Movement $id',
             ),
         ],
       );
       active.start(
-        workout: Workout(id: 5, name: 'Strength'),
+        workout: Workout(id: 'strength-template', name: 'Strength'),
         exercises: const [],
         activitySessionId: session.sessionId,
         activityItemIds: session.activityItemIds,
       );
       active.persistPlan();
-      active.addSet(1, {'reps': '8', 'weight': '37.5'});
-      active.addSet(2, {'reps': '5'});
+      active.addSet('1', {'reps': '8', 'weight': '37.5'});
+      active.addSet('2', {'reps': '5'});
       Future<void> save() => progress.saveWorkoutEntries(
-        workoutId: 5,
+        workoutId: 'strength-template',
+        sessionId: session.sessionId,
         durationSeconds: 30,
         setsByExercise: active.setsByExercise,
         entryTimestamp: 43,
@@ -84,7 +83,7 @@ void main() {
       );
       await db.execute("""
       CREATE TRIGGER simulate_full_disk BEFORE INSERT ON workout_entries
-      WHEN NEW.exerciseId=2 BEGIN SELECT RAISE(ABORT,'disk full'); END
+      WHEN NEW.exerciseId='2' BEGIN SELECT RAISE(ABORT,'disk full'); END
     """);
       await expectLater(save(), throwsA(isA<DatabaseException>()));
       expect(await db.query('workout_entries'), isEmpty);
@@ -108,10 +107,16 @@ void main() {
       expect(selection['partial'], isTrue);
       expect(selection, isNot(contains('legacySessionId')));
       final history = await db.query('workout_entries');
-      expect(history.map((row) => row['exerciseId']), unorderedEquals([1, 2]));
-      expect(history.map((row) => row['sessionId']), everyElement(isNull));
+      expect(
+        history.map((row) => row['exerciseId']),
+        unorderedEquals(['1', '2']),
+      );
+      expect(
+        history.map((row) => row['sessionId']),
+        everyElement(session.sessionId),
+      );
       expect(progress.entries.single.partial, isTrue);
-      expect(progress.entries.single.results[1]!['weight'], 37.5);
+      expect(progress.entries.single.results['1']!['weight'], 37.5);
       expect(await db.rawQuery('PRAGMA foreign_key_check'), isEmpty);
     },
   );

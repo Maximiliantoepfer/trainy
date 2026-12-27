@@ -88,7 +88,7 @@ class _Store extends TrainingProgramProvider {
 }
 
 const _squat = Exercise(
-  id: 1,
+  id: '1',
   name: 'Squat',
   description: '',
   trackSets: true,
@@ -106,7 +106,7 @@ class _Exercises extends ExerciseProvider {
   @override
   List<Exercise> get exercises => [
     _squat,
-    _squat.copyWith(id: 2, name: 'Press'),
+    _squat.copyWith(id: '2', name: 'Press'),
   ];
 }
 
@@ -120,13 +120,13 @@ class _Progress extends ProgressProvider {
 
 final _date = DateTime.now();
 final _strength = WorkoutEntry(
-  id: 1,
-  workoutId: 1,
+  id: '1',
+  workoutId: '1',
   date: _date,
-  sessionId: 42,
+  sessionId: 's',
   durationSeconds: 1800,
   results: const {
-    1: {
+    '1': {
       'weight': 37.5,
       'sets': 1,
       'reps': 8,
@@ -185,7 +185,6 @@ ProgramEntry _session({
   name: run ? 'Runde' : 'Ganzkörper',
   kind: run ? 'running' : 'strength',
   sessionId: done || partial ? id : null,
-  strengthSessionId: run ? null : 42,
   isFree: free,
   partial: partial,
   completed: done,
@@ -247,11 +246,11 @@ void main() {
   test(
     'Compatible chart metric and range persist, unsupported metrics fall back',
     () {
-      const choice = (exerciseId: 1, metric: 'weight', range: '1M');
-      final pressed = choiceForExercise(_squat.copyWith(id: 2), choice);
-      expect(pressed, (exerciseId: 2, metric: 'weight', range: '1M'));
+      const choice = (exerciseId: '1', metric: 'weight', range: '1M');
+      final pressed = choiceForExercise(_squat.copyWith(id: '2'), choice);
+      expect(pressed, (exerciseId: '2', metric: 'weight', range: '1M'));
       expect(choiceForExercise(_squat.copyWith(trackWeight: false), pressed), (
-        exerciseId: 1,
+        exerciseId: '1',
         metric: 'reps',
         range: '1M',
       ));
@@ -554,7 +553,6 @@ void main() {
           final db = await AppDatabase.instance.database;
           await db.insert('workout_templates', {
             'id': 'hidden-template',
-            'legacy_local_id': 1,
             'name': 'Template',
             'is_archived': 1,
             'created_at_utc': 1,
@@ -572,7 +570,7 @@ void main() {
             await db.insert('activity_sessions', {
               'id': 'activity-$stamp',
               'workout_id': 'hidden-template',
-              'source_local_id': '1',
+              'source_local_id': 'hidden-template',
               'name_snapshot': 'Copy $stamp',
               'started_at_utc': stamp,
               'created_at_utc': stamp,
@@ -586,11 +584,11 @@ void main() {
             });
           }
           await progress.saveWorkoutEntries(
-            workoutId: 1,
+            workoutId: 'hidden-template',
             entryTimestamp: 3,
             durationSeconds: 60,
             setsByExercise: {
-              1: [
+              '1': [
                 {'weight': '37.5', 'reps': '8'},
               ],
             },
@@ -598,8 +596,8 @@ void main() {
           expect(progress.entries.single.partial, isTrue);
           expect(progress.entries.single.nameSnapshot, 'Copy 3');
           await Future.wait([
-            progress.pinChart(1, 'weight'),
-            progress.pinChart(1, 'weight'),
+            progress.pinChart('1', 'weight'),
+            progress.pinChart('1', 'weight'),
           ]);
           expect(
             progress.effectiveInsightsOrder.where(

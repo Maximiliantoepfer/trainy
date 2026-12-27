@@ -40,7 +40,7 @@ void main() {
     planning = WorkoutPlanningRepository(database: service);
     for (var i = 1; i <= 3; i++) {
       await db.insert('exercises', {
-        'id': i,
+        'id': 'ex:$i',
         'name': 'Exercise $i',
         'description': '',
         'trackedFields': '{}',
@@ -59,7 +59,7 @@ void main() {
         primaryGoal: WorkoutPrimaryGoal.strength,
         setupName: 'Home Gym',
         profileId: profileId,
-        exerciseIds: [3, 1, 2],
+        exerciseIds: ['ex:3', 'ex:1', 'ex:2'],
         creationId: creationId,
       );
 
@@ -69,12 +69,11 @@ void main() {
       await profiles.save(profile('home'));
       await profiles.select('home');
       final workout = await planning.createWorkout(draft());
-      final setup =
-          (await planning.setupsForWorkout(workout.canonicalId)).single;
+      final setup = (await planning.setupsForWorkout(workout.id)).single;
       await db.insert('activity_sessions', {
         'id': 'past',
         'profile_id': 'home',
-        'workout_id': workout.canonicalId,
+        'workout_id': workout.id,
         'workout_variant_id': setup.id,
         'activity_type': 'strength',
         'status': 'completed',
@@ -91,9 +90,7 @@ void main() {
       );
       expect(await profiles.selectedProfileId(), 'home');
       expect(
-        (await planning.setupsForWorkout(
-          workout.canonicalId,
-        )).single.profile?.name,
+        (await planning.setupsForWorkout(workout.id)).single.profile?.name,
         'Zuhause Ö',
       );
       expect(await db.query('workout_group_variants_v2'), variants);
@@ -110,7 +107,7 @@ void main() {
       provider.createWorkout(
         name: 'Test',
         profileId: 'home',
-        exerciseIds: [1, 9999],
+        exerciseIds: ['ex:1', 'ex:9999'],
         creationId: 'missing-exercise',
       ),
       throwsStateError,
@@ -138,7 +135,7 @@ void main() {
         await provider.createWorkout(
           name: 'Test',
           profileId: 'home',
-          exerciseIds: [3, 1, 2],
+          exerciseIds: ['ex:3', 'ex:1', 'ex:2'],
           creationId: 'stable-draft',
         );
       }
@@ -146,17 +143,17 @@ void main() {
       expect(await db.query('workout_templates'), hasLength(1));
       final setup = (await planning.setupsForWorkout('stable-draft')).single;
       expect((await planning.launchPlanForSetup(setup.id)).exerciseIds, [
-        3,
-        1,
-        2,
+        'ex:3',
+        'ex:1',
+        'ex:2',
       ]);
       await profiles.archive('home');
       await expectLater(planning.createWorkout(draft()), throwsStateError);
       // Archived profiles and old workouts are still readable and runnable.
       expect((await planning.launchPlanForSetup(setup.id)).exerciseIds, [
-        3,
-        1,
-        2,
+        'ex:3',
+        'ex:1',
+        'ex:2',
       ]);
     },
   );
@@ -168,32 +165,31 @@ void main() {
         await profiles.save(profile(id));
       }
       final workout = await planning.createWorkout(draft());
-      final home =
-          (await planning.setupsForWorkout(workout.canonicalId)).single;
+      final home = (await planning.setupsForWorkout(workout.id)).single;
       final gym = await planning.createSetup(
-        workoutId: workout.canonicalId,
+        workoutId: workout.id,
         name: 'Gym',
         profileId: 'gym',
         copyFromSetupId: home.id,
         creationId: 'gym-setup',
       );
       final retry = await planning.createSetup(
-        workoutId: workout.canonicalId,
+        workoutId: workout.id,
         name: 'Gym',
         profileId: 'gym',
         creationId: 'gym-setup',
       );
       expect(retry.id, gym.id);
       final empty = await planning.createSetup(
-        workoutId: workout.canonicalId,
+        workoutId: workout.id,
         name: 'Travel',
         profileId: 'travel',
         contents: SetupContents.empty,
       );
       expect((await planning.launchPlanForSetup(gym.id)).exerciseIds, [
-        3,
-        1,
-        2,
+        'ex:3',
+        'ex:1',
+        'ex:2',
       ]);
       expect(
         (await planning.launchPlanForSetup(empty.id)).exerciseIds,
@@ -201,14 +197,14 @@ void main() {
       );
       await expectLater(
         planning.createSetup(
-          workoutId: workout.canonicalId,
+          workoutId: workout.id,
           name: 'Duplicate',
           profileId: 'gym',
         ),
         throwsStateError,
       );
       final unlinked = await planning.createSetup(
-        workoutId: workout.canonicalId,
+        workoutId: workout.id,
         name: 'Legacy',
         copyFromSetupId: home.id,
       );
@@ -217,9 +213,9 @@ void main() {
         profileId: 'legacy',
       );
       expect((await planning.launchPlanForSetup(unlinked.id)).exerciseIds, [
-        3,
-        1,
-        2,
+        'ex:3',
+        'ex:1',
+        'ex:2',
       ]);
       await expectLater(
         planning.bindProfileToSetup(setupId: home.id, profileId: 'gym'),
@@ -227,7 +223,7 @@ void main() {
       );
       expect(
         (await planning.setupsForWorkout(
-          workout.canonicalId,
+          workout.id,
         )).firstWhere((s) => s.id == home.id).profile?.id,
         'home',
       );
@@ -288,9 +284,7 @@ void main() {
       expect(await profiles.setupState(), ProfileSetupState.offer);
       expect(await db.query('workout_templates'), before);
       expect(
-        (await planning.setupsForWorkout(
-          workout.canonicalId,
-        )).single.profile?.id,
+        (await planning.setupsForWorkout(workout.id)).single.profile?.id,
         'home',
       );
       expect(await DatabaseSchemaV2.readEpoch(db), 2);

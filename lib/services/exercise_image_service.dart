@@ -5,6 +5,8 @@ import 'package:image_picker/image_picker.dart';
 import 'package:path/path.dart' as path;
 import 'package:path_provider/path_provider.dart';
 
+import '../utils/uuid_v4.dart';
+
 /// Own exercise photos live only in Trainy's application directory. Database
 /// records persist relative paths so backups can safely package them.
 class ExerciseImageService {
@@ -12,14 +14,6 @@ class ExerciseImageService {
   static final instance = ExerciseImageService._();
 
   final ImagePicker _picker = ImagePicker();
-
-  Future<String?> pickAndStoreCover({required int exerciseId}) async {
-    final draft = await pickDraftCover(
-      draftId: 'legacy-$exerciseId-${DateTime.now().microsecondsSinceEpoch}',
-    );
-    if (draft == null) return null;
-    return commitDraftCover(draft, exerciseId: exerciseId);
-  }
 
   Future<String?> pickDraftCover({required String draftId}) async {
     final selected = await _picker.pickImage(
@@ -47,10 +41,7 @@ class ExerciseImageService {
     return relative.replaceAll('\\', '/');
   }
 
-  Future<String> commitDraftCover(
-    String draftPath, {
-    required int exerciseId,
-  }) async {
+  Future<String> commitDraftCover(String draftPath) async {
     if (!draftPath.startsWith('exercise_image_drafts/')) {
       throw ArgumentError.value(draftPath, 'draftPath', 'Not a draft image');
     }
@@ -59,10 +50,7 @@ class ExerciseImageService {
       throw StateError('Draft image no longer exists.');
     }
     final relative = path
-        .join(
-          'exercise_images',
-          '$exerciseId-${DateTime.now().microsecondsSinceEpoch}.jpg',
-        )
+        .join('exercise_images', '${UuidV4.generate()}.jpg')
         .replaceAll('\\', '/');
     final output = await resolve(relative, createParent: true);
     await draft.rename(output.path);

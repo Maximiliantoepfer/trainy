@@ -3,6 +3,7 @@ import 'package:sqflite/sqflite.dart';
 
 import 'app_database.dart';
 import '../models/workout_entry.dart';
+import '../utils/uuid_v4.dart';
 
 /// Persistiert Workout-Sessions.
 /// Eine Session wird als mehrere Zeilen gespeichert – **eine Zeile pro Exercise**.
@@ -17,6 +18,7 @@ class WorkoutEntryDatabase {
   Future<void> insertEntry(
     WorkoutEntry entry, {
     required int sessionDurationSeconds,
+    String? activitySessionId,
     Transaction? transaction,
   }) async {
     final db = transaction ?? await _db;
@@ -24,15 +26,15 @@ class WorkoutEntryDatabase {
 
     final batch = db.batch();
     entry.results.forEach((exerciseId, values) {
-      final jsonMap = Map<String, dynamic>.from(values);
       batch.insert('workout_entries', {
+        'id': batch.length == 0 ? entry.id : UuidV4.generate(),
         'workoutId': entry.workoutId,
         'exerciseId': exerciseId,
         'timestamp': ts,
-        'valuesJson': jsonEncode(jsonMap),
+        'valuesJson': jsonEncode(values),
         'durationSeconds': sessionDurationSeconds, // Session-Dauer in Sek.
-        'sessionId': entry.sessionId,
-      }, conflictAlgorithm: ConflictAlgorithm.replace);
+        'sessionId': activitySessionId ?? entry.sessionId,
+      });
     });
 
     await batch.commit(noResult: true);
@@ -52,52 +54,59 @@ class WorkoutEntryDatabase {
     final db = await _db;
     final rows = await db.query(
       'workout_entries',
-      orderBy: 'timestamp DESC, id DESC',
+      orderBy: 'timestamp DESC, rowid ASC',
     );
 
     if (rows.isEmpty) return const [];
-    // One batch for names and completion flags, including occurrence copies
-    // that aren't shown as reusable workout templates in the library.
-    final snapshots = <String, (String, bool)?>{};
+    // New entries link directly to the activity. Use the timestamp only for
+    // unlinked history, and only if a single snapshot matches that workout.
+    final linkedIds =
+        rows.map((r) => r['sessionId']).whereType<String>().toSet();
+    final sessions = <(String, String), (String, bool)>{};
+    final unlinked = <(String, int), (String, bool)?>{};
     for (final row in await db.query(
       'activity_sessions',
-      columns: ['name_snapshot', 'source_local_id', 'selection_snapshot'],
+      columns: ['id', 'name_snapshot', 'source_local_id', 'selection_snapshot'],
       where:
-          "source='manual' AND status='completed' AND instr(selection_snapshot,'entryTimestamp')>0",
+          "source='manual' AND status='completed' AND source_local_id IS NOT NULL",
     )) {
+      final workoutId = row['source_local_id'] as String;
       final values = _selection(row);
+      final description = (
+        row['name_snapshot'] as String,
+        values['partial'] == true,
+      );
+      final id = row['id'] as String;
+      if (linkedIds.contains(id)) {
+        sessions[(workoutId, id)] = description;
+        continue;
+      }
       final stamp = values['entryTimestamp'];
       if (stamp is! int) continue;
-      final key = '${row['source_local_id']}|$stamp';
-      snapshots[key] =
-          snapshots.containsKey(key)
-              ? null
-              : (row['name_snapshot'] as String, values['partial'] == true);
+      final key = (workoutId, stamp);
+      unlinked[key] = unlinked.containsKey(key) ? null : description;
     }
 
-    // Gruppieren nach (workoutId, timestamp)
-    final grouped = <String, List<Map<String, Object?>>>{};
-    for (final r in rows) {
-      final key = '${r['workoutId']}|${r['timestamp']}';
-      grouped.putIfAbsent(key, () => []).add(r);
+    final grouped = <(String, int, String?), List<Map<String, Object?>>>{};
+    for (final row in rows) {
+      final key = (
+        row['workoutId'] as String,
+        row['timestamp'] as int,
+        row['sessionId'] as String?,
+      );
+      grouped.putIfAbsent(key, () => []).add(row);
     }
 
     final result = <WorkoutEntry>[];
     grouped.forEach((key, groupRows) {
-      final parts = key.split('|');
-      final workoutId = int.parse(parts[0]);
-      final ts = int.parse(parts[1]);
-
-      final resultsMap = <int, Map<String, dynamic>>{};
-      int? pickId;
-      int? sessionDuration;
-      int? sessionId;
-
+      final (workoutId, ts, sessionId) = key;
+      final snapshot =
+          sessionId == null
+              ? unlinked[(workoutId, ts)]
+              : sessions[(workoutId, sessionId)];
+      final resultsMap = <String, Map<String, dynamic>>{};
       for (final r in groupRows) {
-        pickId ??= (r['id'] as num).toInt();
-        sessionDuration ??= (r['durationSeconds'] as num?)?.toInt();
-        sessionId ??= (r['sessionId'] as num?)?.toInt();
-        final exerciseId = (r['exerciseId'] as num).toInt();
+        final exerciseId = r['exerciseId'] as String;
 
         Map<String, dynamic> values;
         try {
@@ -143,13 +152,13 @@ class WorkoutEntryDatabase {
 
       result.add(
         WorkoutEntry(
-          id: pickId ?? ts, // Fallback
-          nameSnapshot: snapshots[key]?.$1,
-          partial: snapshots[key]?.$2 ?? false,
+          id: groupRows.first['id'] as String,
+          nameSnapshot: snapshot?.$1,
+          partial: snapshot?.$2 ?? false,
           workoutId: workoutId,
           date: DateTime.fromMillisecondsSinceEpoch(ts),
           results: resultsMap,
-          durationSeconds: sessionDuration,
+          durationSeconds: groupRows.first['durationSeconds'] as int,
           sessionId: sessionId,
         ),
       );
@@ -158,23 +167,49 @@ class WorkoutEntryDatabase {
     return result;
   }
 
-  /// **NEU**: Einzelne Kennzahl (z. B. 'sets' | 'reps' | 'weight' | 'duration')
-  /// innerhalb einer Zeile aktualisieren.
-  ///
-  /// Die Zeile wird eindeutig über (workoutId, exerciseId, timestamp) gefunden.
+  // Keep the lookup identical for edits and deletion, including old rows
+  // that have no session link. sqflite does not accept a null where argument.
+  static ({String where, List<Object> args}) _filter(
+    String workoutId,
+    int timestamp,
+    String? sessionId, {
+    String? exerciseId,
+  }) => (
+    where: [
+      'workoutId = ?',
+      'timestamp = ?',
+      sessionId == null ? 'sessionId IS NULL' : 'sessionId = ?',
+      if (exerciseId != null) 'exerciseId = ?',
+    ].join(' AND '),
+    args: [
+      workoutId,
+      timestamp,
+      if (sessionId != null) sessionId,
+      if (exerciseId != null) exerciseId,
+    ],
+  );
+
+  /// Aktualisiert eine einzelne Kennzahl in der angegebenen Einheit.
   Future<void> updateMetric({
-    required int workoutId,
-    required int exerciseId,
+    required String workoutId,
+    required String? sessionId,
+    required String exerciseId,
     required int timestamp,
     required String field,
     required num value,
   }) async {
     final db = await _db;
 
+    final filter = _filter(
+      workoutId,
+      timestamp,
+      sessionId,
+      exerciseId: exerciseId,
+    );
     final rows = await db.query(
       'workout_entries',
-      where: 'workoutId = ? AND exerciseId = ? AND timestamp = ?',
-      whereArgs: [workoutId, exerciseId, timestamp],
+      where: filter.where,
+      whereArgs: filter.args,
       limit: 1,
     );
     if (rows.isEmpty) return;
@@ -196,8 +231,7 @@ class WorkoutEntryDatabase {
       'workout_entries',
       {'valuesJson': jsonEncode(map)},
       where: 'id = ?',
-      whereArgs: [(row['id'] as num).toInt()],
-      conflictAlgorithm: ConflictAlgorithm.replace,
+      whereArgs: [row['id']],
     );
   }
 
@@ -205,43 +239,54 @@ class WorkoutEntryDatabase {
   /// Wird für per-Set-Editing verwendet, wenn das gesamte perSet-Array
   /// plus neu berechnete Aggregate geschrieben werden müssen.
   Future<void> updateExerciseValues({
-    required int workoutId,
-    required int exerciseId,
+    required String workoutId,
+    required String? sessionId,
+    required String exerciseId,
     required int timestamp,
     required Map<String, dynamic> values,
   }) async {
     final db = await _db;
+    final filter = _filter(
+      workoutId,
+      timestamp,
+      sessionId,
+      exerciseId: exerciseId,
+    );
     await db.update(
       'workout_entries',
       {'valuesJson': jsonEncode(values)},
-      where: 'workoutId = ? AND exerciseId = ? AND timestamp = ?',
-      whereArgs: [workoutId, exerciseId, timestamp],
+      where: filter.where,
+      whereArgs: filter.args,
     );
   }
 
   /// Aktualisiert die Session-Dauer auf allen Zeilen einer Session.
   Future<void> updateSessionDuration({
-    required int workoutId,
+    required String workoutId,
+    required String? sessionId,
     required int timestamp,
     required int durationSeconds,
   }) async {
     final db = await _db;
+    final filter = _filter(workoutId, timestamp, sessionId);
     await db.update(
       'workout_entries',
       {'durationSeconds': durationSeconds},
-      where: 'workoutId = ? AND timestamp = ?',
-      whereArgs: [workoutId, timestamp],
+      where: filter.where,
+      whereArgs: filter.args,
     );
   }
 
   /// Rohdaten (alle Zeilen) eines Workouts
-  Future<List<Map<String, dynamic>>> getEntriesForWorkout(int workoutId) async {
+  Future<List<Map<String, dynamic>>> getEntriesForWorkout(
+    String workoutId,
+  ) async {
     final db = await _db;
     return db.query(
       'workout_entries',
       where: 'workoutId = ?',
       whereArgs: [workoutId],
-      orderBy: 'timestamp DESC, id DESC',
+      orderBy: 'timestamp DESC, rowid ASC',
     );
   }
 
@@ -258,33 +303,39 @@ class WorkoutEntryDatabase {
     return const {};
   }
 
-  /// Löscht alle Zeilen einer Session (identifiziert durch workoutId + timestamp).
+  /// Löscht die Zeilen der ausgewählten Einheit und löst die Planzuordnung.
   Future<int> deleteEntry({
-    required int workoutId,
+    required String workoutId,
+    required String? sessionId,
     required int timestamp,
   }) async {
     final db = await _db;
     return db.transaction((tx) async {
+      final filter = _filter(workoutId, timestamp, sessionId);
       final deleted = await tx.delete(
         'workout_entries',
-        where: 'workoutId = ? AND timestamp = ?',
-        whereArgs: [workoutId, timestamp],
+        where: filter.where,
+        whereArgs: filter.args,
       );
       if (deleted == 0) return 0;
-      // Only a durable bridge identifies a matching activity. Never guess based
-      // on day or template alone, especially when older workouts were imported.
-      final matches = <String>[];
-      for (final row in await tx.query(
+      final match =
+          sessionId == null
+              ? 'selection_snapshot IS NOT NULL AND NOT EXISTS '
+                  '(SELECT 1 FROM workout_entries e WHERE e.sessionId = activity_sessions.id)'
+              : 'id = ?';
+      final candidates = await tx.query(
         'activity_sessions',
         columns: ['id', 'selection_snapshot'],
         where:
-            "source_local_id=? AND source='manual' AND status='completed' AND selection_snapshot IS NOT NULL",
-        whereArgs: ['$workoutId'],
-      )) {
-        if (_selection(row)['entryTimestamp'] == timestamp) {
-          matches.add(row['id'] as String);
-        }
-      }
+            "source_local_id=? AND source='manual' AND status='completed' AND $match",
+        whereArgs: [workoutId, if (sessionId != null) sessionId],
+      );
+      final matches = [
+        for (final row in candidates)
+          if (sessionId != null ||
+              _selection(row)['entryTimestamp'] == timestamp)
+            row['id'] as String,
+      ];
       if (matches.length == 1) {
         await tx.delete(
           'strength_session_links',
@@ -303,7 +354,7 @@ class WorkoutEntryDatabase {
   }
 
   /// Löscht alle workout_entries-Zeilen für eine bestimmte Übung.
-  Future<int> deleteEntriesForExercise(int exerciseId) async {
+  Future<int> deleteEntriesForExercise(String exerciseId) async {
     final db = await _db;
     return db.delete(
       'workout_entries',

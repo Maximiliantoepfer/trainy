@@ -22,7 +22,7 @@ void main() {
       final groups = [
         for (var i = 1; i <= 3; i++)
           WorkoutSessionPlanGroup(
-            workoutGroupId: i,
+            workoutGroupId: 'group:$i',
             name: ['warmup', 'Brust', 'cooldown'][i - 1],
             kind:
                 [
@@ -30,15 +30,15 @@ void main() {
                   WorkoutGroupKind.custom,
                   WorkoutGroupKind.cooldown,
                 ][i - 1],
-            selectedGroupVariantId: i,
+            selectedGroupVariantId: 'variant:$i',
             variants: [
               WorkoutSessionPlanGroupVariant(
-                id: i,
+                id: 'variant:$i',
                 name: 'internal',
                 slots: [
                   WorkoutSessionPlanSlot(
-                    id: i,
-                    exerciseId: i,
+                    id: 'slot:$i',
+                    exerciseId: '$i',
                     isOptional: i == 3,
                   ),
                 ],
@@ -54,11 +54,15 @@ void main() {
             localizationsDelegates: AppLocalizations.localizationsDelegates,
             supportedLocales: AppLocalizations.supportedLocales,
             home: WorkoutRunScreen(
-              workout: Workout(id: 7, name: 'Training'),
+              workout: Workout(id: 'test-workout', name: 'Training'),
               exercises: exercises,
               allExercises: exercises,
               sessionPlanGroups: groups,
-              initialSlotSelections: const {1: 1, 2: 2, 3: 3},
+              initialSlotSelections: const {
+                'slot:1': '1',
+                'slot:2': '2',
+                'slot:3': '3',
+              },
             ),
           ),
         ),

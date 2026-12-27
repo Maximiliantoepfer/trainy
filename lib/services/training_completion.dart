@@ -4,8 +4,8 @@ import 'running_rules.dart';
 /// Work and elapsed time are different quantities. Keep raw recordings intact.
 abstract final class TrainingCompletion {
   static ({int done, int planned}) strength(
-    Map<int, int> targets,
-    Map<int, int> recorded,
+    Map<String, int> targets,
+    Map<String, int> recorded,
   ) {
     var done = 0, planned = 0;
     for (final entry in targets.entries) {

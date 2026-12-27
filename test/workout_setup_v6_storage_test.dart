@@ -64,8 +64,7 @@ void main() {
         expect(loaded.name, name);
         expect(loaded.description, name);
         expect(loaded.exerciseIds, [exerciseId]);
-        final setup =
-          (await workouts.setupsForWorkout(workout.canonicalId)).single;
+        final setup = (await workouts.setupsForWorkout(workout.id)).single;
         expect(setup.name, name);
         expect(setup.profile?.name, name);
         await AppDatabase.instance.assertIntegrity();

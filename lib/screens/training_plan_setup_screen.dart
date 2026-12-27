@@ -1752,7 +1752,7 @@ class _PlanEditorState extends State<_PlanEditor> {
         context
             .watch<WorkoutProvider>()
             .workouts
-            .where((w) => w.canonicalId == s.workoutId)
+            .where((w) => w.id == s.workoutId)
             .firstOrNull;
     return ListTile(
       contentPadding: EdgeInsets.zero,
@@ -1888,9 +1888,7 @@ class _PlanEditorState extends State<_PlanEditor> {
                 .read<WorkoutProvider>()
                 .workouts
                 .where(
-                  (w) =>
-                      w.canonicalId ==
-                      (_strengthReplacements[id] ?? slot.workoutId),
+                  (w) => w.id == (_strengthReplacements[id] ?? slot.workoutId),
                 )
                 .firstOrNull;
         result.add(
@@ -2305,7 +2303,7 @@ class _PlanEditorState extends State<_PlanEditor> {
         context
             .read<WorkoutProvider>()
             .workouts
-            .where((w) => w.canonicalId == e.workoutId)
+            .where((w) => w.id == e.workoutId)
             .firstOrNull;
     if (assigned != null) {
       await Navigator.push(

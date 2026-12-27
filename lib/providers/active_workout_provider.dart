@@ -37,31 +37,29 @@ class ActiveWorkoutProvider extends ChangeNotifier {
   int _extraElapsed = 0; // Reserve, falls später Pausen etc. hinzukommen
   DateTime? _pausedAt;
   bool _isPaused = false;
-  int? _sessionId;
-  int? _workoutVariantId;
   String? _activitySessionId;
   String? canonicalProfileId;
   String? canonicalSetupId;
-  final Map<int, String> _activityItemIds = {};
-  final Map<int, List<String>> _effortIdsByExercise = {};
+  final Map<String, String> _activityItemIds = {};
+  final Map<String, List<String>> _effortIdsByExercise = {};
   final List<Future<void> Function()> _pendingWrites = [];
   bool _drainingWrites = false;
   bool _disposed = false;
   Completer<void>? _drainCompleter;
   Object? _persistenceError;
-  final Map<int, int> _groupVariantSelections = {};
-  final Map<int, int> _slotExerciseSelections = {};
+  final Map<String, String> _groupVariantSelections = {};
+  final Map<String, String> _slotExerciseSelections = {};
   List<WorkoutSessionPlanGroup> _sessionPlanGroups = const [];
   List<Exercise> _planExercisePool = const [];
-  Set<int> _enabledOptionalSlotIds = <int>{};
+  Set<String> _enabledOptionalSlotIds = <String>{};
 
-  final Map<int, List<Map<String, String>>> _setsByExercise = {};
-  final Set<int> _closedExercises = {};
-  final Set<int> _controlledExercises = {};
-  final Map<int, int> _lastSetSecond = {};
-  bool closed(int id) => _closedExercises.contains(id);
-  bool controlled(int id) => _controlledExercises.contains(id);
-  int? lastSetSecond(int id) => _lastSetSecond[id];
+  final Map<String, List<Map<String, String>>> _setsByExercise = {};
+  final Set<String> _closedExercises = {};
+  final Set<String> _controlledExercises = {};
+  final Map<String, int> _lastSetSecond = {};
+  bool closed(String id) => _closedExercises.contains(id);
+  bool controlled(String id) => _controlledExercises.contains(id);
+  int? lastSetSecond(String id) => _lastSetSecond[id];
 
   Future<List<StrengthAttempt>> recentStrengthAttempts(Exercise exercise) {
     final workout = _workout;
@@ -74,11 +72,10 @@ class ActiveWorkoutProvider extends ChangeNotifier {
       catalogId: exercise.catalogId,
       profileId: canonicalProfileId,
       setupId: canonicalSetupId,
-      legacyVariantId: _workoutVariantId,
     );
   }
 
-  void closeExercise(int id, bool closed) {
+  void closeExercise(String id, bool closed) {
     if (_setsByExercise[id]?.isNotEmpty != true) return;
     if (closed) {
       _closedExercises.add(id);
@@ -90,7 +87,7 @@ class ActiveWorkoutProvider extends ChangeNotifier {
     notifyListeners();
   }
 
-  void confirmControlled(int id, bool confirmed) {
+  void confirmControlled(String id, bool confirmed) {
     if (_setsByExercise[id]?.isNotEmpty != true || closed(id)) return;
     if (confirmed) {
       _controlledExercises.add(id);
@@ -102,7 +99,7 @@ class ActiveWorkoutProvider extends ChangeNotifier {
   }
 
   // An early finish or feedback only applies to the exact sets reviewed.
-  void _invalidateSetReview(int id) {
+  void _invalidateSetReview(String id) {
     _lastSetSecond.remove(id);
     final wasClosed = _closedExercises.remove(id);
     if (_controlledExercises.remove(id) || wasClosed) persistPlan();
@@ -115,19 +112,18 @@ class ActiveWorkoutProvider extends ChangeNotifier {
   bool get isPaused => _isPaused;
   Workout? get workout => _workout;
   List<Exercise> get exercises => _exercises;
-  Map<int, List<Map<String, String>>> get setsByExercise => _setsByExercise;
-  int? get sessionId => _sessionId;
+  Map<String, List<Map<String, String>>> get setsByExercise => _setsByExercise;
   String? get activitySessionId => _activitySessionId;
   Object? get persistenceError => _persistenceError;
   bool get hasPendingWrites => _pendingWrites.isNotEmpty || _drainingWrites;
-  Map<int, int> get groupVariantSelections =>
+  Map<String, String> get groupVariantSelections =>
       Map.unmodifiable(_groupVariantSelections);
-  Map<int, int> get slotExerciseSelections =>
+  Map<String, String> get slotExerciseSelections =>
       Map.unmodifiable(_slotExerciseSelections);
   List<WorkoutSessionPlanGroup> get sessionPlanGroups =>
       List.unmodifiable(_sessionPlanGroups);
   List<Exercise> get planExercisePool => List.unmodifiable(_planExercisePool);
-  Set<int> get enabledOptionalSlotIds =>
+  Set<String> get enabledOptionalSlotIds =>
       Set.unmodifiable(_enabledOptionalSlotIds);
 
   Future<void> restorePersistedWorkout() async {
@@ -147,11 +143,11 @@ class ActiveWorkoutProvider extends ChangeNotifier {
     final exercisesById = {
       for (final exercise in allExercises) exercise.id: exercise,
     };
-    final itemIds = <int, String>{};
-    final itemToExercise = <String, int>{};
+    final itemIds = <String, String>{};
+    final itemToExercise = <String, String>{};
     final exercises = <Exercise>[];
     for (final row in snapshot.items) {
-      final localId = int.tryParse(row['source_local_id'] as String? ?? '');
+      final localId = row['source_local_id'] as String?;
       final itemId = row['id'] as String;
       final exercise = localId == null ? null : exercisesById[localId];
       if (localId == null || exercise == null) continue;
@@ -166,31 +162,27 @@ class ActiveWorkoutProvider extends ChangeNotifier {
         (a, b) => order.indexOf(a.id).compareTo(order.indexOf(b.id)),
       );
     }
-    Map<int, int> decodeSelections(String key) => {
-      for (final entry in (snapshot.selection[key] as Map? ?? {}).entries)
-        int.parse(entry.key as String): entry.value as int,
-    };
+    Map<String, String> decodeSelections(String key) =>
+        Map<String, String>.from(snapshot.selection[key] as Map? ?? const {});
     start(
       workout: workout.copyWith(name: snapshot.nameSnapshot ?? workout.name),
       exercises: exercises,
       activitySessionId: snapshot.sessionId,
-      sessionId: snapshot.selection['legacySessionId'] as int?,
       activityItemIds: itemIds,
       startedAt: snapshot.startedAt,
       planExercisePool: allExercises,
       canonicalProfileId: snapshot.profileId,
       canonicalSetupId: snapshot.setupId,
       sessionPlanGroups: snapshot.groups,
-      workoutVariantId: snapshot.selection['legacyVariantId'] as int?,
       groupSelections: decodeSelections('groups'),
       slotSelections: decodeSelections('slots'),
-      enabledOptionalSlotIds: Set<int>.from(
+      enabledOptionalSlotIds: Set<String>.from(
         snapshot.selection['optional'] as List? ?? [],
       ),
     );
 
     final valuesByEffort = <String, Map<String, String>>{};
-    final effortExercise = <String, int>{};
+    final effortExercise = <String, String>{};
     final effortOrder = <String, int>{};
     for (final row in snapshot.efforts) {
       final effortId = row['id'] as String;
@@ -226,11 +218,12 @@ class ActiveWorkoutProvider extends ChangeNotifier {
       _effortIdsByExercise.putIfAbsent(exerciseId, () => []).add(effortId);
     }
     _closedExercises.addAll(
-      (snapshot.selection['closedExercises'] as List? ?? []).whereType<int>(),
+      (snapshot.selection['closedExercises'] as List? ?? [])
+          .whereType<String>(),
     );
     _controlledExercises.addAll(
       (snapshot.selection['controlledExercises'] as List? ?? [])
-          .whereType<int>(),
+          .whereType<String>(),
     );
     notifyListeners();
   }
@@ -242,15 +235,13 @@ class ActiveWorkoutProvider extends ChangeNotifier {
   void start({
     required Workout workout,
     required List<Exercise> exercises,
-    int? sessionId,
-    int? workoutVariantId,
-    Map<int, int> groupSelections = const {},
-    Map<int, int> slotSelections = const {},
+    Map<String, String> groupSelections = const {},
+    Map<String, String> slotSelections = const {},
     List<WorkoutSessionPlanGroup> sessionPlanGroups = const [],
     List<Exercise> planExercisePool = const [],
-    Set<int> enabledOptionalSlotIds = const {},
+    Set<String> enabledOptionalSlotIds = const {},
     String? activitySessionId,
-    Map<int, String> activityItemIds = const {},
+    Map<String, String> activityItemIds = const {},
     DateTime? startedAt,
     String? canonicalProfileId,
     String? canonicalSetupId,
@@ -266,8 +257,6 @@ class ActiveWorkoutProvider extends ChangeNotifier {
     _controlledExercises.clear();
     _lastSetSecond.clear();
     _setsByExercise.clear();
-    _sessionId = sessionId;
-    _workoutVariantId = workoutVariantId;
     _activitySessionId = activitySessionId;
     this.canonicalProfileId = canonicalProfileId;
     this.canonicalSetupId = canonicalSetupId;
@@ -285,7 +274,7 @@ class ActiveWorkoutProvider extends ChangeNotifier {
       ..addAll(slotSelections);
     _sessionPlanGroups = List<WorkoutSessionPlanGroup>.from(sessionPlanGroups);
     _planExercisePool = List<Exercise>.from(planExercisePool);
-    _enabledOptionalSlotIds = Set<int>.from(enabledOptionalSlotIds);
+    _enabledOptionalSlotIds = Set<String>.from(enabledOptionalSlotIds);
 
     _startTicker();
     _notifyElapsed();
@@ -313,7 +302,7 @@ class ActiveWorkoutProvider extends ChangeNotifier {
               ? exercise.alias!.trim()
               : exercise.name,
       catalogIdSnapshot: exercise.catalogId,
-      sourceLocalId: '${exercise.id}',
+      sourceLocalId: exercise.id,
       sortOrder: _activityItemIds.length,
     );
     if (_disposed || _activitySessionId != sessionId) return;
@@ -321,25 +310,25 @@ class ActiveWorkoutProvider extends ChangeNotifier {
     persistPlan();
   }
 
-  void selectGroupVariant(int workoutGroupId, int groupVariantId) {
+  void selectGroupVariant(String workoutGroupId, String groupVariantId) {
     _groupVariantSelections[workoutGroupId] = groupVariantId;
     persistPlan();
     notifyListeners();
   }
 
-  void selectSlotExercise(int workoutSlotId, int exerciseId) {
+  void selectSlotExercise(String workoutSlotId, String exerciseId) {
     _slotExerciseSelections[workoutSlotId] = exerciseId;
     persistPlan();
     notifyListeners();
   }
 
-  void setEnabledOptionalSlotIds(Set<int> value) {
-    _enabledOptionalSlotIds = Set<int>.from(value);
+  void setEnabledOptionalSlotIds(Set<String> value) {
+    _enabledOptionalSlotIds = Set<String>.from(value);
     persistPlan();
     notifyListeners();
   }
 
-  void addSet(int exerciseId, Map<String, String> entry) {
+  void addSet(String exerciseId, Map<String, String> entry) {
     _invalidateSetReview(exerciseId);
     _lastSetSecond[exerciseId] = elapsedTotalSeconds;
     _setsByExercise.putIfAbsent(exerciseId, () => []);
@@ -351,19 +340,13 @@ class ActiveWorkoutProvider extends ChangeNotifier {
   }
 
   Map<String, Object?> get selectionSnapshot => {
-    if (_workoutVariantId != null) 'legacyVariantId': _workoutVariantId,
-    if (_sessionId != null) 'legacySessionId': _sessionId,
     if (_closedExercises.isNotEmpty)
       'closedExercises': _closedExercises.toList(),
     if (_controlledExercises.isNotEmpty)
       'controlledExercises': _controlledExercises.toList(),
     'exercises': _exercises.map((e) => e.id).toList(),
-    'groups': {
-      for (final e in _groupVariantSelections.entries) '${e.key}': e.value,
-    },
-    'slots': {
-      for (final e in _slotExerciseSelections.entries) '${e.key}': e.value,
-    },
+    'groups': Map.of(_groupVariantSelections),
+    'slots': Map.of(_slotExerciseSelections),
     'optional': _enabledOptionalSlotIds.toList(),
   };
 
@@ -384,7 +367,7 @@ class ActiveWorkoutProvider extends ChangeNotifier {
 
   /// Aktualisiert den zuletzt erfassten Satz für eine Übung,
   /// oder fügt einen neuen hinzu, falls noch keiner existiert.
-  void updateLastSet(int exerciseId, Map<String, String> entry) {
+  void updateLastSet(String exerciseId, Map<String, String> entry) {
     final list = _setsByExercise[exerciseId];
     if (list != null && list.isNotEmpty) {
       _invalidateSetReview(exerciseId);
@@ -401,7 +384,7 @@ class ActiveWorkoutProvider extends ChangeNotifier {
     notifyListeners();
   }
 
-  void removeLastSet(int exerciseId) {
+  void removeLastSet(String exerciseId) {
     final list = _setsByExercise[exerciseId];
     if (list != null && list.isNotEmpty) {
       _invalidateSetReview(exerciseId);
@@ -414,7 +397,7 @@ class ActiveWorkoutProvider extends ChangeNotifier {
     }
   }
 
-  void removeSetAt(int exerciseId, int index) {
+  void removeSetAt(String exerciseId, int index) {
     final list = _setsByExercise[exerciseId];
     if (list != null && index >= 0 && index < list.length) {
       _invalidateSetReview(exerciseId);
@@ -428,7 +411,7 @@ class ActiveWorkoutProvider extends ChangeNotifier {
   }
 
   void _enqueueEffortWrite(
-    int exerciseId,
+    String exerciseId,
     String effortId,
     Map<String, String> values,
   ) {
@@ -611,8 +594,6 @@ class ActiveWorkoutProvider extends ChangeNotifier {
     _controlledExercises.clear();
     _lastSetSecond.clear();
     _setsByExercise.clear();
-    _sessionId = null;
-    _workoutVariantId = null;
     _activitySessionId = null;
     canonicalSetupId = null;
     canonicalProfileId = null;
@@ -624,7 +605,7 @@ class ActiveWorkoutProvider extends ChangeNotifier {
     _slotExerciseSelections.clear();
     _sessionPlanGroups = const [];
     _planExercisePool = const [];
-    _enabledOptionalSlotIds = <int>{};
+    _enabledOptionalSlotIds = <String>{};
     elapsedSeconds.value = 0;
     notifyListeners();
   }

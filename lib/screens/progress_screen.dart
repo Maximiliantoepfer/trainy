@@ -309,7 +309,7 @@ class _ProgressScreenState extends State<ProgressScreen>
 
         // pinned:{id}
         if (item.startsWith('pinned:')) {
-          final id = int.tryParse(item.substring(7));
+          final id = item.substring(7);
           final pc = provider.pinnedCharts.where((p) => p.id == id).firstOrNull;
           if (pc == null ||
               (choice?.exerciseId == pc.exerciseId &&
@@ -351,7 +351,7 @@ class _ProgressScreenState extends State<ProgressScreen>
     final planned =
         store == null
             ? workouts
-                .where((w) => summary.plannedWorkoutIds.contains(w.canonicalId))
+                .where((w) => summary.plannedWorkoutIds.contains(w.id))
                 .toList()
             : const <Workout>[];
     final runs =
@@ -399,17 +399,18 @@ class _ProgressScreenState extends State<ProgressScreen>
             ),
       ));
     }
+    final linkedIds =
+        strength.map((e) => e.sessionId).whereType<String>().toSet();
     for (final e in strength) {
-      final match =
-          completed
-              .where(
-                (v) =>
-                    v.strengthTimestamp != null
-                        ? v.strengthTimestamp == e.date.millisecondsSinceEpoch
-                        : e.sessionId != null &&
-                            v.strengthSessionId == e.sessionId,
-              )
-              .firstOrNull;
+      final matches = unmatched.where(
+        (v) =>
+            e.sessionId != null
+                ? v.sessionId == e.sessionId
+                : !linkedIds.contains(v.sessionId) &&
+                    v.workoutId == e.workoutId &&
+                    v.strengthTimestamp == e.date.millisecondsSinceEpoch,
+      );
+      final match = matches.singleOrNull;
       unmatched.remove(match);
       activity.add((
         name:
@@ -429,8 +430,7 @@ class _ProgressScreenState extends State<ProgressScreen>
     for (final e in unmatched) {
       if (e.kind == 'running' ||
           e.sessionId == null ||
-          (strength.isNotEmpty &&
-              e.strengthSessionId == null &&
+          (strength.any((entry) => entry.sessionId == null) &&
               e.strengthTimestamp == null)) {
         continue;
       }
@@ -601,14 +601,14 @@ class _ProgressScreenState extends State<ProgressScreen>
   }
 
   /// Findet die meisttrainierte Übung + passende Kombimetrik.
-  (int, String)? _findRecommendation(
+  (String, String)? _findRecommendation(
     List<WorkoutEntry> entries,
     List<Exercise> exercises,
   ) {
     if (entries.isEmpty || exercises.isEmpty) return null;
 
     // Zähle Einträge pro Übung
-    final counts = <int, int>{};
+    final counts = <String, int>{};
     for (final entry in entries) {
       for (final exId in entry.results.keys) {
         counts[exId] = (counts[exId] ?? 0) + 1;

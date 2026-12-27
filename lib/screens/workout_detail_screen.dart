@@ -478,11 +478,7 @@ class _WorkoutDetailScreenState extends State<WorkoutDetailScreen> {
       context
           .read<WorkoutProvider>()
           .workouts
-          .where(
-            (w) =>
-                w.canonicalId ==
-                (_entry?.workoutId ?? widget.workout.canonicalId),
-          )
+          .where((w) => w.id == (_entry?.workoutId ?? widget.workout.id))
           .firstOrNull ??
       widget.workout;
 
@@ -513,7 +509,7 @@ class _WorkoutDetailScreenState extends State<WorkoutDetailScreen> {
   Future<void> _load({bool propagateErrors = false}) async {
     try {
       final setups = await _repository.setupsForWorkout(
-        _entry?.workoutId ?? widget.workout.canonicalId,
+        _entry?.workoutId ?? widget.workout.id,
       );
       if (!mounted) return;
       setState(() {
@@ -694,7 +690,7 @@ class _WorkoutDetailScreenState extends State<WorkoutDetailScreen> {
         return;
       }
       final created = await _repository.createSetup(
-        workoutId: widget.workout.canonicalId,
+        workoutId: widget.workout.id,
         name: result.name,
         profileId: result.profileId,
         copyFromSetupId: copyId,
@@ -911,7 +907,7 @@ class _WorkoutDetailScreenState extends State<WorkoutDetailScreen> {
       )).firstWhere((e) => e.id == entry.id);
       if (!mounted) return;
       if (fresh.workoutId == null ||
-          !workouts.workouts.any((w) => w.canonicalId == fresh.workoutId)) {
+          !workouts.workouts.any((w) => w.id == fresh.workoutId)) {
         throw StateError('Workout unavailable');
       }
       _entry = fresh;
@@ -964,53 +960,38 @@ class _WorkoutDetailScreenState extends State<WorkoutDetailScreen> {
       ).showSnackBar(SnackBar(content: Text(context.l10n.addExercisesToStart)));
       return;
     }
-    // Runtime bridge IDs are assigned without hash collisions and frozen in the session snapshot.
-    var nextId = 0;
-    final runtimeIds = <String, int>{};
-    int runtimeId(String id) => runtimeIds.putIfAbsent(id, () => ++nextId);
     final sessionGroups = <WorkoutSessionPlanGroup>[];
-    final groupSelections = <int, int>{};
-    final slotSelections = <int, int>{};
-    final slotIds = <int?>[];
+    final groupSelections = <String, String>{};
+    final slotSelections = <String, String>{};
     for (final group in plan.setup.groups) {
-      final variants = <WorkoutSessionPlanGroupVariant>[];
-      for (final variant in group.variants) {
-        final slots = <WorkoutSessionPlanSlot>[];
-        for (final slot in variant.slots) {
-          final id = runtimeId(slot.id);
-          slots.add(
-            WorkoutSessionPlanSlot(
-              id: id,
-              exerciseId: slot.localExerciseId,
-              isOptional: slot.isOptional,
-              prescription: slot.prescription,
-              alternativeExerciseIds: slot.alternativeLocalExerciseIds,
-            ),
-          );
-          if (variant.id == group.selectedVariantId) {
-            slotSelections[id] = slot.localExerciseId;
-            slotIds.add(id);
-          }
-        }
-        variants.add(
-          WorkoutSessionPlanGroupVariant(
-            id: runtimeId(variant.id),
-            name: variant.name,
-            slots: slots,
-          ),
-        );
+      final selected = group.selectedVariant;
+      groupSelections[group.id] = selected.id;
+      for (final slot in selected.slots) {
+        slotSelections[slot.id] = slot.localExerciseId;
       }
-      final groupId = runtimeId(group.id);
-      final selected = runtimeId(group.selectedVariantId);
-      groupSelections[groupId] = selected;
       sessionGroups.add(
         WorkoutSessionPlanGroup(
-          workoutGroupId: groupId,
-          sourceId: group.id,
+          workoutGroupId: group.id,
           name: group.name,
           kind: group.kind,
-          selectedGroupVariantId: selected,
-          variants: variants,
+          selectedGroupVariantId: selected.id,
+          variants: [
+            for (final variant in group.variants)
+              WorkoutSessionPlanGroupVariant(
+                id: variant.id,
+                name: variant.name,
+                slots: [
+                  for (final slot in variant.slots)
+                    WorkoutSessionPlanSlot(
+                      id: slot.id,
+                      exerciseId: slot.localExerciseId,
+                      isOptional: slot.isOptional,
+                      prescription: slot.prescription,
+                      alternativeExerciseIds: slot.alternativeLocalExerciseIds,
+                    ),
+                ],
+              ),
+          ],
         ),
       );
     }
@@ -1023,7 +1004,7 @@ class _WorkoutDetailScreenState extends State<WorkoutDetailScreen> {
               workout: _workout,
               exercises: exercises,
               autoStart: true,
-              workoutSlotIds: slotIds,
+              workoutSlotIds: slotSelections.keys.toList(growable: false),
               initialSlotSelections: slotSelections,
               initialGroupSelections: groupSelections,
               sessionPlanGroups: sessionGroups,
@@ -1102,10 +1083,7 @@ class _WorkoutDetailScreenState extends State<WorkoutDetailScreen> {
     );
     if (!mounted || day == null) return;
     await _mutate(() async {
-      await _repository.assignToDay(
-        workoutId: widget.workout.canonicalId,
-        weekday: day,
-      );
+      await _repository.assignToDay(workoutId: widget.workout.id, weekday: day);
     });
   }
 
@@ -1328,10 +1306,7 @@ class _WorkoutDetailScreenState extends State<WorkoutDetailScreen> {
                             ),
                         onReorderGroups:
                             (ids) => _mutate(
-                              () => _repository.reorderGroups(
-                                workout.canonicalId,
-                                ids,
-                              ),
+                              () => _repository.reorderGroups(workout.id, ids),
                             ),
                       ),
                   ],

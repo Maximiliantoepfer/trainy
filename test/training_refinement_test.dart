@@ -274,20 +274,18 @@ void main() {
           primaryGoal: WorkoutPrimaryGoal.strength,
           setupName: 'Home',
           profileId: 'home',
-          exerciseIds: [1, 2, 3, 4],
+          exerciseIds: ['1', '2', '3', '4'],
           prescriptions: {
-            1: StrengthPrescription(sets: 3),
-            2: StrengthPrescription(sets: 2),
+            '1': StrengthPrescription(sets: 3),
+            '2': StrengthPrescription(sets: 2),
           },
         ),
       );
-      final setup = (await workouts.setupsForWorkout(w.canonicalId)).single;
+      final setup = (await workouts.setupsForWorkout(w.id)).single;
       final p = TrainingProgram(
         name: 'Training plan',
         start: monday,
-        slots: [
-          ProgramSlot(weekday: 1, label: 'fullBody', workoutId: w.canonicalId),
-        ],
+        slots: [ProgramSlot(weekday: 1, label: 'fullBody', workoutId: w.id)],
       );
       await programs.save(p);
       final entry =
@@ -317,7 +315,7 @@ void main() {
         );
         expect(parts.length, 2);
         expect(parts.every((e) => e.splitSourceId == entry.id), isTrue);
-        final combined = <int>[];
+        final combined = <String>[];
         for (final part in parts) {
           final s = (await workouts.setupsForWorkout(part.workoutId!)).single;
           combined.addAll(
@@ -326,7 +324,7 @@ void main() {
                 .map((s) => s.localExerciseId),
           );
         }
-        expect(combined.toSet(), {1, 2, 3, 4});
+        expect(combined.toSet(), {'1', '2', '3', '4'});
         expect(combined.length, 4);
         expect((await db.query('workout_slot_prescriptions')).length, 4);
         final next = await programs.entries(
@@ -370,17 +368,16 @@ void main() {
         );
         final part = parts.first;
         final w = (await workouts.workouts()).firstWhere(
-          (w) => w.canonicalId == part.workoutId,
+          (w) => w.id == part.workoutId,
         );
         final session = await ActivityRepository(
           databaseService: database,
         ).startWorkoutActivity(
-          localWorkoutId: w.id,
           nameSnapshot: w.name,
           activityType: 'strength',
           tags: ['strength'],
           items: [],
-          workoutId: w.canonicalId,
+          workoutId: w.id,
           trainingProgramId: p.id,
           plannedOccurrenceId: part.id,
           startedAt: part.date,
@@ -482,12 +479,11 @@ void main() {
         final workout = (await workouts.workouts()).single;
         final activity = ActivityRepository(databaseService: database);
         final session = await activity.startWorkoutActivity(
-          localWorkoutId: workout.id,
           nameSnapshot: workout.name,
           activityType: 'strength',
           tags: ['strength'],
           items: [],
-          workoutId: workout.canonicalId,
+          workoutId: workout.id,
           trainingProgramId: p.id,
           plannedOccurrenceId: entry.id,
           startedAt: monday,

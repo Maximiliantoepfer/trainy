@@ -16,7 +16,8 @@ import '../l10n/planning_l10n.dart';
 import 'chart_data_builder.dart';
 import 'tap_scale.dart';
 
-typedef ExerciseChartChoice = ({int exerciseId, String metric, String range});
+typedef ExerciseChartChoice =
+    ({String exerciseId, String metric, String range});
 
 List<String> chartMetrics(Exercise ex) => [
   if (ex.trackDuration && ex.trackDistance) 'speed',
@@ -80,7 +81,7 @@ class FilteredExerciseProgressChart extends StatefulWidget {
 class _FilteredExerciseProgressChartState
     extends State<FilteredExerciseProgressChart> {
   late ExerciseChartChoice? _choice = widget.initial;
-  int? get _selectedExerciseId => _choice?.exerciseId;
+  String? get _selectedExerciseId => _choice?.exerciseId;
   String get _metric => _choice!.metric;
   String get _timeRange => _choice!.range;
   int? _highlightedIndex;
@@ -100,7 +101,7 @@ class _FilteredExerciseProgressChartState
     final allExercises = context.watch<ExerciseProvider>().exercises;
 
     // Nur Übungen anzeigen, die tatsächlich Daten haben
-    final exerciseIdsWithData = <int>{};
+    final exerciseIdsWithData = <String>{};
     for (final entry in entries) {
       exerciseIdsWithData.addAll(entry.results.keys);
     }
@@ -407,7 +408,7 @@ class _FilteredExerciseProgressChartState
 
     if (!context.mounted) return;
 
-    final selectedId = await showModalBottomSheet<int>(
+    final selectedId = await showModalBottomSheet<String>(
       context: context,
       isScrollControlled: true,
       useSafeArea: true,

@@ -1,4 +1,5 @@
 import '../models/pinned_chart.dart';
+import '../utils/uuid_v4.dart';
 import 'app_database.dart';
 
 class PinnedChartDatabase {
@@ -11,7 +12,7 @@ class PinnedChartDatabase {
     return rows.map(PinnedChart.fromMap).toList();
   }
 
-  Future<PinnedChart> add(int exerciseId, String metric) async {
+  Future<PinnedChart> add(String exerciseId, String metric) async {
     final db = await AppDatabase.instance.database;
     // Next sort index
     final maxSort = await db.rawQuery(
@@ -19,9 +20,8 @@ class PinnedChartDatabase {
     );
     final nextSort = (maxSort.first['next'] as int?) ?? 0;
 
-    final id = DateTime.now().millisecondsSinceEpoch;
     final chart = PinnedChart(
-      id: id,
+      id: UuidV4.generate(),
       exerciseId: exerciseId,
       metric: metric,
       sort: nextSort,
@@ -30,13 +30,13 @@ class PinnedChartDatabase {
     return chart;
   }
 
-  Future<void> remove(int id) async {
+  Future<void> remove(String id) async {
     final db = await AppDatabase.instance.database;
     await db.delete('pinned_charts', where: 'id = ?', whereArgs: [id]);
   }
 
   /// Aktualisiert die Sortierreihenfolge. [orderedIds] enthält alle IDs in der gewünschten Reihenfolge.
-  Future<void> reorder(List<int> orderedIds) async {
+  Future<void> reorder(List<String> orderedIds) async {
     final db = await AppDatabase.instance.database;
     await db.transaction((txn) async {
       for (int i = 0; i < orderedIds.length; i++) {

@@ -109,7 +109,7 @@ void main() {
     addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
     final db = await AppDatabase.instance.database;
     await db.insert('exercises', {
-      'id': 42,
+      'id': 'squat',
       'name': 'Lift',
       'description': '',
       'trackedFields': '{}',
@@ -118,7 +118,8 @@ void main() {
       'units': '{}',
     });
     await db.insert('exercise_images', {
-      'exerciseId': 42,
+      'id': 'photo',
+      'exerciseId': 'squat',
       'relativePath': 'exercise_images/local.jpg',
       'isCover': 1,
     });
@@ -129,7 +130,7 @@ void main() {
 
     final restored = await AppDatabase.instance.database;
     final photo = (await restored.query('exercise_images')).single;
-    expect(photo['exerciseId'], 42);
+    expect(photo['exerciseId'], 'squat');
     expect(photo['relativePath'], 'exercise_images/local.jpg');
     expect(await original.readAsBytes(), [1, 2, 3]);
   });

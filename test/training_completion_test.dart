@@ -13,7 +13,10 @@ import 'package:trainy/services/training_completion.dart';
 
 void main() {
   test('work sets are capped per exercise; no credit for extra movements', () {
-    final work = TrainingCompletion.strength({1: 4, 2: 4}, {1: 7, 2: 1, 3: 5});
+    final work = TrainingCompletion.strength(
+      {'1': 4, '2': 4},
+      {'1': 7, '2': 1, '3': 5},
+    );
     expect(work.done / work.planned, .625);
   });
   test(
@@ -136,7 +139,6 @@ void main() {
   });
   Future<String> lift({ProgramEntry? planned}) async {
     final session = await lifts.startWorkoutActivity(
-      localWorkoutId: 42,
       nameSnapshot: 'Full body',
       activityType: 'strength',
       tags: ['strength'],
@@ -152,7 +154,6 @@ void main() {
         'workSets': 5,
         'recordedSets': 5,
         'partial': true,
-        'legacySessionId': 22,
         'entryTimestamp': 123,
       },
     );
@@ -187,7 +188,7 @@ void main() {
       final id = await lift();
       final option = (await repo.matchingAppointments(id)).single;
       final week = await repo.weekEntries(plan, start, tomorrow);
-      expect(week.where((e) => e.isFree).single.strengthSessionId, 22);
+      expect(week.where((e) => e.isFree).single.sessionId, id);
       expect(week.where((e) => !e.isFree).single.sessionId, isNull);
       expect(week.where((e) => e.isFree).single.strengthTimestamp, 123);
       expect(

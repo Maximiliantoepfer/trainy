@@ -339,7 +339,6 @@ class ProgramEntry {
     this.partial = false,
     this.progress,
     this.isFree = false,
-    this.strengthSessionId,
     this.strengthTimestamp,
   });
   final String id, planId, name, kind;
@@ -349,7 +348,7 @@ class ProgramEntry {
   final DateTime? originalDate;
   final ScheduledCardioWorkout? cardio;
   final bool completed, partial, isFree;
-  final int? strengthSessionId, strengthTimestamp;
+  final int? strengthTimestamp;
 
   /// Measured work only. A manual confirmation does not change this value.
   final double? progress;

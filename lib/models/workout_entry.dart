@@ -1,16 +1,16 @@
 // lib/models/workout_entry.dart
 
 class WorkoutEntry {
-  final int id;
-  final int workoutId;
+  final String id;
+  final String workoutId;
   final DateTime date;
 
   /// Ergebnisse: exerciseId -> {fieldName: value}
-  final Map<int, Map<String, dynamic>> results;
+  final Map<String, Map<String, dynamic>> results;
 
   /// Session-Timer-Dauer in Sekunden (nullable für ältere Einträge).
   final int? durationSeconds;
-  final int? sessionId;
+  final String? sessionId;
   final String? nameSnapshot;
   final bool partial;
 

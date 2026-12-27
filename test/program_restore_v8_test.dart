@@ -56,19 +56,17 @@ void main() {
             primaryGoal: WorkoutPrimaryGoal.strength,
             setupName: 'Gym',
             profileId: 'gym',
-            exerciseIds: [1],
-            prescriptions: {1: StrengthPrescription(sets: 3, restSeconds: 100)},
+            exerciseIds: ['1'],
+            prescriptions: {
+              '1': StrengthPrescription(sets: 3, restSeconds: 100),
+            },
           ),
         );
         final source = TrainingProgram(
           name: 'Old',
           start: monday,
           slots: [
-            ProgramSlot(
-              weekday: 1,
-              label: 'upper',
-              workoutId: workout.canonicalId,
-            ),
+            ProgramSlot(weekday: 1, label: 'upper', workoutId: workout.id),
           ],
         );
         await programs.save(source);
@@ -89,8 +87,7 @@ void main() {
         await programs.initialize();
         expect(await programs.activeId(), source.id);
         expect((await programs.draft('plan:new'))!['step'], 2);
-        final setup =
-            (await workouts.setupsForWorkout(workout.canonicalId)).single;
+        final setup = (await workouts.setupsForWorkout(workout.id)).single;
         final slot = setup.groups.expand((g) => g.selectedVariant.slots).single;
         expect(slot.prescription!.sets, 3);
         expect(slot.prescription!.restSeconds, 100);

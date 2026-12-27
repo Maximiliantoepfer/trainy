@@ -82,8 +82,8 @@ class ExerciseProvider extends ChangeNotifier {
     }
   }
 
-  Future<int> addOrUpdateExercise({
-    int? id,
+  Future<String> addOrUpdateExercise({
+    String? id,
     required String name,
     String description = '',
     required bool trackSets,
@@ -169,7 +169,7 @@ class ExerciseProvider extends ChangeNotifier {
 
   /// Materializes a catalog item only when the user actually selects it for
   /// tracking. The bundled items are never seeded into SQLite.
-  Future<int> addCatalogExercise(LocalizedCatalogExercise item) async {
+  Future<String> addCatalogExercise(LocalizedCatalogExercise item) async {
     final existing = await ExerciseDatabase.instance.activateCatalogExercise(
       item.definition.id,
     );
@@ -199,7 +199,7 @@ class ExerciseProvider extends ChangeNotifier {
   Future<List<DuplicateSuggestion>> duplicateSuggestions() =>
       ExerciseDatabase.instance.getOpenDuplicateSuggestions();
 
-  Future<void> dismissDuplicateSuggestion(int id) async {
+  Future<void> dismissDuplicateSuggestion(String id) async {
     await ExerciseDatabase.instance.setDuplicateSuggestionStatus(
       id,
       'dismissed',
@@ -228,7 +228,7 @@ class ExerciseProvider extends ChangeNotifier {
 
   /// Last Values nach einer Session setzen (für Prefill im nächsten Dialog)
   Future<void> updateLastValues(
-    int exerciseId,
+    String exerciseId,
     Map<String, String> lastValues,
   ) async {
     await ExerciseDatabase.instance.updateLastValues(exerciseId, lastValues);
@@ -241,7 +241,7 @@ class ExerciseProvider extends ChangeNotifier {
     }
   }
 
-  Future<void> deleteExercise(int exerciseId) async {
+  Future<void> deleteExercise(String exerciseId) async {
     await ExerciseDatabase.instance.deleteExercise(exerciseId);
     _exercises.removeWhere((x) => x.id == exerciseId);
     notifyListeners();
@@ -249,7 +249,7 @@ class ExerciseProvider extends ChangeNotifier {
   }
 
   /// Redirects future workouts without rewriting their slots or past entries.
-  Future<void> mergeExercise(int sourceId, int targetId) async {
+  Future<void> mergeExercise(String sourceId, String targetId) async {
     final sourceName = _exercises.firstWhere((e) => e.id == sourceId).name;
     await ExerciseDatabase.instance.mergeExercises(sourceId, targetId);
     _exercises.removeWhere((e) => e.id == sourceId);
@@ -265,23 +265,24 @@ class ExerciseProvider extends ChangeNotifier {
   }
 
   /// Zählt Fortschrittseinträge für eine Übung (für Merge-Bestätigung).
-  Future<int> countEntriesForExercise(int exerciseId) async {
+  Future<int> countEntriesForExercise(String exerciseId) async {
     return ExerciseDatabase.instance.countEntriesForExercise(exerciseId);
   }
 
   /// Gibt vollständige Merge-History-Einträge zurück.
-  Future<List<Map<String, dynamic>>> getMergeHistoryFull(int exerciseId) =>
+  Future<List<Map<String, dynamic>>> getMergeHistoryFull(String exerciseId) =>
       ExerciseDatabase.instance.getMergeHistoryFull(exerciseId);
 
-  Future<List<Map<String, dynamic>>> activeRedirectsForTarget(int exerciseId) =>
-      ExerciseDatabase.instance.getActiveRedirectsForTarget(exerciseId);
+  Future<List<Map<String, dynamic>>> activeRedirectsForTarget(
+    String exerciseId,
+  ) => ExerciseDatabase.instance.getActiveRedirectsForTarget(exerciseId);
 
-  Future<void> undoMerge(int redirectId) async {
+  Future<void> undoMerge(String redirectId) async {
     await ExerciseDatabase.instance.undoMerge(redirectId);
     await loadExercises();
   }
 
   /// Entfernt einen Merge-History-Eintrag.
-  Future<void> deleteMergeHistoryEntry(int id) =>
+  Future<void> deleteMergeHistoryEntry(String id) =>
       ExerciseDatabase.instance.deleteMergeHistoryEntry(id);
 }

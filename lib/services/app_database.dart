@@ -46,12 +46,13 @@ class AppDatabase {
     filePath,
     version: DatabaseSchemaV2.schemaVersion,
     onConfigure: (db) async {
-      // SQLite does not enable foreign keys per connection by default.
-      await db.execute('PRAGMA foreign_keys = ON');
+      await DatabaseSchemaV2.configure(db);
     },
     onCreate: (db, _) => DatabaseSchemaV2.create(db),
     onUpgrade: DatabaseSchemaV2.upgrade,
     onOpen: (db) async {
+      // SQLite only allows changing this setting outside a transaction.
+      await db.execute('PRAGMA foreign_keys = ON');
       final enabled = Sqflite.firstIntValue(
         await db.rawQuery('PRAGMA foreign_keys'),
       );

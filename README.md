@@ -145,7 +145,7 @@ lib/
 
 ## Datenbank-Schema (Datenepoche 2)
 
-SQLite verwendet Schema 12 innerhalb der Datenepoche 2. Die Schemaversion
+SQLite verwendet Schema 13 innerhalb der Datenepoche 2. Die Schemaversion
 steht in [DatabaseSchemaV2](lib/services/database_schema_v2.dart). Der
 [Backup-Service](lib/services/local_backup_service.dart) prüft beim Import
 zusätzlich die zugehörige Revision. ZIP-Format, Datenepoche und SQLite-Schema
@@ -168,27 +168,37 @@ werden unabhängig voneinander versioniert.
 
 - `workout_templates` und die zugehörigen Varianten, Gruppen und Slots sind die
   einzige Quelle für Kraft-Workouts. `workout_entries.workoutId` verweist direkt
-  auf den eindeutigen lokalen Schlüssel `workout_templates.legacy_local_id`.
+  auf `workout_templates.id`. Übungen in Plänen und im Verlauf teilen sich denselben Textschlüssel.
 - `exercises` enthält die editierbaren Übungsdaten, darunter Einheiten und letzte
-  Werte. `exercise_items` verknüpft diese Übungen mit den UUIDs im Trainingsplan.
+  Werte. `exercise_items` verknüpft diese Übungen mit dem Trainingsplan.
 - `activity_sessions` und die zugehörigen Detailtabellen speichern die ausgeführte
   Einheit. `workout_entries` enthält die bearbeitbaren Kraftwerte im Verlauf.
 - `workout_weekly_schedule` hält die Wochentage von Vorlagen fest. Ein konkretes
   Trainingsprogramm mit Ausnahmen und Entwürfen liegt in den Programmtabellen.
 
-### Start und Wechsel auf Schema 12
+### Start und Wechsel auf Schema 13
 
-Neue Installationen legen direkt Schema 12 an. Trainy prüft Datenepoche,
-Schemaversion und Revision in SQLite. Die einzige unterstützte Vorversion ist
-Schema 11 (`2026-10-21.11`). Beim Update entfallen 20 Tabellen. Die App prüft
-zuvor, ob für jeden alten Workout-Schlüssel eine aktuelle Vorlage existiert
-und ob die übrigen entfallenden Tabellen bis auf reine Seed-Marker leer sind.
-Die Umstellung und die Prüfung der Fremdschlüssel laufen in einer Transaktion.
+Neue Installationen legen direkt Schema 13 an. Trainingsdaten verwenden
+stabile Text-IDs. Übungen, Vorlagen, Gruppen, Varianten und Übungsplätze
+behalten diese IDs beim Start einer Einheit und beim Wiederaufnehmen.
+Eine gespeicherte Einheit verknüpft ihre Ergebnisse über die Session-ID.
+Auch zwei Einheiten derselben Vorlage zum gleichen Zeitpunkt bleiben getrennt.
+Einzelne Einstellungszeilen verwenden weiterhin den festen Schlüssel `0`.
+
+Trainy prüft Datenepoche, Schemaversion und Revision in SQLite. Unterstützt
+werden Updates von Schema 11 und 12. Die alten lokalen Nummern werden einmalig
+den vorhandenen Text-IDs zugeordnet. Dazu zählen auch Verweise in gespeicherten
+Trainingsständen, Diagrammen und Übungszusammenführungen. Die Übernahme
+der SQLite-Daten und der ZIP-Sicherungen verwendet dieselbe Zuordnungslogik.
+Bei Schema 11 prüft die App zudem, ob die 20 veralteten Tabellen entfernt
+werden können. Die Umstellung und die Prüfung der Fremdschlüssel laufen
+in einer Transaktion. Danach ist die Fremdschlüsselprüfung für jede
+App-Verbindung aktiv.
 
 Bei unbekannter Version, unvollständiger Struktur oder nicht zuordenbaren Daten
 bleibt die bisherige Datenbank erhalten. Die Wiederherstellungsansicht bietet
 einen erneuten Versuch, Rohdatenexport und einen separat bestätigten lokalen
-Reset. `PRAGMA foreign_keys = ON` ist für jede Verbindung aktiv.
+Reset.
 
 ---
 
@@ -337,8 +347,8 @@ Cloud-Status angezeigt.
 Neue Sicherungen verwenden ZIP-Format 3. Sie enthalten Manifest, Datenepoche,
 Schema- und Katalogversion, befüllte Tabellen, persönliche Bilder und Prüfsummen.
 Sensordaten werden nur nach Einwilligung in `sensors.ndjson` geschrieben.
-Der Import akzeptiert Format 3 mit Schema 12 oder der vorherigen Revision
-von Schema 11. Ältere Archive werden abgewiesen. Vor einem Restore werden Pfade,
+Der Import akzeptiert Format 3 mit den geprüften Revisionen von Schema 11, 12
+und 13. Ältere Archive werden abgewiesen. Vor einem Restore werden Pfade,
 Größenlimits, Checksummen und Fremdschlüssel in einer temporären Datenbank
 geprüft. Erst dann ersetzt das Backup die lokale Datenbank als Ganzes. Ein
 zeilenweises Zusammenführen sowie v1-/JSON-Backups werden bewusst nicht mehr

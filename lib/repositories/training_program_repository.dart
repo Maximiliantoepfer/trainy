@@ -1577,7 +1577,6 @@ class TrainingProgramRepository {
             match?['status'] == 'completed' && (!work.partial || confirmed),
         partial: work.partial,
         progress: work.fraction,
-        strengthSessionId: work.legacyId,
         strengthTimestamp: work.timestamp,
         sessionId: match?['id'] as String?,
         splitSourceId: splitSourceId,
@@ -2253,8 +2252,7 @@ class TrainingProgramRepository {
         )).single;
     final id =
             '${WorkoutPlanningRepository.occurrencePrefix}${UuidV4.generate()}',
-        setupId = UuidV4.generate(),
-        localId = await WorkoutPlanningRepository.nextLocalWorkoutId(txn);
+        setupId = UuidV4.generate();
     final name =
         part == null
             ? original['name'] as String
@@ -2262,7 +2260,6 @@ class TrainingProgramRepository {
     await txn.insert('workout_templates', {
       ...original,
       'id': id,
-      'legacy_local_id': localId,
       'name': name,
     });
     for (final tag in await txn.query(
@@ -2422,7 +2419,7 @@ class TrainingProgramRepository {
         AND NOT EXISTS (SELECT 1 FROM plan_slot_overrides WHERE workout_id=w.id)
         AND NOT EXISTS (SELECT 1 FROM training_programs WHERE instr(program_json,w.id)>0)
         AND NOT EXISTS (SELECT 1 FROM activity_sessions WHERE workout_id=w.id)
-        AND NOT EXISTS (SELECT 1 FROM workout_entries WHERE workoutId=w.legacy_local_id)
+        AND NOT EXISTS (SELECT 1 FROM workout_entries WHERE workoutId=w.id)
     ''',
       [id],
     );
@@ -2669,7 +2666,6 @@ class TrainingProgramRepository {
           partial: work.partial,
           progress: work.fraction,
           strengthTimestamp: work.timestamp,
-          strengthSessionId: work.legacyId,
           date: DateTime.fromMillisecondsSinceEpoch(
             row['started_at_utc'] as int,
           ),

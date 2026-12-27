@@ -1051,7 +1051,7 @@ class _PlanWeekViewState extends State<PlanWeekView> {
           context
               .read<WorkoutProvider>()
               .workouts
-              .where((w) => w.canonicalId == entry.workoutId)
+              .where((w) => w.id == entry.workoutId)
               .firstOrNull;
       if (w != null) {
         await Navigator.push(

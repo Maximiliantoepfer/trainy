@@ -1,6 +1,6 @@
 class PinnedChart {
-  final int id;
-  final int exerciseId;
+  final String id;
+  final String exerciseId;
   final String
   metric; // 'volume', 'speed', 'reps', 'weight', 'duration', 'distance', 'sets'
   final int sort;
@@ -20,8 +20,8 @@ class PinnedChart {
   };
 
   factory PinnedChart.fromMap(Map<String, dynamic> map) => PinnedChart(
-    id: map['id'] as int,
-    exerciseId: map['exerciseId'] as int,
+    id: map['id'] as String,
+    exerciseId: map['exerciseId'] as String,
     metric: map['metric'] as String,
     sort: (map['sort'] as int?) ?? 0,
   );

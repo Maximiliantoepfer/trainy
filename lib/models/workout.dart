@@ -1,11 +1,10 @@
 // lib/models/workout.dart
 
 class Workout {
-  int id;
-  String canonicalId;
+  String id;
   String name;
   String description;
-  List<int> exerciseIds;
+  List<String> exerciseIds;
   Set<int> assignedDays; // 1=Mo ... 7=So
   String primaryGoalCode;
   Map<int, int> scheduleOrderByDay;
@@ -13,7 +12,6 @@ class Workout {
 
   Workout({
     required this.id,
-    String? canonicalId,
     required this.name,
     this.description = '',
     this.exerciseIds = const [],
@@ -22,8 +20,7 @@ class Workout {
     List<String>? goalCodes,
     this.scheduleOrderByDay = const {},
     this.isOccurrencePart = false,
-  }) : canonicalId = canonicalId ?? 'legacy-workout:$id',
-       primaryGoalCode = _primaryGoal(primaryGoalCode, goalCodes);
+  }) : primaryGoalCode = _primaryGoal(primaryGoalCode, goalCodes);
 
   /// Compatibility view for statistics and older call sites. A workout has
   /// exactly one visible goal; endurance remains cardio + endurance in stats.
@@ -33,11 +30,10 @@ class Workout {
           : [primaryGoalCode];
 
   Workout copyWith({
-    int? id,
-    String? canonicalId,
+    String? id,
     String? name,
     String? description,
-    List<int>? exerciseIds,
+    List<String>? exerciseIds,
     Set<int>? assignedDays,
     String? primaryGoalCode,
     List<String>? goalCodes,
@@ -45,10 +41,9 @@ class Workout {
   }) {
     return Workout(
       id: id ?? this.id,
-      canonicalId: canonicalId ?? this.canonicalId,
       name: name ?? this.name,
       description: description ?? this.description,
-      exerciseIds: exerciseIds ?? List<int>.from(this.exerciseIds),
+      exerciseIds: exerciseIds ?? List<String>.from(this.exerciseIds),
       assignedDays: assignedDays ?? Set<int>.from(this.assignedDays),
       primaryGoalCode: _primaryGoal(
         primaryGoalCode ?? this.primaryGoalCode,

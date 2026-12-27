@@ -15,7 +15,7 @@ import 'package:trainy/themes/app_theme.dart';
 import 'package:trainy/widgets/workout_group_editor.dart';
 
 Exercise exercise(int id, String name) => Exercise(
-  id: id,
+  id: '$id',
   name: name,
   description: '',
   trackSets: true,
@@ -39,7 +39,7 @@ class Exercises extends ExerciseProvider {
 }
 
 class Planning extends WorkoutPlanningRepository {
-  Workout workout = Workout(id: 7, name: 'Ganzkörper', canonicalId: 'workout');
+  Workout workout = Workout(id: 'workout', name: 'Ganzkörper');
   final pendingLaunch = Completer<WorkoutLaunchPlan>();
   int launches = 0;
   @override
@@ -79,8 +79,8 @@ class Planning extends WorkoutPlanningRepository {
                 !(emptyCore && id == 'core'))
               WorkoutSetupSlot(
                 id: 'slot:$i',
-                exerciseId: 'e:$i',
-                localExerciseId: i,
+                exerciseId: '$i',
+                localExerciseId: '$i',
                 isOptional: false,
                 sortOrder: i,
               ),

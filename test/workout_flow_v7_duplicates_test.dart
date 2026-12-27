@@ -30,7 +30,7 @@ void main() {
       try {
         final catalog = CatalogRepository.instance;
         expect(await catalog.load(), isTrue);
-        final ids = <int>{};
+        final ids = <String>{};
         for (final item in catalog.definitions.take(8)) {
           ids.add(
             await provider.addCatalogExercise(
@@ -39,6 +39,7 @@ void main() {
           );
         }
         expect(ids, hasLength(8));
+        expect(ids, everyElement(startsWith('catalog:')));
         expect(provider.scans, 0);
         expect(await ExerciseDatabase.instance.getAllExercises(), hasLength(8));
         await provider.addOrUpdateExercise(
@@ -95,14 +96,15 @@ void main() {
       };
       try {
         final db = await AppDatabase.instance.database;
-        Future<int> add(int id, String name) => exercises.addOrUpdateExercise(
-          id: id,
-          name: name,
-          trackSets: true,
-          trackReps: true,
-          trackWeight: false,
-          trackDuration: false,
-        );
+        Future<String> add(int id, String name) =>
+            exercises.addOrUpdateExercise(
+              id: 'personal:$id',
+              name: name,
+              trackSets: true,
+              trackReps: true,
+              trackWeight: false,
+              trackDuration: false,
+            );
         await add(1, 'Liegestütz');
         await exercises.refreshDuplicateSuggestions(names);
         var suggestions = await exercises.getOpenDuplicateSuggestions();

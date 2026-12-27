@@ -96,6 +96,32 @@ void main() {
     },
   );
 
+  test(
+    'entity IDs are text and only singleton rows have integer primary keys',
+    () async {
+      for (final name in DatabaseSchemaV2.userDataTables) {
+        final columns = await database.rawQuery('PRAGMA table_info($name)');
+        for (final column in columns) {
+          final field = column['name'] as String;
+          expect(field, isNot('legacy_local_id'));
+          if (field == 'id' && column['type'] == 'INTEGER') {
+            expect(const {
+              'active_training_plan',
+              'cardio_preferences',
+              'selected_training_profile',
+              'user_settings',
+              'user_training_profile',
+            }, contains(name));
+          } else if (field == 'id' ||
+              field.endsWith('Id') ||
+              field.endsWith('_id')) {
+            expect(column['type'], 'TEXT', reason: '$name.$field');
+          }
+        }
+      }
+    },
+  );
+
   test('repeated epoch-2 starts preserve existing local data', () async {
     final directory = await Directory.systemTemp.createTemp(
       'trainy-repeated-start-',
@@ -304,7 +330,7 @@ void main() {
   test(
     'rejects redirect cycles and supports undo without rewriting history',
     () async {
-      for (final id in [1, 2]) {
+      for (final id in ['1', '2']) {
         await database.insert('exercises', {
           'id': id,
           'name': 'Exercise $id',
@@ -317,27 +343,29 @@ void main() {
             field: '{}',
         });
       }
-      Future<int> redirect(int from, int to) =>
+      Future<int> redirect(String from, String to) =>
           database.insert('exercise_redirects', {
+            'id': 'from-$from-to-$to',
             'sourceExerciseId': from,
             'targetExerciseId': to,
             'sourceSnapshotJson': '{}',
             'changedWorkoutMappingsJson': '[]',
             'createdAt': 1,
           });
-      final first = await redirect(1, 2);
-      await expectLater(redirect(2, 1), throwsA(isA<DatabaseException>()));
+      await redirect('1', '2');
+      final first = (await database.query('exercise_redirects')).single['id'];
+      await expectLater(redirect('2', '1'), throwsA(isA<DatabaseException>()));
       await database.update(
         'exercise_redirects',
         {'undoneAt': 2},
         where: 'id = ?',
         whereArgs: [first],
       );
-      await redirect(2, 1);
+      await redirect('2', '1');
       final redirects = await database.query('exercise_redirects');
       expect(redirects, hasLength(2));
       final active = redirects.singleWhere((row) => row['undoneAt'] == null);
-      expect(active['targetExerciseId'], 1);
+      expect(active['targetExerciseId'], '1');
     },
   );
 
@@ -418,20 +446,23 @@ void main() {
       final service = DatabaseService(database: database);
       final repository = ActivityRepository(databaseService: service);
       final started = await repository.startWorkoutActivity(
-        localWorkoutId: 7,
+        workoutId: '7',
         nameSnapshot: 'Strength',
         activityType: 'strength',
         tags: const ['strength'],
         items: const [
-          ActivityItemSnapshotInput(localExerciseId: 11, displayName: 'Squat'),
+          ActivityItemSnapshotInput(
+            localExerciseId: '11',
+            displayName: 'Squat',
+          ),
         ],
       );
       final provider = ActiveWorkoutProvider(activityRepository: repository);
       provider.start(
-        workout: Workout(id: 7, name: 'Strength'),
+        workout: Workout(id: '7', name: 'Strength'),
         exercises: const [
           Exercise(
-            id: 11,
+            id: '11',
             name: 'Squat',
             description: '',
             trackSets: true,
@@ -449,12 +480,12 @@ void main() {
         activityItemIds: started.activityItemIds,
       );
 
-      provider.addSet(11, const {'reps': '5', 'weight': '100'});
+      provider.addSet('11', const {'reps': '5', 'weight': '100'});
       await provider.flushPendingWrites();
       expect(await database.query('activity_efforts'), hasLength(1));
       expect(await database.query('activity_metric_values'), hasLength(2));
 
-      provider.updateLastSet(11, const {'reps': '6', 'weight': '102.5'});
+      provider.updateLastSet('11', const {'reps': '6', 'weight': '102.5'});
       await provider.flushPendingWrites();
       expect(await database.query('activity_efforts'), hasLength(1));
       expect(await database.query('activity_metric_values'), hasLength(2));
@@ -498,7 +529,7 @@ void main() {
           primaryGoal: WorkoutPrimaryGoal.endurance,
           setupName: 'Outdoor',
           profileId: 'test-profile',
-          exerciseIds: [1001],
+          exerciseIds: ['1001'],
         ),
       );
       final strength = await repository.createWorkout(
@@ -507,7 +538,7 @@ void main() {
           primaryGoal: WorkoutPrimaryGoal.strength,
           setupName: 'Homegym',
           profileId: 'test-profile',
-          exerciseIds: [1001],
+          exerciseIds: ['1001'],
         ),
       );
 
@@ -515,33 +546,33 @@ void main() {
           (await database.query(
             'workout_templates',
             where: 'id = ?',
-            whereArgs: [run.canonicalId],
+            whereArgs: [run.id],
           )).single;
       expect(template['primary_goal_code'], 'endurance');
       expect(
         (await database.query(
           'workout_tags',
           where: 'workout_id = ?',
-          whereArgs: [run.canonicalId],
+          whereArgs: [run.id],
           orderBy: 'position',
         )).map((row) => row['tag_code']),
         ['cardio', 'endurance'],
       );
 
-      await repository.assignToDay(workoutId: run.canonicalId, weekday: 1);
-      await repository.assignToDay(workoutId: strength.canonicalId, weekday: 1);
+      await repository.assignToDay(workoutId: run.id, weekday: 1);
+      await repository.assignToDay(workoutId: strength.id, weekday: 1);
       var monday =
           (await repository.weeklyPlacements())
               .where((placement) => placement.weekday == 1)
               .toList();
       expect(monday.map((placement) => placement.workoutId), [
-        run.canonicalId,
-        strength.canonicalId,
+        run.id,
+        strength.id,
       ]);
 
       await repository.movePlacement(
         placementId:
-            strength.canonicalId == monday.last.workoutId
+            strength.id == monday.last.workoutId
                 ? monday.last.id
                 : monday.first.id,
         targetWeekday: 1,
@@ -551,7 +582,7 @@ void main() {
           (await repository.weeklyPlacements())
               .where((placement) => placement.weekday == 1)
               .toList();
-      expect(monday.first.workoutId, strength.canonicalId);
+      expect(monday.first.workoutId, strength.id);
 
       await repository.movePlacement(
         placementId: monday.first.id,
@@ -564,7 +595,7 @@ void main() {
             .where((placement) => placement.weekday == 5)
             .single
             .workoutId,
-        strength.canonicalId,
+        strength.id,
       );
       expect(await database.rawQuery('PRAGMA foreign_key_check'), isEmpty);
     },
@@ -602,11 +633,10 @@ void main() {
           primaryGoal: WorkoutPrimaryGoal.strength,
           setupName: 'Homegym',
           profileId: homeId,
-          exerciseIds: const [2001],
+          exerciseIds: const ['2001'],
         ),
       );
-      final home =
-          (await repository.setupsForWorkout(workout.canonicalId)).single;
+      final home = (await repository.setupsForWorkout(workout.id)).single;
       expect(
         home.groups.map((group) => group.kind),
         containsAll([
@@ -617,12 +647,12 @@ void main() {
       );
 
       final studio = await repository.createSetup(
-        workoutId: workout.canonicalId,
+        workoutId: workout.id,
         name: 'Studio',
         profileId: studioId,
         copyFromSetupId: home.id,
       );
-      final both = await repository.setupsForWorkout(workout.canonicalId);
+      final both = await repository.setupsForWorkout(workout.id);
       final restoredHome = both.firstWhere((value) => value.id == home.id);
       final restoredStudio = both.firstWhere((value) => value.id == studio.id);
       final homeCore = restoredHome.groups.firstWhere(
@@ -638,7 +668,7 @@ void main() {
         name: 'Chest',
         slotIds: homeCore.selectedVariant.slots.map((slot) => slot.id),
       );
-      final split = await repository.setupsForWorkout(workout.canonicalId);
+      final split = await repository.setupsForWorkout(workout.id);
       final splitHome = split.firstWhere((value) => value.id == home.id);
       final splitStudio = split.firstWhere((value) => value.id == studio.id);
       expect(

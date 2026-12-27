@@ -133,15 +133,15 @@ void main() {
           primaryGoal: WorkoutPrimaryGoal.strength,
           setupName: 'Home',
           profileId: 'confirmed-home',
-          exerciseIds: [1, 2],
-          optionalExerciseIds: {2},
+          exerciseIds: ['1', '2'],
+          optionalExerciseIds: {'2'},
           prescriptions: {
-            1: StrengthPrescription(sets: 4),
-            2: StrengthPrescription(sets: 2),
+            '1': StrengthPrescription(sets: 4),
+            '2': StrengthPrescription(sets: 2),
           },
         ),
       );
-      setup = (await workouts.setupsForWorkout(original.canonicalId)).single;
+      setup = (await workouts.setupsForWorkout(original.id)).single;
       plan = TrainingProgram(
         name: 'Shared library workout',
         start: monday,
@@ -151,7 +151,7 @@ void main() {
               id: 'series-$day',
               weekday: day,
               label: 'Upper',
-              workoutId: original.canonicalId,
+              workoutId: original.id,
             ),
         ],
       );
@@ -204,14 +204,14 @@ void main() {
         await expectLater(save(), throwsStateError);
         final updated = await entries();
         final edited = await launch(updated.first);
-        expect(edited.exerciseIds, [2, 4, 3]);
+        expect(edited.exerciseIds, ['2', '4', '3']);
         expect(
           (await launch(
             updated.firstWhere((e) => e.id == followUp.id),
           )).exerciseIds,
-          [2, 4, 3],
+          ['2', '4', '3'],
         );
-        expect((await launch(updated[1])).exerciseIds, [1, 2]);
+        expect((await launch(updated[1])).exerciseIds, ['1', '2']);
         final first =
             edited.setup.groups.expand((g) => g.selectedVariant.slots).first;
         expect(first.isOptional, isTrue);
@@ -224,7 +224,7 @@ void main() {
           (await workouts.workouts())
               .singleWhere((w) => !w.isOccurrencePart)
               .exerciseIds,
-          [1, 2],
+          ['1', '2'],
         );
       },
     );
@@ -274,7 +274,7 @@ void main() {
           everyElement(source.workoutId),
         );
         final start = await launch(changed);
-        expect(start.exerciseIds, [3, 2]);
+        expect(start.exerciseIds, ['3', '2']);
         expect(start.optionalSlotIds, hasLength(1));
         expect(start.setup.profile?.id, 'confirmed-home');
         expect(
@@ -284,10 +284,13 @@ void main() {
           [4, 2],
         );
         final all = await workouts.workouts();
-        expect(all.singleWhere((w) => !w.isOccurrencePart).exerciseIds, [1, 2]);
+        expect(all.singleWhere((w) => !w.isOccurrencePart).exerciseIds, [
+          '1',
+          '2',
+        ]);
         final copy = all.singleWhere((w) => w.isOccurrencePart);
-        expect(copy.canonicalId, changed.workoutId);
-        expect(copy.exerciseIds, [3, 2]);
+        expect(copy.id, changed.workoutId);
+        expect(copy.exerciseIds, ['3', '2']);
         expect(await programs.matchingStrengthOccurrences(changed), isEmpty);
       },
     );
@@ -320,7 +323,7 @@ void main() {
         );
         final after = await entries();
         final updated = await launch(after.first);
-        expect(updated.exerciseIds, [4, 2]);
+        expect(updated.exerciseIds, ['4', '2']);
         expect(
           updated.setup.groups
               .expand((g) => g.selectedVariant.slots)
@@ -332,9 +335,9 @@ void main() {
           (await launch(
             after.firstWhere((e) => e.id == options.first.id),
           )).exerciseIds,
-          [3, 2],
+          ['3', '2'],
         );
-        expect((await launch(after[1])).exerciseIds, [1, 2]);
+        expect((await launch(after[1])).exerciseIds, ['1', '2']);
       },
     );
 
@@ -350,16 +353,13 @@ void main() {
         await programs.replaceStrengthOccurrence(plan, part, source.workoutId!);
         final all = await workouts.workouts();
         expect(
-          all.singleWhere((w) => !w.isOccurrencePart).canonicalId,
+          all.singleWhere((w) => !w.isOccurrencePart).id,
           source.workoutId,
         );
         expect(all.where((w) => w.isOccurrencePart), hasLength(1));
         await programs.undoSplit(source.id);
-        expect(
-          (await workouts.workouts()).single.canonicalId,
-          source.workoutId,
-        );
-        expect((await launch((await entries()).first)).exerciseIds, [1, 2]);
+        expect((await workouts.workouts()).single.id, source.workoutId);
+        expect((await launch((await entries()).first)).exerciseIds, ['1', '2']);
       },
     );
 
@@ -436,7 +436,7 @@ void main() {
                   date: monday,
                   name: 'A',
                   kind: 'strength',
-                  workoutId: planning.workout.canonicalId,
+                  workoutId: planning.workout.id,
                 ),
               ),
             ),

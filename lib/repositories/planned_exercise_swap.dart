@@ -68,7 +68,7 @@ class PlannedSlot {
   final Exercise? local;
   final LocalizedCatalogExercise? catalog;
   StrengthPrescription? prescription;
-  int? get localId =>
+  String? get localId =>
       catalog == null ? local?.id ?? original?.localExerciseId : null;
   bool get reps =>
       local?.trackReps ?? catalog?.definition.tracking.reps ?? false;
@@ -110,7 +110,7 @@ class PlannedSessionDraft {
         : work.any((g) => g.value.isNotEmpty);
   }
 
-  int estimateSeconds(Map<int, Exercise> exercises) {
+  int estimateSeconds(Map<String, Exercise> exercises) {
     final work = <StrengthExerciseDraft>[],
         routines = <StrengthExerciseDraft>[];
     for (final group in groups.entries) {
@@ -220,7 +220,7 @@ class PlannedSessionDraft {
     final used =
         this.slots
             .where((s) => !s.changed)
-            .map((s) => s.original!.exerciseId)
+            .map((s) => s.original!.localExerciseId)
             .toSet();
     for (final group in groups.entries) {
       final items = edits[group.key.id] = [];
@@ -229,7 +229,12 @@ class PlannedSessionDraft {
         if (source != null && expected[source.id]?.$1 != group.key) {
           throw StateError('stale_setup');
         }
-        final localId = slot.localId ?? await _catalogId(txn, slot.catalog!);
+        final localId =
+            slot.localId ??
+            await WorkoutPlanningRepository.materializeCatalogExercise(
+              txn,
+              slot.catalog!,
+            );
         final id =
             slot.changed ? await _exerciseId(txn, localId) : source!.exerciseId;
         if (slot.changed && !used.add(id)) {
@@ -264,7 +269,7 @@ class PlannedSessionDraft {
     );
   }
 
-  Future<String> _exerciseId(DatabaseExecutor txn, int localId) async {
+  Future<String> _exerciseId(DatabaseExecutor txn, String localId) async {
     final exerciseId = await WorkoutPlanningRepository.ensureCanonicalExercise(
       txn,
       localId,
@@ -273,39 +278,13 @@ class PlannedSessionDraft {
     if (exerciseId == null ||
         (await txn.rawQuery(
           '''
-          SELECT 1 FROM exercise_items i JOIN exercises e ON i.legacy_local_id=e.id
-          WHERE i.id=? AND i.is_archived=0 AND e.id=? AND e.isArchived=0
+          SELECT 1 FROM exercise_items i JOIN exercises e ON i.id=e.id
+          WHERE i.id=? AND i.is_archived=0 AND e.isArchived=0
         ''',
-          [exerciseId, localId],
+          [exerciseId],
         )).isEmpty) {
       throw StateError('Exercise unavailable');
     }
     return exerciseId;
-  }
-
-  Future<int> _catalogId(
-    DatabaseExecutor txn,
-    LocalizedCatalogExercise item,
-  ) async {
-    final definition = item.definition;
-    final existing = await txn.query(
-      'exercises',
-      columns: ['id'],
-      where: 'catalogId=?',
-      whereArgs: [definition.id],
-    );
-    if (existing.isNotEmpty) return existing.single['id'] as int;
-    return txn.insert('exercises', {
-      'name': item.content.name,
-      'description': item.content.description,
-      'trackedFields': definition.tracking.toTrackedFieldsJson(),
-      'defaultValues': '{}',
-      'lastValues': '{}',
-      'units': '{}',
-      'goal': definition.goalCodes.firstOrNull ?? 'strength',
-      'catalogId': definition.id,
-      'origin': 'catalog',
-      'isNameCustom': 0,
-    });
   }
 }

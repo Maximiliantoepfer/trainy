@@ -53,7 +53,7 @@ class _TrainingLibraryScreenState extends State<TrainingLibraryScreen> {
 
   Future<void> _strength(Workout w) async {
     if (widget.pickWorkout) {
-      Navigator.pop(context, w.canonicalId);
+      Navigator.pop(context, w.id);
       return;
     }
     await Navigator.push(
@@ -272,7 +272,7 @@ class _TrainingLibraryScreenState extends State<TrainingLibraryScreen> {
                 title: Text(title(w)),
                 subtitle: Text(
                   [
-                    if (planned[w.canonicalId] case final days?)
+                    if (planned[w.id] case final days?)
                       '${context.planning('inActivePlan')} · ${weekdayList(context, days)}',
                     '${w.exerciseIds.length} ${context.plan('exercises')}',
                     if (byName[workoutQuery(w.name)]!.length > 1 &&

@@ -58,11 +58,11 @@ class WorkoutSetupSlot {
 
   final String id;
   final String exerciseId;
-  final int localExerciseId;
+  final String localExerciseId;
   final bool isOptional;
   final int sortOrder;
   final String? movementFamilyId;
-  final List<int> alternativeLocalExerciseIds;
+  final List<String> alternativeLocalExerciseIds;
   final StrengthPrescription? prescription;
 }
 
@@ -226,10 +226,10 @@ class WorkoutEditorDraft {
   final WorkoutPrimaryGoal primaryGoal;
   final String setupName;
   final String? profileId;
-  final List<int> exerciseIds;
+  final List<String> exerciseIds;
   final String? creationId;
-  final Map<int, StrengthPrescription> prescriptions;
-  final Set<int> optionalExerciseIds;
+  final Map<String, StrengthPrescription> prescriptions;
+  final Set<String> optionalExerciseIds;
 }
 
 enum SetupContents { copy, empty }
@@ -243,7 +243,7 @@ class WorkoutLaunchPlan {
   });
 
   final WorkoutSetup setup;
-  final List<int> exerciseIds;
+  final List<String> exerciseIds;
   final Set<String> optionalSlotIds;
 }
 

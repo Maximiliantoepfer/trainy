@@ -29,7 +29,7 @@ Navigation uses `PageView` with `NavigationBar` (4 tabs) — no routing library.
 ## Key Conventions
 
 - UI texts use German and English resources in `lib/l10n/`. Regenerate ARB outputs with `flutter gen-l10n`.
-- Canonical records use UUIDs. Some local tables retain integer IDs for existing exercises and history.
+- Use stable text IDs for training records, including exercise and workout references in snapshots. Only singleton settings and selection rows use the fixed integer key 0.
 - **Models**: Manual `copyWith()` pattern, no code generation (no freezed, no json_serializable, no build_runner)
 - **DB Services**: Singleton pattern with private constructor (`static final instance = FooDatabase._()`)
 - Schema upgrades run in `DatabaseSchemaV2.upgrade`. Check both the SQLite migration and the ZIP restore path when changing tables.

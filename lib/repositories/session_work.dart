@@ -7,16 +7,11 @@ import '../services/training_completion.dart';
 
 /// Stored snapshots are authoritative, even if a template has since changed.
 class SessionWork {
-  const SessionWork({
-    this.fraction,
-    this.partial = false,
-    this.legacyId,
-    this.timestamp,
-  });
+  const SessionWork({this.fraction, this.partial = false, this.timestamp});
 
   final double? fraction;
   final bool partial;
-  final int? legacyId, timestamp;
+  final int? timestamp;
 
   static Map<String, dynamic> decode(Object? text) =>
       text is String ? jsonDecode(text) as Map<String, dynamic> : {};
@@ -28,7 +23,6 @@ class SessionWork {
     return SessionWork(
       fraction: planned > 0 ? (done / planned).clamp(0.0, 1.0) : null,
       partial: selection['partial'] == true,
-      legacyId: selection['legacySessionId'] as int?,
       timestamp: selection['entryTimestamp'] as int?,
     );
   }

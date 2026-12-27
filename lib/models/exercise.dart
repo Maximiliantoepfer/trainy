@@ -1,5 +1,5 @@
 class Exercise {
-  final int id;
+  final String id;
   final String name;
   final String description;
 
@@ -73,7 +73,7 @@ class Exercise {
   });
 
   Exercise copyWith({
-    int? id,
+    String? id,
     String? name,
     String? description,
     bool? trackSets,
@@ -132,9 +132,9 @@ class DuplicateSuggestion {
     this.targetCatalogId,
   });
 
-  final int id;
-  final int sourceExerciseId;
-  final int? targetExerciseId;
+  final String id;
+  final String sourceExerciseId;
+  final String? targetExerciseId;
   final String? targetCatalogId;
   final String confidence;
 }

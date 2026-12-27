@@ -1364,8 +1364,8 @@ abstract class AppLocalizations {
   /// No description provided for @deletedExercise.
   ///
   /// In en, this message translates to:
-  /// **'Deleted exercise ({id})'**
-  String deletedExercise(int id);
+  /// **'Deleted exercise'**
+  String get deletedExercise;
 
   /// No description provided for @notAvailable.
   ///

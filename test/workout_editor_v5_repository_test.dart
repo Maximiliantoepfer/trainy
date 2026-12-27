@@ -34,7 +34,7 @@ void main() {
     });
     for (var id = 1; id <= 4; id++) {
       await db.insert('exercises', {
-        'id': id,
+        'id': 'ex:$id',
         'name': 'Exercise $id',
         'description': '',
         'trackedFields': '{}',
@@ -54,10 +54,10 @@ void main() {
         primaryGoal: WorkoutPrimaryGoal.strength,
         setupName: 'Home',
         profileId: 'home',
-        exerciseIds: [1, 2, 3],
+        exerciseIds: ['ex:1', 'ex:2', 'ex:3'],
       ),
     );
-    return (await planning.setupsForWorkout(workout.canonicalId)).single;
+    return (await planning.setupsForWorkout(workout.id)).single;
   }
 
   WorkoutSetupGroup core(WorkoutSetup setup) =>
@@ -84,7 +84,10 @@ void main() {
       final chest = current.groups.firstWhere(
         (g) => g.kind == WorkoutGroupKind.custom,
       );
-      expect(chest.selectedVariant.slots.map((s) => s.localExerciseId), [3, 1]);
+      expect(chest.selectedVariant.slots.map((s) => s.localExerciseId), [
+        'ex:3',
+        'ex:1',
+      ]);
       await planning.reorderGroups(setup.workoutId, [
         chest.id,
         core(current).id,
@@ -108,9 +111,9 @@ void main() {
         hasLength(3),
       );
       expect((await planning.launchPlanForSetup(setup.id)).exerciseIds, [
-        3,
-        1,
-        2,
+        'ex:3',
+        'ex:1',
+        'ex:2',
       ]);
       final before = await db.query('workout_groups_v2');
       await expectLater(
@@ -157,18 +160,18 @@ void main() {
             .selectedVariant
             .slots
             .map((s) => s.localExerciseId),
-        [1, 3],
+        ['ex:1', 'ex:3'],
       );
       await planning.addExercisesToCore(
         setupId: setup.id,
         groupId: current.groups.first.id,
-        exerciseIds: [4],
+        exerciseIds: ['ex:4'],
       );
       expect((await planning.launchPlanForSetup(setup.id)).exerciseIds, [
-        4,
-        1,
-        3,
-        2,
+        'ex:4',
+        'ex:1',
+        'ex:3',
+        'ex:2',
       ]);
       expect(await db.rawQuery('PRAGMA foreign_key_check'), isEmpty);
     },
@@ -206,81 +209,99 @@ void main() {
       );
       const groups = [
         WorkoutSessionPlanGroup(
-          workoutGroupId: 21,
-          sourceId: 'stable-group',
+          workoutGroupId: 'stable-group',
           name: 'warmup',
           kind: WorkoutGroupKind.warmup,
-          selectedGroupVariantId: 22,
+          selectedGroupVariantId: 'variant:home',
           variants: [
             WorkoutSessionPlanGroupVariant(
-              id: 22,
+              id: 'variant:home',
               name: 'warmup',
               slots: [
                 WorkoutSessionPlanSlot(
-                  id: 23,
-                  exerciseId: 1,
+                  id: 'slot:main',
+                  exerciseId: 'ex:1',
                   isOptional: false,
                 ),
-                WorkoutSessionPlanSlot(id: 24, exerciseId: 3, isOptional: true),
+                WorkoutSessionPlanSlot(
+                  id: 'slot:extra',
+                  exerciseId: 'ex:3',
+                  isOptional: true,
+                ),
               ],
             ),
           ],
         ),
       ];
       final session = await repository.startWorkoutActivity(
-        localWorkoutId: 5,
+        workoutId: 'strength',
         nameSnapshot: 'Original title',
         activityType: 'strength',
         tags: ['strength'],
         items: const [
-          ActivityItemSnapshotInput(localExerciseId: 1, displayName: 'One'),
+          ActivityItemSnapshotInput(
+            localExerciseId: 'ex:1',
+            displayName: 'One',
+          ),
         ],
         groups: groups,
         selectionSnapshot: {
-          'exercises': [1],
-          'groups': {'21': 22},
-          'slots': {'23': 1},
+          'exercises': ['ex:1'],
+          'groups': {'stable-group': 'variant:home'},
+          'slots': {'slot:main': 'ex:1'},
           'optional': [],
         },
       );
       await repository.recordEffort(
         sessionId: session.sessionId,
-        activityItemId: session.activityItemIds[1]!,
+        activityItemId: session.activityItemIds['ex:1']!,
         metrics: const [],
       );
       final before = await db.query('activity_efforts');
       await repository.addActivityItem(
         sessionId: session.sessionId,
-        sourceLocalId: '2',
+        sourceLocalId: 'ex:2',
         displayNameSnapshot: 'Two',
       );
       await repository.savePlanSnapshot(
         sessionId: session.sessionId,
         groups: groups,
         selection: {
-          'exercises': [1, 2],
-          'groups': {'21': 22},
-          'slots': {'23': 1, '24': 2},
-          'optional': [24],
+          'exercises': ['ex:1', 'ex:2'],
+          'groups': {'stable-group': 'variant:home'},
+          'slots': {'slot:main': 'ex:1', 'slot:extra': 'ex:2'},
+          'optional': ['slot:extra'],
         },
       );
       final restored = (await repository.latestActiveWorkout())!;
       expect(restored.groups.single.kind, WorkoutGroupKind.warmup);
-      expect(restored.groups.single.sourceId, 'stable-group');
-      expect(restored.selection['slots'], {'23': 1, '24': 2});
-      expect(restored.selection['optional'], [24]);
+      expect(restored.groups.single.workoutGroupId, 'stable-group');
+      expect(restored.selection['slots'], {
+        'slot:main': 'ex:1',
+        'slot:extra': 'ex:2',
+      });
+      expect(restored.selection['optional'], ['slot:extra']);
       expect(await db.query('activity_efforts'), before);
-      expect(await db.query('activity_session_groups'), hasLength(1));
+      final savedGroup = (await db.query('activity_session_groups')).single;
+      expect(savedGroup['id'], '${session.sessionId}:group:stable-group');
+      expect(restored.groups.single.variants.single.id, 'variant:home');
+      expect(restored.groups.single.variants.single.slots.map((s) => s.id), [
+        'slot:main',
+        'slot:extra',
+      ]);
       expect(
-        restored.items.every((row) => row['session_group_id'] != null),
+        restored.items.every(
+          (row) => row['session_group_id'] == savedGroup['id'],
+        ),
         isTrue,
       );
       final active = ActiveWorkoutProvider(
         activityRepository: repository,
-        loadWorkouts: () async => [Workout(id: 5, name: 'Renamed after start')],
+        loadWorkouts:
+            () async => [Workout(id: 'strength', name: 'Renamed after start')],
         loadExercises:
             () async => [
-              for (final id in [1, 2, 3])
+              for (final id in ['ex:1', 'ex:2', 'ex:3'])
                 Exercise(
                   id: id,
                   name: 'Exercise $id',
@@ -299,11 +320,15 @@ void main() {
       );
       await active.restorePersistedWorkout();
       expect(active.workout!.name, 'Original title');
-      expect(active.exercises.map((e) => e.id), [1, 2]);
+      expect(active.exercises.map((e) => e.id), ['ex:1', 'ex:2']);
       expect(active.sessionPlanGroups.single.kind, WorkoutGroupKind.warmup);
-      expect(active.slotExerciseSelections, {23: 1, 24: 2});
-      expect(active.enabledOptionalSlotIds, {24});
-      expect(active.setsByExercise[1], hasLength(1));
+      expect(active.groupVariantSelections, {'stable-group': 'variant:home'});
+      expect(active.slotExerciseSelections, {
+        'slot:main': 'ex:1',
+        'slot:extra': 'ex:2',
+      });
+      expect(active.enabledOptionalSlotIds, {'slot:extra'});
+      expect(active.setsByExercise['ex:1'], hasLength(1));
       active.dispose();
       await repository.completeSession(session.sessionId);
       await expectLater(

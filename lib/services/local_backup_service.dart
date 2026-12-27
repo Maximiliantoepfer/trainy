@@ -15,6 +15,7 @@ import 'data_operation.dart';
 import 'exercise_image_service.dart';
 import 'cardio_native_lifecycle.dart';
 import 'planning_label_migration.dart';
+import 'previous_id_mapping.dart';
 
 /// Versioned data-epoch-2 backup. Old row-merging JSON backups are rejected.
 class LocalBackupService {
@@ -336,6 +337,9 @@ class LocalBackupService {
     if (data['schemaVersion'] == 11) {
       DatabaseSchemaV2.preparePreviousBackup(tables);
     }
+    if (data['schemaVersion'] != DatabaseSchemaV2.schemaVersion) {
+      PreviousIdMapping.convert(tables);
+    }
     final unknown = tables.keys.toSet().difference(
       DatabaseSchemaV2.userDataTables.toSet(),
     );
@@ -534,9 +538,7 @@ class LocalBackupService {
   }
 
   static bool isCompatibleSchema(Object? version, Object? revision) =>
-      (version == DatabaseSchemaV2.schemaVersion &&
-          revision == DatabaseSchemaV2.schemaRevision) ||
-      (version == 11 && revision == DatabaseSchemaV2.previousRevision);
+      DatabaseSchemaV2.supports(version, revision);
 
   static void _validateArchivePath(String value) {
     final normalized = value.replaceAll('\\', '/');

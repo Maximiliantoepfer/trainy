@@ -74,7 +74,7 @@ String defaultMetricForExercise({
 /// Builds avg/min/max chart series for a given exercise and metric.
 ChartSeries buildChartSeries(
   List<WorkoutEntry> entries,
-  int exerciseId,
+  String exerciseId,
   String metric,
   String timeRange,
 ) {

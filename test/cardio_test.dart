@@ -221,7 +221,7 @@ void main() {
     expect(
       LocalBackupService.isCompatibleSchema(
         11,
-        DatabaseSchemaV2.previousRevision,
+        DatabaseSchemaV2.schema11Revision,
       ),
       isTrue,
     );
@@ -254,7 +254,7 @@ void main() {
         expect((await repo.profile()).toJson(), profile.toJson());
         final template = (await database.query('workout_templates')).single;
         expect(template['id'], w.id);
-        expect(template['legacy_local_id'], isNull);
+        expect(template, isNot(contains('legacy_local_id')));
         expect(await database.rawQuery('PRAGMA foreign_key_check'), isEmpty);
       },
     );

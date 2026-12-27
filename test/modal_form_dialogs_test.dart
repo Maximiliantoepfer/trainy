@@ -111,7 +111,7 @@ void main() {
     Object? result;
     var mode = 0;
     const exercise = Exercise(
-      id: 1,
+      id: '1',
       name: 'Run',
       description: '',
       trackSets: false,

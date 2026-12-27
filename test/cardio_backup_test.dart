@@ -60,8 +60,8 @@ void main() {
             primaryGoal: WorkoutPrimaryGoal.strength,
             setupName: 'Home',
             profileId: 'backup-home',
-            exerciseIds: [1, 2],
-            prescriptions: {1: StrengthPrescription(sets: 3)},
+            exerciseIds: ['1', '2'],
+            prescriptions: {'1': StrengthPrescription(sets: 3)},
           ),
         );
         final plan = TrainingProgram(
@@ -72,7 +72,7 @@ void main() {
               weekday: 1,
               label: 'pushCore',
               focus: ['push', 'core'],
-              workoutId: workout.canonicalId,
+              workoutId: workout.id,
             ),
           ],
           endDate: DateTime(2030, 3, 1),
@@ -84,8 +84,7 @@ void main() {
               plan.start,
               DateTime(2030, 1, 14),
             )).single;
-        final setup =
-            (await strength.setupsForWorkout(workout.canonicalId)).single;
+        final setup = (await strength.setupsForWorkout(workout.id)).single;
         await programs.splitStrength(before, {
           setup.groups.expand((g) => g.selectedVariant.slots).first.id,
         }, DateTime(2030, 1, 9));
@@ -95,16 +94,15 @@ void main() {
           DateTime(2030, 1, 14),
         );
         final firstPart = (await strength.workouts()).firstWhere(
-          (w) => w.canonicalId == parts.first.workoutId,
+          (w) => w.id == parts.first.workoutId,
         );
         final activity = ActivityRepository();
         final session = await activity.startWorkoutActivity(
-          localWorkoutId: firstPart.id,
           nameSnapshot: firstPart.name,
           activityType: 'strength',
           tags: ['strength'],
           items: [],
-          workoutId: firstPart.canonicalId,
+          workoutId: firstPart.id,
           trainingProgramId: plan.id,
           plannedOccurrenceId: parts.first.id,
           startedAt: plan.start,
