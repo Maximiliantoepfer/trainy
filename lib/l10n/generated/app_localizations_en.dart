@@ -1829,6 +1829,60 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String get resetProfile => 'Reset profile only';
+
+  @override
+  String get resetProfileDescription => 'Pause the plan and set up your running, strength and training locations again.';
+
+  @override
+  String get resetProfileConfirm => 'This clears profile answers, drafts, favorite running routes and previous adjustment decisions. Your plan will pause. You’ll choose locations and equipment again for your next strength plan.';
+
+  @override
+  String get resetProfileKeep => 'Workouts, history, saved strength locations and cloud backups are kept. Automatic backups will pause.';
+
+  @override
+  String get resetDevice => 'Start over';
+
+  @override
+  String get resetDeviceDescription => 'Clear all training data on this device and set up Trainy again. Keep your account.';
+
+  @override
+  String get resetDeviceConfirm => 'Profiles, drafts, plans, workouts, custom exercises, images, history and local recovery copies will be deleted. Your account will be kept.';
+
+  @override
+  String get resetDeviceKeepLook => 'Keep language and appearance';
+
+  @override
+  String get resetWithCloud => 'Also delete all cloud backups';
+
+  @override
+  String get resetWithCloudTitle => 'Reset device and cloud?';
+
+  @override
+  String get resetWithCloudBody => 'All Trainy backups for this account will be deleted first. Only then will Trainy clear this device. Your account will be kept.';
+
+  @override
+  String get resetCloudUnchanged => 'Cloud backups will be kept. Automatic backups will be paused.';
+
+  @override
+  String get resetLookOff => 'Language and appearance will return to their defaults.';
+
+  @override
+  String get resetLocalOnly => 'Reset this device only?';
+
+  @override
+  String get resetCloudPartial => 'Cloud backups were deleted. The device reset is incomplete. Retry without deleting cloud backups.';
+
+  @override
+  String get resetCloudFailed => 'Local data is unchanged. Check your cloud backups before retrying.';
+
+  @override
+  String get resetBlocked => 'Finish and save the current workout first.';
+
+  @override
+  String get resetKeepAccess => 'Saved plans and history are still available. Choose a saved plan or start fresh.';
+
+  @override
   String get dataAndPrivacy => 'Data & privacy';
 
   @override
@@ -1850,19 +1904,19 @@ class AppLocalizationsEn extends AppLocalizations {
   String get resetNow => 'Reset now';
 
   @override
-  String get deleteCloudData => 'Delete cloud data';
+  String get deleteCloudData => 'Delete cloud backups only';
 
   @override
   String get deleteCloudDataDescription => 'Deletes every Trainy backup stored for this account. Local data and the account remain.';
 
   @override
-  String get deleteCloudDataConfirm => 'All Trainy cloud objects for your account will be deleted.';
+  String get deleteCloudDataConfirm => 'All Trainy backups for this account will be removed from the cloud. Automatic backups on this device will stop until you enable them again.';
 
   @override
-  String get confirmCloudDeleteAgain => 'Permanently delete cloud data?';
+  String get confirmCloudDeleteAgain => 'Delete all cloud backups?';
 
   @override
-  String get confirmCloudDeleteAgainDescription => 'The operation can be retried if the connection is interrupted.';
+  String get confirmCloudDeleteAgainDescription => 'Your local data and account are kept. Other devices can upload new backups.';
 
   @override
   String get cloudDataDeleted => 'Cloud data deleted';
@@ -1871,10 +1925,10 @@ class AppLocalizationsEn extends AppLocalizations {
   String get deleteAccountAndData => 'Delete account and all data';
 
   @override
-  String get deleteAccountAndDataDescription => 'Deletes cloud data, the Firebase account and all local app data.';
+  String get deleteAccountAndDataDescription => 'Delete your Trainy account, its backups and local data. Your Google account is kept.';
 
   @override
-  String get deleteAccountAndDataConfirm => 'You will be asked to sign in with Google again. Then the account and all Trainy data will be deleted.';
+  String get deleteAccountAndDataConfirm => 'You will be asked to sign in with Google again. Your Trainy account, all backups and local data including recovery copies will be deleted.';
 
   @override
   String get confirmAccountDeleteAgain => 'Permanently delete your account?';

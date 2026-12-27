@@ -54,27 +54,42 @@ Future<bool> openPlanSetup(
 }) async {
   final state = context.read<TrainingProgramProvider>();
   final key = 'plan:${plan?.id ?? 'new'}${section == null ? '' : ':$section'}';
+  // A second tap can still be waiting on SQLite when the first one pushes
+  // the editor or opens a confirmation dialog.
+  final origin = ModalRoute.of(context);
   String? reviewedRevision;
   if (!startFresh) {
-    final draft = await state.repository.draft(key);
-    if (!context.mounted) return false;
-    if (draft != null) {
-      final id = plan?.id ?? (draft['program'] as Map?)?['id'] as String?;
-      final baseline = draft['revision'] as String?;
-      if (id != null && baseline != null) {
-        final current = await state.repository.revision(id);
-        if (!context.mounted) return false;
-        if (baseline != current) {
-          if (!await TrainingPlanSetupScreen.confirmReview(context)) {
-            return false;
-          }
-          reviewedRevision = current;
+    final Map<String, dynamic>? draft;
+    try {
+      draft = await state.repository.draft(key);
+      if (!context.mounted || origin?.isCurrent == false) return false;
+      if (draft != null) {
+        final id = plan?.id ?? (draft['program'] as Map?)?['id'] as String?;
+        final baseline = draft['revision'] as String?;
+        if (id != null && baseline != null) {
+          final current = await state.repository.revision(id);
+          if (baseline != current) reviewedRevision = current;
         }
+      }
+    } catch (_) {
+      if (context.mounted && origin?.isCurrent != false) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(context.plan('error'))));
+      }
+      return false;
+    }
+    if (!context.mounted || origin?.isCurrent == false) return false;
+    if (draft != null) {
+      if (reviewedRevision != null &&
+          !await TrainingPlanSetupScreen.confirmReview(context)) {
+        return false;
       }
       if (!context.mounted) return false;
       // Stale drafts are reconciled inside the editor, including direct entry
       // from onboarding. Never discard them just to refresh the calendar.
       if (!resume && reviewedRevision == null) {
+        final sports = draft['sports'] as List? ?? [];
         final fresh = await showDialog<bool>(
           context: context,
           builder:
@@ -83,8 +98,7 @@ Future<bool> openPlanSetup(
                 scrollable: true,
                 content: Text(
                   [
-                    for (final sport in draft['sports'] as List? ?? [])
-                      c.planning(sport as String),
+                    for (final sport in sports) c.planning(sport as String),
                   ].join(' · '),
                 ),
                 actions: [
@@ -116,7 +130,7 @@ Future<bool> openPlanSetup(
       return false;
     }
   }
-  if (!context.mounted) return false;
+  if (!context.mounted || origin?.isCurrent == false) return false;
   final changed = await Navigator.push<bool>(
     context,
     MaterialPageRoute(
@@ -131,7 +145,9 @@ Future<bool> openPlanSetup(
           ),
     ),
   );
-  if (context.mounted) await state.load();
+  // Successful saves already refresh and verify the active plan before pop.
+  // Closing an unfinished draft still needs to refresh the resume action.
+  if (context.mounted && changed != true) await state.load();
   return changed == true;
 }
 
@@ -145,7 +161,7 @@ class TrainingPlanCard extends StatelessWidget {
     final p = state.active;
     if (state.error != null) return PlanError('error', onRetry: state.load);
     if (!state.loaded) return const SizedBox.shrink();
-    if (p == null && state.plans.any((p) => p.status == 'active')) {
+    if (p == null && state.plans.isNotEmpty) {
       return Card(
         child: ListTile(
           leading: const TrainyIcon(TrainySymbol.plan),
@@ -361,8 +377,9 @@ class _TrainingPlanScreenState extends State<TrainingPlanScreen>
       draft.restore(Map<String, dynamic>.from(prior['profiles']));
     }
     if (!mounted) return;
+    final resuming = programs.active == null && saved.status == 'archived';
     if (saved.currentSlots.any(
-          (s) => s.kind == 'strength' && s.workoutId == null,
+          (s) => s.kind == 'strength' && (s.workoutId == null || resuming),
         ) &&
         ProfileReadiness.strength(
           draft.user ?? await repo.userProfile(),
@@ -547,8 +564,12 @@ class _TrainingPlanScreenState extends State<TrainingPlanScreen>
         p?.hasRunning == true && p!.strengthSettings['manualRunning'] != true;
     final ended = horizon?.ended ?? false;
     final renewRuns = automaticRuns && (horizon?.runsEnded ?? false);
+    final leadingWidth =
+        ModalRoute.of(context)?.impliesAppBarDismissal == true
+            ? kToolbarHeight
+            : 0.0;
     final compact =
-        MediaQuery.sizeOf(context).width <
+        MediaQuery.sizeOf(context).width - leadingWidth <
             ((p?.name.length ?? 0) > 14 ? 460 : 395) ||
         MediaQuery.textScalerOf(context).scale(14) > 16;
     final locale = Localizations.localeOf(context).toString();

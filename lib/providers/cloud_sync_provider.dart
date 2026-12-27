@@ -30,13 +30,24 @@ class CloudBackup {
 }
 
 class CloudSyncProvider extends ChangeNotifier {
-  CloudSyncProvider() {
+  CloudSyncProvider({
+    FirebaseAuth? auth,
+    FirebaseStorage? storage,
+    LocalBackupService? backups,
+  }) : _auth = auth ?? FirebaseAuth.instance,
+       _storage = storage ?? FirebaseStorage.instance,
+       _backups = backups ?? LocalBackupService.instance {
     DataOperation.instance.addListener(_operationChanged);
     DataOperation.instance.register(this, suspendAutomaticBackup, () {});
-    _init();
+    _ready = _init();
   }
 
+  final FirebaseAuth _auth;
+  final FirebaseStorage _storage;
+  final LocalBackupService _backups;
+  late final Future<void> _ready;
   final SettingsDatabase _settings = SettingsDatabase.instance;
+  String? _owner;
   bool _syncEnabled = false;
   int _lastSyncMillis = 0;
   bool _isBusy = false;
@@ -48,32 +59,51 @@ class CloudSyncProvider extends ChangeNotifier {
 
   static const int _autoThresholdMillis = 24 * 60 * 60 * 1000;
 
-  bool get syncEnabled => _syncEnabled;
+  bool get syncEnabled => _syncEnabled && _owner != null && user?.uid == _owner;
   bool get isBusy => _isBusy || DataOperation.instance.isBusy;
-  int get lastSyncMillis => _lastSyncMillis;
-  User? get user => FirebaseAuth.instance.currentUser;
+  int get lastSyncMillis => user?.uid == _owner ? _lastSyncMillis : 0;
+  User? get user => _auth.currentUser;
   bool get isSignedIn => user != null;
+
+  void _requireAccount(String uid) {
+    if (user?.uid != uid) {
+      throw const DataOperationFailure('cloud', 'user-mismatch');
+    }
+  }
 
   void _operationChanged() {
     if (!_disposed) notifyListeners();
   }
 
-  Future<void> suspendAutomaticBackup() async {
+  void _stopTimers() {
     _syncEnabled = false;
     _periodicCheck?.cancel();
     _immediateDebounce?.cancel();
+  }
+
+  Future<void> suspendAutomaticBackup() async {
+    _stopTimers();
     await _settings.setSyncEnabled(false);
   }
 
   Future<void> _init() async {
-    pendingLocalDeletion =
-        await DataLifecycleCoordinator.instance.hasConfirmedLocalDeletion();
+    pendingLocalDeletion = await DataLifecycleCoordinator.instance
+        .reconcileAccountDeletion(user?.uid);
+    final owner = await _settings.backupOwner();
     final enabled = await _settings.getSyncEnabled();
+    final lastSync = await _settings.getLastSyncMillis();
     if (_disposed) return;
-    _syncEnabled = !DataOperation.instance.isBusy && enabled;
-    _lastSyncMillis = await _settings.getLastSyncMillis();
-    if (_disposed) return;
-    _authSubscription = FirebaseAuth.instance.authStateChanges().listen((_) {
+    _owner = user?.uid;
+    if (_owner != null && _owner == owner) {
+      _syncEnabled = !DataOperation.instance.isBusy && enabled;
+      _lastSyncMillis = lastSync;
+    }
+    _authSubscription = _auth.authStateChanges().listen((account) {
+      if (account?.uid != _owner) {
+        _stopTimers();
+        _owner = account?.uid;
+        _lastSyncMillis = 0;
+      }
       _attachAutoChecks();
       if (!_disposed) notifyListeners();
     });
@@ -82,22 +112,33 @@ class CloudSyncProvider extends ChangeNotifier {
   }
 
   Future<void> setSyncEnabled(bool value) async {
-    _syncEnabled = value;
-    await _settings.setSyncEnabled(value);
-    _attachAutoChecks();
+    final uid = user?.uid;
+    if (uid == null) {
+      throw const DataOperationFailure('cloud', 'unauthenticated');
+    }
+    await _withBusy(() async {
+      _requireAccount(uid);
+      if (!value) return suspendAutomaticBackup();
+      await _settings.selectBackupOwner(uid);
+      _requireAccount(uid);
+      await _settings.setSyncEnabled(true);
+      _requireAccount(uid);
+      _owner = uid;
+      _syncEnabled = true;
+      _attachAutoChecks();
+    }, blocking: false);
     if (value) await maybeAutoBackup(reason: 'sync_enabled_toggle');
-    if (!_disposed) notifyListeners();
   }
 
   Future<void> signInWithGoogle() async {
     await _withBusy(() async {
       if (kIsWeb) {
-        await FirebaseAuth.instance.signInWithPopup(GoogleAuthProvider());
+        await _auth.signInWithPopup(GoogleAuthProvider());
       } else {
         final googleUser = await GoogleSignIn().signIn();
         if (googleUser == null) return;
         final authentication = await googleUser.authentication;
-        await FirebaseAuth.instance.signInWithCredential(
+        await _auth.signInWithCredential(
           GoogleAuthProvider.credential(
             accessToken: authentication.accessToken,
             idToken: authentication.idToken,
@@ -106,41 +147,71 @@ class CloudSyncProvider extends ChangeNotifier {
       }
       // Never upload immediately after login: an existing cloud backup may be
       // the only remaining copy of the user's data.
-      _syncEnabled = false;
-      await _settings.setSyncEnabled(false);
-      _attachAutoChecks();
+      await DataLifecycleCoordinator.instance.reconcileAccountDeletion(
+        user?.uid,
+      );
+      await suspendAutomaticBackup();
+      _lastSyncMillis = 0;
+      await _settings.selectBackupOwner(user?.uid);
     });
   }
 
   Future<void> signOut() async {
     await _withBusy(() async {
-      _syncEnabled = false;
-      await _settings.setSyncEnabled(false);
-      if (!kIsWeb) await GoogleSignIn().signOut();
-      await FirebaseAuth.instance.signOut();
-      _attachAutoChecks();
+      await suspendAutomaticBackup();
+      await DataLifecycleCoordinator.instance.reconcileAccountDeletion(
+        user?.uid,
+      );
+      await _auth.signOut();
+      _lastSyncMillis = 0;
+      await _settings.selectBackupOwner(null);
+      if (!kIsWeb) {
+        try {
+          await GoogleSignIn().signOut();
+        } catch (_) {
+          // A disconnected Google client must not keep Firebase signed in.
+        }
+      }
     });
   }
 
   Future<void> backupNow() async {
-    if (!isSignedIn) throw StateError('Not signed in.');
+    final uid = user?.uid;
+    if (uid == null) {
+      throw const DataOperationFailure('cloud', 'unauthenticated');
+    }
     await _withBusy(() async {
-      final archive = await LocalBackupService.instance.exportZipFile();
-      final uid = user!.uid;
-      final root = FirebaseStorage.instance.ref('users/$uid/backups/v2');
+      _requireAccount(uid);
+      final archive = await _backups.exportZipFile();
       final metadata = SettableMetadata(
         contentType: 'application/zip',
         customMetadata: const {'dataEpoch': '2', 'formatVersion': '3'},
       );
       final timestamp = DateTime.now().toUtc().millisecondsSinceEpoch;
       try {
+        _requireAccount(uid);
+        final root = _storage.ref('users/$uid/backups/v2');
+        // Keep the preflight consistent with storage.rules. Don't spend
+        // mobile data uploading a file the server cannot accept.
+        if (await archive.length() >= 100 * 1024 * 1024) {
+          throw const DataOperationFailure('backup', 'archive-too-large');
+        }
+        _requireAccount(uid);
         await root.child('$timestamp.zip').putFile(archive, metadata);
+        _requireAccount(uid);
         await root.child('latest.zip').putFile(archive, metadata);
+        _requireAccount(uid);
+        await _settings.selectBackupOwner(uid);
+        _requireAccount(uid);
+        _lastSyncMillis = timestamp;
+        await _settings.setLastSyncMillis(timestamp);
       } finally {
-        await archive.parent.delete(recursive: true);
+        try {
+          await archive.parent.delete(recursive: true);
+        } on FileSystemException {
+          // A temporary cache failure does not invalidate a committed upload.
+        }
       }
-      _lastSyncMillis = timestamp;
-      await _settings.setLastSyncMillis(timestamp);
     }, blocking: false);
   }
 
@@ -148,11 +219,11 @@ class CloudSyncProvider extends ChangeNotifier {
     final account = user;
     if (account == null) throw StateError('Not signed in.');
     try {
-      final metadata =
-          await FirebaseStorage.instance
-              .ref('users/${account.uid}/backups/v2/latest.zip')
-              .getMetadata();
-      if (user?.uid != account.uid) throw StateError('Account changed');
+      final metadata = await _storage
+          .ref('users/${account.uid}/backups/v2/latest.zip')
+          .getMetadata()
+          .timeout(const Duration(seconds: 15));
+      _requireAccount(account.uid);
       return CloudBackup(
         uid: account.uid,
         email: account.email,
@@ -168,12 +239,14 @@ class CloudSyncProvider extends ChangeNotifier {
   }
 
   Future<void> restoreNow(CloudBackup confirmed) => _withBusy(() async {
-    if (user?.uid != confirmed.uid) throw StateError('Account changed');
-    final reference = FirebaseStorage.instance.ref(
+    _requireAccount(confirmed.uid);
+    final reference = _storage.ref(
       'users/${confirmed.uid}/backups/v2/latest.zip',
     );
     Future<void> verify() async {
-      final metadata = await reference.getMetadata();
+      final metadata = await reference.getMetadata().timeout(
+        const Duration(seconds: 15),
+      );
       if (!confirmed.matches(
         user?.uid,
         metadata.generation,
@@ -196,9 +269,10 @@ class CloudSyncProvider extends ChangeNotifier {
       await reference.writeToFile(file);
       // The latest.zip alias might have changed while downloading.
       await verify();
-      await DataOperation.instance.mutateLocal(
-        () => LocalBackupService.instance.restoreZipFile(file),
-      );
+      await DataOperation.instance.mutateLocal(() {
+        _requireAccount(confirmed.uid);
+        return _backups.restoreZipFile(file);
+      });
       try {
         await _settings.setOnboardingDone(true);
       } catch (_) {
@@ -221,12 +295,7 @@ class CloudSyncProvider extends ChangeNotifier {
     }
     await _withBusy(() async {
       await suspendAutomaticBackup();
-      await DataOperation.step(
-        'cloud-delete',
-        () => _deleteStorageTree(
-          FirebaseStorage.instance.ref('users/${current.uid}'),
-        ),
-      );
+      await DataOperation.step('cloud-delete', () => _deleteCloud(current.uid));
     });
   }
 
@@ -236,7 +305,14 @@ class CloudSyncProvider extends ChangeNotifier {
     final current = user;
     if (current == null &&
         await DataLifecycleCoordinator.instance.hasConfirmedLocalDeletion()) {
-      await _withBusy(DataLifecycleCoordinator.instance.deleteAllLocalData);
+      await _withBusy(() async {
+        if (!await DataLifecycleCoordinator.instance
+                .hasConfirmedLocalDeletion() ||
+            user != null) {
+          throw const DataOperationFailure('local-delete', 'user-mismatch');
+        }
+        await DataLifecycleCoordinator.instance.deleteAllLocalData();
+      });
       return;
     }
     if (current == null) {
@@ -245,19 +321,29 @@ class CloudSyncProvider extends ChangeNotifier {
     final coordinator = DataLifecycleCoordinator.instance;
     await _withBusy(() async {
       await AccountDeletion.run(
-        reauthenticate: () => _reauthenticateWithGoogle(current),
+        reauthenticate: () async {
+          _requireAccount(current.uid);
+          await _reauthenticateWithGoogle(current);
+          _requireAccount(current.uid);
+        },
         stopBackup: suspendAutomaticBackup,
         journal:
             (phase) => coordinator.markAccountDeletionPending(
               uid: current.uid,
               phase: phase,
             ),
-        deleteCloud:
-            () => _deleteStorageTree(
-              FirebaseStorage.instance.ref('users/${current.uid}'),
-            ),
-        deleteAuth: current.delete,
-        deleteLocal: coordinator.deleteAllLocalData,
+        deleteCloud: () => _deleteCloud(current.uid),
+        deleteAuth: () async {
+          _requireAccount(current.uid);
+          await current.delete();
+        },
+        deleteLocal: () async {
+          if (user != null && user?.uid != current.uid) {
+            await coordinator.reconcileAccountDeletion(user?.uid);
+            throw const DataOperationFailure('local-delete', 'user-mismatch');
+          }
+          await coordinator.deleteAllLocalData();
+        },
       );
       if (!kIsWeb) {
         try {
@@ -291,31 +377,60 @@ class CloudSyncProvider extends ChangeNotifier {
     );
   }
 
-  Future<void> _deleteStorageTree(Reference root) async {
+  Future<void> _deleteCloud(String uid) async {
+    _requireAccount(uid);
+    final root = _storage.ref('users/$uid');
+    await _deleteStorageTree(root, uid);
+    // Another device may have uploaded an archive during pagination. Avoid
+    // proceeding to Auth or a local reset if there are still visible objects.
+    _requireAccount(uid);
+    final remaining = await root
+        .list(ListOptions(maxResults: 1))
+        .timeout(const Duration(seconds: 15));
+    _requireAccount(uid);
+    if (remaining.items.isNotEmpty ||
+        remaining.prefixes.isNotEmpty ||
+        remaining.nextPageToken != null) {
+      throw const DataOperationFailure('cloud-delete', 'backup-changed');
+    }
+    _lastSyncMillis = 0;
+    await _settings.setLastSyncMillis(0);
+    _requireAccount(uid);
+  }
+
+  Future<void> _deleteStorageTree(Reference root, String uid) async {
+    Future<void> remove(Reference item) async {
+      _requireAccount(uid);
+      try {
+        await item.delete();
+      } on FirebaseException catch (error) {
+        if (error.code != 'object-not-found') rethrow;
+      }
+    }
+
     String? pageToken;
     do {
-      final page = await root.list(
-        ListOptions(maxResults: 100, pageToken: pageToken),
-      );
-      for (final item in page.items) {
-        try {
-          await item.delete();
-        } on FirebaseException catch (error) {
-          if (error.code != 'object-not-found') rethrow;
-        }
+      _requireAccount(uid);
+      final page = await root
+          .list(ListOptions(maxResults: 100, pageToken: pageToken))
+          .timeout(const Duration(seconds: 15));
+      final files = page.items;
+      // Bound requests and await all in-flight deletions even on errors.
+      for (var i = 0; i < files.length; i += 4) {
+        await Future.wait(files.skip(i).take(4).map(remove));
       }
       for (final prefix in page.prefixes) {
-        await _deleteStorageTree(prefix);
+        await _deleteStorageTree(prefix, uid);
       }
       pageToken = page.nextPageToken;
     } while (pageToken != null);
   }
 
   void scheduleBackupSoon({Duration delay = const Duration(seconds: 2)}) {
-    if (!_syncEnabled || !isSignedIn || _disposed) return;
+    if (!syncEnabled || _disposed) return;
     _immediateDebounce?.cancel();
     _immediateDebounce = Timer(delay, () async {
-      if (_disposed || !_syncEnabled || isBusy) return;
+      if (_disposed || !syncEnabled || isBusy) return;
       try {
         await backupNow();
       } catch (_) {
@@ -327,7 +442,8 @@ class CloudSyncProvider extends ChangeNotifier {
   Future<void> onAppResumed() => maybeAutoBackup(reason: 'app_resume');
 
   Future<void> maybeAutoBackup({String reason = 'auto'}) async {
-    if (!_syncEnabled || !isSignedIn || isBusy) return;
+    await _ready;
+    if (_disposed || !syncEnabled || isBusy) return;
     final now = DateTime.now().millisecondsSinceEpoch;
     if (now - _lastSyncMillis < _autoThresholdMillis) return;
     try {
@@ -345,7 +461,10 @@ class CloudSyncProvider extends ChangeNotifier {
     _isBusy = true;
     if (!_disposed) notifyListeners();
     try {
-      await DataOperation.instance.run('cloud', action, blocking: blocking);
+      await DataOperation.instance.run('cloud', () async {
+        await _ready;
+        return action();
+      }, blocking: blocking);
     } finally {
       _isBusy = false;
       try {
@@ -362,7 +481,7 @@ class CloudSyncProvider extends ChangeNotifier {
   void _attachAutoChecks() {
     _periodicCheck?.cancel();
     _periodicCheck = null;
-    if (!_syncEnabled || !isSignedIn || _disposed) return;
+    if (!syncEnabled || _disposed) return;
     _periodicCheck = Timer.periodic(const Duration(hours: 2), (_) {
       maybeAutoBackup(reason: 'periodic_check');
     });

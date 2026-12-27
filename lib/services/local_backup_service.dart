@@ -11,6 +11,7 @@ import 'package:sqflite/sqflite.dart';
 import 'app_database.dart';
 import 'catalog_repository.dart';
 import 'database_schema_v2.dart';
+import 'data_operation.dart';
 import 'exercise_image_service.dart';
 import 'cardio_native_lifecycle.dart';
 import 'training_program_schema.dart';
@@ -27,7 +28,30 @@ class LocalBackupService {
   static const formatVersion = 2;
   static const _maxArchiveBytes = 96 * 1024 * 1024;
   static const _maxFileBytes = 12 * 1024 * 1024;
+  static const _maxFiles = 5000;
+  static const _maxSensorBytes = 1024 * 1024 * 1024;
   static const maximumStreamingArchiveBytes = 512 * 1024 * 1024;
+
+  // A highly compressible ZIP can fit in storage yet fail the restore limits.
+  // Check before replacing the user's last restorable backup.
+  static void checkExportSize({
+    required int database,
+    required int manifest,
+    required Iterable<int> images,
+    int? sensors,
+  }) {
+    if (sensors != null && sensors > _maxSensorBytes) {
+      throw const DataOperationFailure('backup', 'archive-too-large');
+    }
+    final files = sensors == null ? 2 : 3;
+    if (images.length + files > _maxFiles ||
+        manifest > _maxFileBytes ||
+        images.any((size) => size > _maxFileBytes) ||
+        images.fold<int>(database + manifest, (sum, n) => sum + n) >
+            _maxArchiveBytes) {
+      throw const DataOperationFailure('backup', 'metadata-too-large');
+    }
+  }
 
   Future<Map<String, dynamic>> exportAll() async {
     final db = await AppDatabase.instance.database;
@@ -140,7 +164,7 @@ class LocalBackupService {
             if (relative == null || images.containsKey(relative)) continue;
             final image = await ExerciseImageService.instance.resolve(relative);
             if (await image.length() > _maxFileBytes) {
-              throw StateError('Exercise image exceeds size limit');
+              throw const DataOperationFailure('backup', 'metadata-too-large');
             }
             final copy = File(
               path.join(staging.path, 'image-${images.length}'),
@@ -166,6 +190,12 @@ class LocalBackupService {
           'sensors': {'path': 'sensors.ndjson', ...await digest(samples)},
         }),
       );
+      checkExportSize(
+        database: await databaseFile.length(),
+        manifest: await manifest.length(),
+        images: imageManifest.values.map((entry) => entry['size'] as int),
+        sensors: await samples.length(),
+      );
       final zip = File(path.join(staging.path, 'backup.zip'));
       final encoder = ZipFileEncoder()..create(zip.path);
       try {
@@ -179,7 +209,7 @@ class LocalBackupService {
         await encoder.close();
       }
       if (await zip.length() > maximumStreamingArchiveBytes) {
-        throw StateError('Backup exceeds size limit');
+        throw const DataOperationFailure('backup', 'archive-too-large');
       }
       return zip;
     } catch (_) {
@@ -196,7 +226,11 @@ class LocalBackupService {
     try {
       await _restoreArchive(ZipDecoder().decodeStream(input, verify: true));
     } finally {
-      await input.close();
+      try {
+        await input.close();
+      } on FileSystemException {
+        // Closing the read-only stream cannot change the import result.
+      }
     }
   }
 
@@ -224,7 +258,7 @@ class LocalBackupService {
         }
         final bytes = await file.readAsBytes();
         if (bytes.length > _maxFileBytes) {
-          throw StateError('Exercise image exceeds the size limit: $relative');
+          throw const DataOperationFailure('backup', 'metadata-too-large');
         }
         imageFiles[relative] = bytes;
         imageManifest[relative] = {
@@ -250,6 +284,11 @@ class LocalBackupService {
       'images': imageManifest,
     };
     final manifestBytes = utf8.encode(jsonEncode(manifest));
+    checkExportSize(
+      database: databaseBytes.length,
+      manifest: manifestBytes.length,
+      images: imageFiles.values.map((bytes) => bytes.length),
+    );
     final archive =
         Archive()
           ..addFile(
@@ -263,7 +302,11 @@ class LocalBackupService {
         ArchiveFile('images/${entry.key}', entry.value.length, entry.value),
       );
     }
-    return ZipEncoder().encodeBytes(archive);
+    final zip = ZipEncoder().encodeBytes(archive);
+    if (zip.length > _maxArchiveBytes) {
+      throw const DataOperationFailure('backup', 'archive-too-large');
+    }
+    return zip;
   }
 
   Future<void> restoreZip(Uint8List bytes, {bool replace = true}) async {
@@ -279,7 +322,7 @@ class LocalBackupService {
 
   Future<void> _restoreArchive(Archive archive) async {
     await _ensureRestoreAllowed();
-    if (archive.length > 5000) {
+    if (archive.length > _maxFiles) {
       throw const FormatException('Backup contains too many files.');
     }
     final members = <String>{};
@@ -290,7 +333,7 @@ class LocalBackupService {
       }
       final limit =
           item.name == 'sensors.ndjson'
-              ? 1024 * 1024 * 1024
+              ? _maxSensorBytes
               : item.name == 'database.json'
               ? _maxArchiveBytes
               : _maxFileBytes;
@@ -344,8 +387,6 @@ class LocalBackupService {
     final tableData = Map<String, dynamic>.from(
       data['tables'] as Map? ?? const {},
     );
-    File? sensorRows;
-    Directory? sensorStaging;
     final unknown = tableData.keys.toSet().difference(
       DatabaseSchemaV2.userDataTables.toSet(),
     );
@@ -378,6 +419,31 @@ class LocalBackupService {
       databasesDirectory,
       'trainy_restore_$nonce.db',
     );
+    final documents = await _documentsDirectory();
+    final stagingRoot = Directory(path.join(documents.path, 'trainy_restore'));
+    try {
+      await _stageDatabase(archive, manifest, data, tableData, temporaryPath);
+      await _installBackup(
+        temporaryPath,
+        stagingRoot,
+        includesImages ? imageBytes : null,
+        nonce,
+      );
+    } finally {
+      await _cleanup(File(temporaryPath));
+      await _cleanup(stagingRoot);
+    }
+  }
+
+  Future<void> _stageDatabase(
+    Archive archive,
+    Map<String, dynamic> manifest,
+    Map<String, dynamic> data,
+    Map<String, dynamic> tableData,
+    String temporaryPath,
+  ) async {
+    File? sensorRows;
+    Directory? sensorStaging;
     await deleteDatabase(temporaryPath);
     final temporary = await AppDatabase.instance.openIsolated(temporaryPath);
     try {
@@ -458,16 +524,24 @@ class LocalBackupService {
       await AppDatabase.instance.assertIntegrity(database: temporary);
     } finally {
       await temporary.close();
-      if (sensorStaging != null) await sensorStaging.delete(recursive: true);
+      if (sensorStaging != null) await _cleanup(sensorStaging);
     }
+  }
 
-    final documents = await _documentsDirectory();
-    final stagingRoot = Directory(path.join(documents.path, 'trainy_restore'));
+  Future<void> _installBackup(
+    String temporaryPath,
+    Directory stagingRoot,
+    Map<String, Uint8List>? imageBytes,
+    int nonce,
+  ) async {
+    final documents = stagingRoot.parent;
     final stagingImages = Directory(
       path.join(stagingRoot.path, 'exercise_images'),
     );
-    if (includesImages) {
+    if (imageBytes != null) {
       if (await stagingRoot.exists()) await stagingRoot.delete(recursive: true);
+      // Even an empty image set can be installed with a single rename.
+      await stagingImages.create(recursive: true);
       for (final entry in imageBytes.entries) {
         final output = File(
           path.joinAll([stagingRoot.path, ...entry.key.split('/')]),
@@ -491,43 +565,40 @@ class LocalBackupService {
     await AppDatabase.instance.close();
     if (await previousFile.exists()) await previousFile.delete();
     if (await activeFile.exists()) await activeFile.rename(previousPath);
+    var originalsMoved = false;
     try {
       await File(temporaryPath).rename(activePath);
       final restored = await AppDatabase.instance.database;
       await AppDatabase.instance.assertIntegrity(database: restored);
-      if (includesImages) {
-        if (await previousImages.exists()) {
-          await previousImages.delete(recursive: true);
-        }
+      if (imageBytes != null) {
         if (await targetImages.exists()) {
           await targetImages.rename(previousImages.path);
+          originalsMoved = true;
         }
-        if (await stagingImages.exists()) {
-          await stagingImages.rename(targetImages.path);
-        } else {
-          await targetImages.create(recursive: true);
-        }
+        // Commit last. Before this succeeds, the target may be the originals.
+        await stagingImages.rename(targetImages.path);
       }
     } catch (_) {
-      await AppDatabase.instance.close();
-      if (await File(activePath).exists()) await File(activePath).delete();
-      if (await previousFile.exists()) await previousFile.rename(activePath);
-      if (includesImages) {
-        if (await targetImages.exists()) {
-          await targetImages.delete(recursive: true);
-        }
-        if (await previousImages.exists()) {
-          await previousImages.rename(targetImages.path);
-        }
+      try {
+        await AppDatabase.instance.close();
+        if (await activeFile.exists()) await activeFile.delete();
+        if (await previousFile.exists()) await previousFile.rename(activePath);
+      } finally {
+        if (originalsMoved) await previousImages.rename(targetImages.path);
       }
       rethrow;
     }
-    if (await previousFile.exists()) await previousFile.delete();
-    if (await previousImages.exists()) {
-      await previousImages.delete(recursive: true);
-    }
-    if (await stagingRoot.exists()) {
-      await stagingRoot.delete(recursive: true);
+    await _cleanup(previousFile);
+    if (originalsMoved) await _cleanup(previousImages);
+  }
+
+  static Future<void> _cleanup(FileSystemEntity entity) async {
+    try {
+      if (await entity.exists()) {
+        await entity.delete(recursive: entity is Directory);
+      }
+    } on FileSystemException {
+      // A locked scratch file must not hide a failure or invalidate a commit.
     }
   }
 

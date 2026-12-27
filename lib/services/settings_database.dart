@@ -12,6 +12,7 @@ class SettingsDatabase {
 
   static const syncEnabledPreferenceKey = 'cloud_sync_enabled';
   static const lastSyncPreferenceKey = 'cloud_last_sync_millis';
+  static const _backupOwnerKey = 'cloud_backup_uid';
 
   Future<int> getWeeklyGoal() async {
     final db = await _db;
@@ -40,6 +41,22 @@ class SettingsDatabase {
   }
 
   // --- Cloud Sync Flags ---
+  Future<String?> backupOwner() async =>
+      (await SharedPreferences.getInstance()).getString(_backupOwnerKey);
+
+  /// Never carry automatic upload consent or the timestamp to another user.
+  Future<void> selectBackupOwner(String? uid) async {
+    final preferences = await SharedPreferences.getInstance();
+    if (uid != null && preferences.getString(_backupOwnerKey) == uid) return;
+    await preferences.setBool(syncEnabledPreferenceKey, false);
+    await preferences.remove(lastSyncPreferenceKey);
+    if (uid == null) {
+      await preferences.remove(_backupOwnerKey);
+    } else {
+      await preferences.setString(_backupOwnerKey, uid);
+    }
+  }
+
   Future<bool> getSyncEnabled() async {
     final preferences = await SharedPreferences.getInstance();
     return preferences.getBool(syncEnabledPreferenceKey) ?? false;

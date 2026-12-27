@@ -1,5 +1,6 @@
 import 'dart:io';
 import 'dart:convert';
+import '../models/training_program.dart';
 import 'cardio_native_lifecycle.dart';
 import 'data_operation.dart';
 
@@ -150,21 +151,80 @@ class DataLifecycleCoordinator {
     return target.path;
   }
 
-  /// Deletes training data while preserving login and visual preferences.
-  Future<void> resetLocalTrainingData() => DataOperation.instance.mutateLocal(
+  /// Reset the answers, never the work already recorded against these IDs.
+  /// Saved setups keep their locations so a workout can still be opened.
+  Future<void> resetTrainingProfile() => DataOperation.instance.run(
+    'profile',
     () async {
-      final preferences = await SharedPreferences.getInstance();
-      await preferences.remove(_epochPreferenceKey);
-      await preferences.setBool(
-        SettingsDatabase.syncEnabledPreferenceKey,
-        false,
-      );
-      await _deleteTrainingFiles(includeV2: true);
       final db = await AppDatabase.instance.database;
-      await AppDatabase.instance.assertIntegrity(database: db);
-      await preferences.setInt(_epochPreferenceKey, DatabaseSchemaV2.dataEpoch);
+      // Reject stale active sessions before pausing automatic backups.
+      await _requireIdle(db);
+      await DataOperation.instance.mutateLocal(() async {
+        final preferences = await SharedPreferences.getInstance();
+        await db.transaction((txn) async {
+          await _requireIdle(txn);
+          await txn.delete('setup_drafts');
+          await txn.delete('cardio_preferences');
+          await txn.insert('user_training_profile', {
+            'id': 0,
+            'profile_json': jsonEncode(
+              const UserTrainingProfile(
+                interests: [],
+                interestsVersion: 1,
+              ).toJson(),
+            ),
+          }, conflictAlgorithm: ConflictAlgorithm.replace);
+          await txn.insert(
+            'selected_training_profile',
+            {'id': 0, 'profile_id': null},
+            conflictAlgorithm: ConflictAlgorithm.replace,
+          );
+          await txn.update('user_settings', {
+            'onboarding_done': 0,
+            'profile_setup_state': 'required',
+            'weekly_goal': 2,
+            'training_days': '',
+          }, where: 'id=0');
+          await txn.update('training_plans', {
+            'status': 'archived',
+          }, where: "status='active'");
+          // Keep an explicit null selection so migration cannot reactivate it.
+          await txn.insert('active_training_plan', {
+            'id': 0,
+            'plan_id': null,
+          }, conflictAlgorithm: ConflictAlgorithm.replace);
+          await preferences.setBool(
+            SettingsDatabase.syncEnabledPreferenceKey,
+            false,
+          );
+        });
+      });
     },
   );
+
+  Future<void> _requireIdle(DatabaseExecutor db) async {
+    if ((await db.query(
+      'activity_sessions',
+      columns: ['id'],
+      where: "status='active'",
+      limit: 1,
+    )).isNotEmpty) {
+      throw const DataOperationFailure('profile', 'active-workout');
+    }
+  }
+
+  /// Deletes training data while preserving login and visual preferences.
+  Future<void> resetLocalTrainingData({
+    bool preserveRecovery = false,
+  }) => DataOperation.instance.mutateLocal(() async {
+    final preferences = await SharedPreferences.getInstance();
+    await preferences.remove(_epochPreferenceKey);
+    await preferences.setBool(SettingsDatabase.syncEnabledPreferenceKey, false);
+    await _deleteTrainingFiles(includeV2: true, purgeCopies: !preserveRecovery);
+    final db = await AppDatabase.instance.database;
+    await AppDatabase.instance.assertIntegrity(database: db);
+    await preferences.setInt(_epochPreferenceKey, DatabaseSchemaV2.dataEpoch);
+  });
 
   Future<void> markAccountDeletionPending({
     required String uid,
@@ -182,18 +242,33 @@ class DataLifecycleCoordinator {
     return preferences.containsKey(accountDeletionPendingKey);
   }
 
-  Future<bool> hasConfirmedLocalDeletion() async {
+  Future<String?> _confirmedDeletionUid() async {
     final preferences = await SharedPreferences.getInstance();
     final raw = preferences.get(accountDeletionPendingKey);
-    if (raw is! String) return false;
+    if (raw is! String) return null;
     try {
       final pending = jsonDecode(raw);
-      return pending is Map &&
-          pending['phase'] == 'authDeleted' &&
-          pending['uid'] is String;
+      if (pending is Map && pending['phase'] == 'authDeleted') {
+        final uid = pending['uid'];
+        if (uid is String && uid.trim().isNotEmpty) return uid;
+      }
     } on FormatException {
-      return false;
+      return null;
     }
+    return null;
+  }
+
+  Future<bool> hasConfirmedLocalDeletion() async =>
+      await _confirmedDeletionUid() != null;
+
+  /// A later logout must never turn a previous account's journal into a
+  /// destructive reset of a different user's local data.
+  Future<bool> reconcileAccountDeletion(String? signedInUid) async {
+    final pending = await _confirmedDeletionUid();
+    if (pending == null) return false;
+    if (signedInUid == null || signedInUid == pending) return true;
+    await clearAccountDeletionPending();
+    return false;
   }
 
   Future<void> clearAccountDeletionPending() async {
@@ -218,7 +293,7 @@ class DataLifecycleCoordinator {
   Future<void> deleteAllLocalData() => DataOperation.instance.mutateLocal(
     () async {
       final preferences = await SharedPreferences.getInstance();
-      await _deleteTrainingFiles(includeV2: true);
+      await _deleteTrainingFiles(includeV2: true, purgeCopies: true);
       final db = await AppDatabase.instance.database;
       await AppDatabase.instance.assertIntegrity(database: db);
       // Preserve the retry journal until local recreation has succeeded.
@@ -248,12 +323,59 @@ class DataLifecycleCoordinator {
     }
   }
 
-  Future<void> _deleteTrainingFiles({required bool includeV2}) async {
+  /// Only explicit device/account erasure includes app-owned recovery exports.
+  /// A recovery-screen reset must keep the rescue copy the user just made.
+  Future<void> _purgeCopies(String databaseDirectory) async {
+    final documents = await getApplicationDocumentsDirectory();
+    final recovery = Directory(path.join(documents.path, 'Trainy-Recovery'));
+    if (await recovery.exists()) await recovery.delete(recursive: true);
+    final oldImages = RegExp(r'^exercise_images\.previous-\d+$');
+    await for (final entity in documents.list(followLinks: false)) {
+      if (entity is Directory &&
+          oldImages.hasMatch(path.basename(entity.path))) {
+        await entity.delete(recursive: true);
+      }
+    }
+    final rollback = RegExp.escape('${AppDatabase.databaseName}.previous');
+    final leftovers = RegExp(
+      '^(?:$rollback|trainy_restore_'
+      r'\d+\.db)(?:-wal|-shm|-journal)?$',
+    );
+    final databaseRoot = Directory(databaseDirectory);
+    if (await databaseRoot.exists()) {
+      await for (final entry in databaseRoot.list(followLinks: false)) {
+        if (entry is File && leftovers.hasMatch(path.basename(entry.path))) {
+          await entry.delete();
+        }
+      }
+    }
+    // Mobile temporary directories are sandboxed to this application.
+    if (Platform.isAndroid || Platform.isIOS) {
+      final cache = await getTemporaryDirectory();
+      final staging = RegExp(r'^trainy-(?:cloud|sensor-restore)-[a-zA-Z0-9]+$');
+      for (final root in {cache.path, Directory.systemTemp.path}) {
+        final directory = Directory(root);
+        if (!await directory.exists()) continue;
+        await for (final entry in directory.list(followLinks: false)) {
+          if (entry is Directory &&
+              staging.hasMatch(path.basename(entry.path))) {
+            await entry.delete(recursive: true);
+          }
+        }
+      }
+    }
+  }
+
+  Future<void> _deleteTrainingFiles({
+    required bool includeV2,
+    bool purgeCopies = false,
+  }) async {
     if (includeV2) {
       await DataOperation.step('native-stop', CardioNativeLifecycle.discard);
     }
     await DataOperation.step('database-close', AppDatabase.instance.close);
     final databaseDirectory = await getDatabasesPath();
+    if (purgeCopies) await _purgeCopies(databaseDirectory);
     final names = <String>{
       ..._legacyDatabaseNames,
       if (includeV2) AppDatabase.databaseName,

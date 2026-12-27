@@ -22,7 +22,10 @@ Future<String?> offerBackupRestore(
   final lifecycle = context.read<DataLifecycleProvider>();
   final unavailable = context.planning('backupUnavailable');
   final finishFirst = context.planning('finishFirst');
-  bool inProgress() => active.isActive || cardio.active;
+  final wasBackingUp = cloud.syncEnabled;
+  final paused = context.planning('backupOff');
+  bool inProgress() =>
+      active.isActive || cardio.active || cardio.saving || cardio.saveFailed;
   if (inProgress()) return finishFirst;
   try {
     final backup = await cloud.latestBackup();
@@ -65,6 +68,7 @@ Future<String?> offerBackupRestore(
     if (inProgress()) return finishFirst;
     await cloud.restoreNow(backup);
   } catch (_) {
+    if (wasBackingUp && !cloud.syncEnabled) return '$unavailable\n$paused';
     return unavailable;
   }
   // Every provider backed by the previous database must be recreated.

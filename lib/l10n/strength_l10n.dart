@@ -45,6 +45,10 @@ const _strengthText = <String, List<String>>{
   'suggested': ['Empfohlen', 'Suggested'],
   'confirmWorkout': ['Workout bestätigen', 'Confirm workout'],
   'reviewWorkout': ['Workout prüfen', 'Review workout'],
+  'pendingWorkouts': [
+    'Workout prüfen · {count} offen',
+    'Review workout · {count} left',
+  ],
   'durationSeconds': ['Dauer (Sekunden)', 'Duration (seconds)'],
   'replaceWorkout': ['Ersetzen', 'Replace'],
   'minutes': ['Minuten', 'Minutes'],

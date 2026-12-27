@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:trainy/models/strength_equipment.dart';
 import 'package:trainy/services/strength_planning.dart';
 import 'package:trainy/screens/strength_proposal_screen.dart';
@@ -103,11 +104,17 @@ class MemoryPrograms extends TrainingProgramRepository {
     DateTime to,
   ) async => p == null ? [] : entries(p, from, to);
   final drafts = <String, Map<String, dynamic>>{};
+  Completer<void>? pendingRead;
+  bool failDraftRead = false;
+  int loads = 0;
   bool failProfileDrafts = false;
   final saved = <TrainingProgram>[];
   String? selected;
   @override
-  Future<void> initialize() async {}
+  Future<void> initialize() async {
+    loads++;
+  }
+
   @override
   Future<UserTrainingProfile> userProfile() async => user;
   @override
@@ -117,7 +124,12 @@ class MemoryPrograms extends TrainingProgramRepository {
   @override
   Future<String> revision(String planId) async => 'current';
   @override
-  Future<Map<String, dynamic>?> draft(String id) async => drafts[id];
+  Future<Map<String, dynamic>?> draft(String id) async {
+    if (failDraftRead) throw StateError('Storage unavailable');
+    if (pendingRead != null) await pendingRead!.future;
+    return drafts[id];
+  }
+
   @override
   Future<void> saveDraft(String id, Map<String, dynamic> data) async {
     if (failProfileDrafts && (id == 'strength-profile' || id == 'plan:new')) {
@@ -813,6 +825,18 @@ void main() {
       expect((draft['slots'] as List).length, 3);
       expect(draft['proposal'], isNotNull);
       expect(find.text('Push + Abs / Pull + Legs'), findsWidgets);
+      final pending = find.textContaining('Workout prüfen ·').hitTestable();
+      expect(pending, findsOneWidget);
+      await tester.tap(pending);
+      await tester.pumpAndSettle();
+      final opened = tester.widget<StrengthProposalScreen>(
+        find.byType(StrengthProposalScreen),
+      );
+      expect(opened.workout.ready, isFalse);
+      await tester.tap(find.byType(BackButton).first);
+      await tester.pumpAndSettle();
+      expect(pending, findsOneWidget);
+      expect(find.text('Vorschau'), findsNothing);
       expect(tester.takeException(), isNull);
     },
   );
@@ -1676,6 +1700,88 @@ void main() {
       },
     );
   }
+
+  testWidgets(
+    'opening a plan twice during a slow draft read creates one editor',
+    (tester) async {
+      await mount(tester, const Scaffold(body: TrainingPlanCard()));
+      programs.pendingRead = Completer<void>();
+      final create = find.text('Trainingsplan erstellen');
+      await tester.tap(create);
+      await tester.tap(create);
+      programs.pendingRead!.complete();
+      await tester.pumpAndSettle();
+      expect(
+        find.byType(TrainingPlanSetupScreen, skipOffstage: false),
+        findsOneWidget,
+      );
+      final reads = programs.loads;
+      // A successful save has already validated and refreshed the store.
+      Navigator.pop(tester.element(find.byType(TrainingPlanSetupScreen)), true);
+      await tester.pumpAndSettle();
+      expect(programs.loads, reads);
+      expect(create, findsOneWidget);
+    },
+  );
+
+  testWidgets('failed draft lookup is visible and allows another attempt', (
+    tester,
+  ) async {
+    await mount(tester, const Scaffold(body: TrainingPlanCard()));
+    programs.failDraftRead = true;
+    await tester.tap(find.text('Trainingsplan erstellen'));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(find.byType(SnackBar), findsOneWidget);
+    expect(find.byType(TrainingPlanSetupScreen), findsNothing);
+    programs.failDraftRead = false;
+    await tester.tap(find.text('Trainingsplan erstellen'));
+    await tester.pumpAndSettle();
+    expect(find.byType(TrainingPlanSetupScreen), findsOneWidget);
+  });
+
+  testWidgets(
+    'resuming a paused strength plan requires a fresh profile even for assigned templates',
+    (tester) async {
+      final saved = TrainingProgram(
+        name: 'Gespeicherte Kraftwoche',
+        status: 'archived',
+        start: DateUtils.dateOnly(DateTime.now()),
+        slots: [ProgramSlot(weekday: 1, label: 'fullBody', workoutId: 'old')],
+      );
+      programs.saved.add(saved);
+      await plans.load();
+      await mount(tester, const TrainingPlanScreen());
+      await tester.tap(find.text(saved.name));
+      await tester.pumpAndSettle();
+      expect(find.byType(StrengthProfileScreen), findsOneWidget);
+      expect(programs.selected, isNull);
+      expect(programs.saved.single, saved);
+    },
+  );
+
+  testWidgets('a pushed plan reserves space for the back button at 411dp', (
+    tester,
+  ) async {
+    final plan = TrainingProgram(
+      name: 'Trainingsplan',
+      start: DateUtils.dateOnly(DateTime.now()),
+      slots: [ProgramSlot(weekday: 1, label: 'upper')],
+    );
+    programs.saved.add(plan);
+    programs.selected = plan.id;
+    await plans.load();
+    await mount(tester, const TrainingPlanScreen(), width: 411);
+    expect(find.text('Plan anpassen'), findsOneWidget);
+    Navigator.push<void>(
+      tester.element(find.byType(TrainingPlanScreen)),
+      MaterialPageRoute(builder: (_) => const TrainingPlanScreen()),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byType(BackButton), findsOneWidget);
+    expect(find.text('Plan anpassen'), findsNothing);
+    expect(find.byTooltip('Plan anpassen'), findsOneWidget);
+  });
 
   testWidgets('a pace update keeps the existing calendar week mounted', (
     tester,

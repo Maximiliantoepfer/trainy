@@ -25,9 +25,14 @@ class DataLifecycleProvider extends ChangeNotifier {
   bool get needsRecovery =>
       _startupResult.state == DataStartupState.needsRecovery;
 
+  Future<void> resetTrainingProfile() =>
+      _run(_coordinator.resetTrainingProfile);
+
   Future<void> resetLocalTrainingData() async {
     await _run(() async {
-      await _coordinator.resetLocalTrainingData();
+      await _coordinator.resetLocalTrainingData(
+        preserveRecovery: needsRecovery,
+      );
       _startupResult = const DataStartupResult.ready();
     });
   }

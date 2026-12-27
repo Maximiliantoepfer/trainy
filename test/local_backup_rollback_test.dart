@@ -1,0 +1,159 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as path;
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+import 'package:trainy/services/app_database.dart';
+import 'package:trainy/services/local_backup_service.dart';
+import 'package:trainy/services/data_operation.dart';
+
+// Keep all real file operations except for one simulated filesystem failure.
+class _BlockedDirectory extends Fake implements Directory {
+  _BlockedDirectory(this.directory, {required this.blockDeletion});
+
+  final Directory directory;
+  final bool blockDeletion;
+
+  @override
+  String get path => directory.path;
+
+  @override
+  Future<bool> exists() => directory.exists();
+
+  @override
+  Future<Directory> create({bool recursive = false}) =>
+      directory.create(recursive: recursive);
+
+  @override
+  Future<Directory> rename(String newPath) async {
+    if (!blockDeletion) throw const FileSystemException('Rename blocked');
+    return directory.rename(newPath);
+  }
+
+  @override
+  Future<FileSystemEntity> delete({bool recursive = false}) async {
+    if (blockDeletion) throw const FileSystemException('Delete blocked');
+    return directory.delete(recursive: recursive);
+  }
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  test(
+    'export matches restore limits even for highly compressible content',
+    () {
+      const mb = 1024 * 1024;
+      void check({
+        int db = 83 * mb,
+        List<int> images = const [12 * mb],
+        int sensors = 1024 * mb,
+      }) {
+        LocalBackupService.checkExportSize(
+          database: db,
+          manifest: mb,
+          images: images,
+          sensors: sensors,
+        );
+      }
+
+      check();
+      final tooLarge = throwsA(
+        isA<DataOperationFailure>().having(
+          (e) => e.code,
+          'code',
+          'metadata-too-large',
+        ),
+      );
+      expect(() => check(db: 83 * mb + 1), tooLarge);
+      expect(() => check(db: mb, images: [12 * mb + 1]), tooLarge);
+      check(images: List.filled(4997, 1));
+      expect(() => check(images: List.filled(4998, 1)), tooLarge);
+      expect(
+        () => check(sensors: 1024 * mb + 1),
+        throwsA(isA<DataOperationFailure>()),
+      );
+    },
+  );
+  sqfliteFfiInit();
+  databaseFactory = databaseFactoryFfi;
+  late Directory root;
+  late File original;
+  late File archive;
+  late LocalBackupService service;
+
+  setUp(() async {
+    root = await Directory.systemTemp.createTemp('trainy-rollback-');
+    await databaseFactory.setDatabasesPath(root.path);
+    service = LocalBackupService(documentsDirectory: () async => root);
+    archive = await service.exportZipFile();
+    await AppDatabase.instance.setCatalogVersion('local');
+    original = File(path.join(root.path, 'exercise_images', 'local.jpg'));
+    await original.parent.create(recursive: true);
+    await original.writeAsBytes([1, 2, 3]);
+  });
+
+  tearDown(() async {
+    await AppDatabase.instance.close();
+    await root.delete(recursive: true);
+  });
+
+  Future<bool> hasLocalData() async {
+    final db = await AppDatabase.instance.database;
+    await AppDatabase.instance.assertIntegrity(database: db);
+    return (await db.query(
+      'app_meta',
+      where: 'key = ? AND value = ?',
+      whereArgs: ['catalog_version', 'local'],
+    )).isNotEmpty;
+  }
+
+  Future<void> restoreBlocking(String prefix, {bool deletion = false}) {
+    final outer = Zone.current;
+    return IOOverrides.runZoned(
+      () => service.restoreZipFile(archive),
+      createDirectory: (name) {
+        final directory = outer.run(() => Directory(name));
+        if (deletion ? name.startsWith(prefix) : name == prefix) {
+          return _BlockedDirectory(directory, blockDeletion: deletion);
+        }
+        return directory;
+      },
+    );
+  }
+
+  for (final stage in ['original', 'replacement']) {
+    test(
+      'failed $stage image rename preserves local data and images',
+      () async {
+        final blocked =
+            stage == 'original'
+                ? original.parent.path
+                : path.join(root.path, 'trainy_restore', 'exercise_images');
+        await expectLater(
+          restoreBlocking(blocked),
+          throwsA(isA<FileSystemException>()),
+        );
+        expect(await hasLocalData(), isTrue);
+        expect(await original.readAsBytes(), [1, 2, 3]);
+      },
+    );
+  }
+
+  test(
+    'cleanup failure after the swap still reports a successful import',
+    () async {
+      await restoreBlocking(
+        '${original.parent.path}.previous-',
+        deletion: true,
+      );
+      expect(await hasLocalData(), isFalse);
+      expect(await original.exists(), isFalse);
+      expect(await original.parent.exists(), isTrue);
+      expect(
+        await Directory(path.join(root.path, 'trainy_restore')).exists(),
+        isFalse,
+      );
+    },
+  );
+}

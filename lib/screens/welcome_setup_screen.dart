@@ -60,6 +60,24 @@ class _WelcomeSetupScreenState extends State<WelcomeSetupScreen> {
     }
   }
 
+  Future<void> _savedPlans() async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    try {
+      await Navigator.push<void>(
+        context,
+        MaterialPageRoute(builder: (_) => const TrainingPlanScreen()),
+      );
+      if (!mounted) return;
+      if (context.read<TrainingProgramProvider>().active != null) {
+        _busy = false;
+        await _finish();
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   Future<void> _backup() async {
     if (_busy) return;
     setState(() {
@@ -143,7 +161,9 @@ class _WelcomeSetupScreenState extends State<WelcomeSetupScreen> {
                   ),
                   const SizedBox(height: 12),
                   Text(
-                    context.planning('localTraining'),
+                    state.plans.isNotEmpty && state.active == null
+                        ? context.l10n.resetKeepAccess
+                        : context.planning('localTraining'),
                     style: theme.textTheme.bodyLarge,
                   ),
                   const SizedBox(height: 32),
@@ -163,6 +183,12 @@ class _WelcomeSetupScreenState extends State<WelcomeSetupScreen> {
                             : context.plan('createPlan'),
                       ),
                     ),
+                    if (state.plans.isNotEmpty)
+                      TextButton.icon(
+                        onPressed: _busy ? null : _savedPlans,
+                        icon: const Icon(Icons.history_rounded),
+                        label: Text(context.plan('savedPlans')),
+                      ),
                     if (draft)
                       TextButton(
                         onPressed: _busy ? null : () => _plan(fresh: true),

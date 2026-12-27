@@ -1,4 +1,4 @@
-﻿import 'dart:math';
+import 'dart:math';
 
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -7,19 +7,15 @@ class ThemeProvider extends ChangeNotifier {
   static const _kAccentKey = 'accent_argb';
   static const _kThemeModeKey = 'theme_mode'; // system|light|dark
 
-  Color _accent = const Color.fromARGB(
-    255,
-    82,
-    133,
-    250,
-  ); // default accent (#5285FA)
+  static const _defaultAccent = Color(0xFF5285FA);
+  Color _accent = _defaultAccent;
   ThemeMode _themeMode = ThemeMode.system;
 
   Color get accent => _accent;
   ThemeMode get themeMode => _themeMode;
 
   ThemeProvider() {
-    _load();
+    reload();
   }
 
   Future<void> setAccent(Color color) async {
@@ -53,19 +49,17 @@ class ThemeProvider extends ChangeNotifier {
     return ratio < 3.0;
   }
 
-  Future<void> _load() async {
+  Future<void> reload() async {
     final prefs = await SharedPreferences.getInstance();
     final argb = prefs.getInt(_kAccentKey);
     final modeStr = prefs.getString(_kThemeModeKey);
 
-    if (argb != null) _accent = Color(argb);
-    if (modeStr != null) {
-      _themeMode = switch (modeStr) {
-        'light' => ThemeMode.light,
-        'dark' => ThemeMode.dark,
-        _ => ThemeMode.system,
-      };
-    }
+    _accent = argb == null ? _defaultAccent : Color(argb);
+    _themeMode = switch (modeStr) {
+      'light' => ThemeMode.light,
+      'dark' => ThemeMode.dark,
+      _ => ThemeMode.system,
+    };
     notifyListeners();
   }
 }

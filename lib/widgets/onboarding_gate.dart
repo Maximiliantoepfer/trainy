@@ -41,7 +41,7 @@ class _OnboardingGateState extends State<OnboardingGate> {
           !active.isActive &&
           !cardio.active &&
           plans.active == null &&
-          plans.plans.isEmpty &&
+          plans.plans.every((plan) => plan.status == 'archived') &&
           plans.error == null;
       if (needsWelcome() &&
           !await SettingsDatabase.instance.getOnboardingDone() &&

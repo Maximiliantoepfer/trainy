@@ -5,6 +5,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:trainy/services/app_database.dart';
+import 'package:trainy/services/database_service.dart';
+import 'package:trainy/repositories/training_program_repository.dart';
 import 'package:trainy/services/data_operation.dart';
 import 'package:trainy/services/data_lifecycle_coordinator.dart';
 
@@ -119,6 +121,7 @@ void main() {
       SharedPreferences.setMockInitialValues({
         'theme': 'dark',
         'sentinel': 'keep',
+        'cloud_sync_enabled': true,
       });
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
           .setMockMethodCallHandler(
@@ -135,6 +138,173 @@ void main() {
           );
       await directory.delete(recursive: true);
     });
+
+    Future<Database> trainedUser() async {
+      final db = await AppDatabase.instance.database;
+      await db.insert('training_profiles_v2', {
+        'id': 'gym',
+        'name': 'Studio',
+        'created_at_utc': 1,
+        'updated_at_utc': 1,
+      });
+      await db.insert('selected_training_profile', {
+        'id': 0,
+        'profile_id': 'gym',
+      }, conflictAlgorithm: ConflictAlgorithm.replace);
+      await db.insert('user_training_profile', {
+        'id': 0,
+        'profile_json':
+            '{"strengthSetupVersion":2,"strengthProfileId":"gym","strengthGoal":"buildMuscle"}',
+      }, conflictAlgorithm: ConflictAlgorithm.replace);
+      await db.insert('cardio_preferences', {
+        'id': 0,
+        'profile_json': '{"bestSeconds":1200}',
+      }, conflictAlgorithm: ConflictAlgorithm.replace);
+      await db.insert('setup_drafts', {'id': 'plan:new', 'payload_json': '{}'});
+      await db.insert('training_plans', {
+        'id': 'plan',
+        'status': 'active',
+        'name': 'My plan',
+        'created_at_utc': 1,
+        'updated_at_utc': 1,
+      });
+      await db.insert('training_programs', {
+        'id': 'plan',
+        'program_json': '{"id":"plan","name":"My plan","start":"2026-03-01"}',
+      });
+      await db.insert('active_training_plan', {
+        'id': 0,
+        'plan_id': 'plan',
+      }, conflictAlgorithm: ConflictAlgorithm.replace);
+      await db.insert('workout_templates', {
+        'id': 'work',
+        'name': 'Kraft',
+        'created_at_utc': 1,
+        'updated_at_utc': 1,
+      });
+      await db.insert('activity_sessions', {
+        'id': 'day',
+        'workout_id': 'work',
+        'training_plan_id': 'plan',
+        'profile_id': 'gym',
+        'activity_type': 'strength',
+        'name_snapshot': 'Kraft',
+        'status': 'completed',
+        'started_at_utc': 1,
+        'ended_at_utc': 10,
+        'timezone_offset_minutes': 0,
+        'created_at_utc': 1,
+      });
+      await db.update('user_settings', {
+        'onboarding_done': 1,
+        'profile_setup_state': 'completed',
+      });
+      return db;
+    }
+
+    test(
+      'profile reset pauses the plan through restart and retains workout history and location links',
+      () async {
+        await trainedUser();
+        await DataLifecycleCoordinator.instance.resetTrainingProfile();
+        expect(
+          (await SharedPreferences.getInstance()).getBool('cloud_sync_enabled'),
+          isFalse,
+        );
+        await AppDatabase.instance.close();
+        expect(
+          (await DataLifecycleCoordinator.instance.ensureReady()).isReady,
+          isTrue,
+        );
+        final db = await AppDatabase.instance.database;
+        final plans = TrainingProgramRepository(
+          database: DatabaseService(database: db),
+        );
+        await plans.initialize();
+        expect(await plans.activeId(), isNull);
+        expect((await plans.plans()).single.status, 'archived');
+        expect((await plans.userProfile()).strengthSetupVersion, 0);
+        expect((await plans.userProfile()).strengthPlaces, isEmpty);
+        expect((await plans.userProfile()).interests, isEmpty);
+        expect(await db.query('cardio_preferences'), isEmpty);
+        expect(
+          (await db.query('selected_training_profile')).single['profile_id'],
+          isNull,
+        );
+        expect(
+          (await db.query('training_profiles_v2')).single['name'],
+          'Studio',
+        );
+        expect(await db.query('setup_drafts'), isEmpty);
+        final row = (await db.query('user_settings')).single;
+        expect(row['onboarding_done'], 0);
+        expect(row['profile_setup_state'], 'required');
+        expect(
+          (await db.query('activity_sessions')).single['workout_id'],
+          'work',
+        );
+        expect((await db.query('workout_templates')).single['name'], 'Kraft');
+        await AppDatabase.instance.assertIntegrity();
+      },
+    );
+
+    test(
+      'failure while pausing a plan rolls the whole profile reset back',
+      () async {
+        final db = await trainedUser();
+        await db.execute(
+          "CREATE TRIGGER fail_pause BEFORE UPDATE ON training_plans BEGIN SELECT RAISE(ABORT,'pause'); END",
+        );
+        await expectLater(
+          DataLifecycleCoordinator.instance.resetTrainingProfile(),
+          throwsA(isA<DataOperationFailure>()),
+        );
+        expect(
+          (await db.query('selected_training_profile')).single['profile_id'],
+          'gym',
+        );
+        expect(
+          (await db.query('active_training_plan')).single['plan_id'],
+          'plan',
+        );
+        expect(await db.query('cardio_preferences'), hasLength(1));
+        expect(
+          (await SharedPreferences.getInstance()).getBool('cloud_sync_enabled'),
+          isTrue,
+        );
+        expect(await db.query('setup_drafts'), hasLength(1));
+      },
+    );
+
+    test(
+      'running activity blocks profile reset even after the initial UI check',
+      () async {
+        final db = await trainedUser();
+        await db.update('activity_sessions', {
+          'status': 'active',
+          'ended_at_utc': null,
+        });
+        await expectLater(
+          DataLifecycleCoordinator.instance.resetTrainingProfile(),
+          throwsA(
+            isA<DataOperationFailure>().having(
+              (e) => e.code,
+              'code',
+              'active-workout',
+            ),
+          ),
+        );
+        expect(
+          (await SharedPreferences.getInstance()).getBool('cloud_sync_enabled'),
+          isTrue,
+        );
+        expect(await db.query('setup_drafts'), hasLength(1));
+        expect(
+          (await db.query('activity_sessions')).single['status'],
+          'active',
+        );
+      },
+    );
 
     test(
       'reset recreates only training database and retains settings',
@@ -162,6 +332,36 @@ void main() {
           'dark',
         );
         await DataLifecycleCoordinator.instance.resetLocalTrainingData();
+        await AppDatabase.instance.assertIntegrity();
+      },
+    );
+
+    test(
+      'only explicit erasure removes Trainy recovery and staging copies',
+      () async {
+        final service = DataLifecycleCoordinator.instance;
+        await trainedUser();
+        final recovery = Directory(await service.exportRecoveryCopy());
+        await service.resetLocalTrainingData(preserveRecovery: true);
+        expect(await recovery.exists(), isTrue);
+        final previous = File(
+          '${await AppDatabase.instance.databasePath}.previous',
+        );
+        final oldDb = File('${directory.path}/trainy_restore_123.db-wal');
+        final unrelated = File('${directory.path}/trainy_restore_personal.db');
+        final images = Directory(
+          '${directory.path}/exercise_images.previous-123',
+        );
+        for (final file in [previous, oldDb, unrelated]) {
+          await file.writeAsString('placeholder');
+        }
+        await images.create();
+        await service.deleteAllLocalData();
+        expect(await recovery.exists(), isFalse);
+        expect(await previous.exists(), isFalse);
+        expect(await oldDb.exists(), isFalse);
+        expect(await images.exists(), isFalse);
+        expect(await unrelated.exists(), isTrue);
         await AppDatabase.instance.assertIntegrity();
       },
     );

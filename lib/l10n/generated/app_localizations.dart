@@ -1997,6 +1997,114 @@ abstract class AppLocalizations {
   /// **'{key, select, kraft_bankdruecken{Bench press} kraft_kniebeugen{Squats} kraft_kreuzheben{Deadlift} kraft_schulterdruecken{Shoulder press} kraft_langhantelrudern{Barbell row} kraft_bizeps_curls{Biceps curls} kraft_trizepsdruecken{Triceps press} kraft_beinpresse{Leg press} kraft_ausfallschritte{Lunges} kraft_wadenheben{Calf raises} kraft_russian_twist{Russian twist} kraft_latzug{Lat pulldown} kraft_butterfly{Butterfly} kraft_beinbeuger{Leg curl} kraft_beinstrecker{Leg extension} kraft_seitheben{Lateral raise} kraft_facepulls{Face pulls} kraft_brustpresse{Chest press} kraft_hip_thrusts{Hip thrusts} kraft_reverse_flys{Reverse flyes} kraft_bulgarian_split_squats{Bulgarian split squats} kraft_klimmzuege{Pull-ups} kraft_liegestuetze{Push-ups} kraft_dips{Dips} kraft_sit_ups{Sit-ups} kraft_push_ups{Push-ups} kraft_pull_ups{Pull-ups} cardio_joggen{Jogging} cardio_laufen{Running} cardio_radfahren{Cycling} cardio_intervallaeufe{Interval running} cardio_schwimmen{Swimming} ausdauer_plank{Plank} ausdauer_seilspringen{Jump rope} mobilitaet_dehnen{Stretching} mobilitaet_yoga{Yoga} other{Exercise}}'**
   String standardExerciseName(String key);
 
+  /// No description provided for @resetProfile.
+  ///
+  /// In en, this message translates to:
+  /// **'Reset profile only'**
+  String get resetProfile;
+
+  /// No description provided for @resetProfileDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Pause the plan and set up your running, strength and training locations again.'**
+  String get resetProfileDescription;
+
+  /// No description provided for @resetProfileConfirm.
+  ///
+  /// In en, this message translates to:
+  /// **'This clears profile answers, drafts, favorite running routes and previous adjustment decisions. Your plan will pause. You’ll choose locations and equipment again for your next strength plan.'**
+  String get resetProfileConfirm;
+
+  /// No description provided for @resetProfileKeep.
+  ///
+  /// In en, this message translates to:
+  /// **'Workouts, history, saved strength locations and cloud backups are kept. Automatic backups will pause.'**
+  String get resetProfileKeep;
+
+  /// No description provided for @resetDevice.
+  ///
+  /// In en, this message translates to:
+  /// **'Start over'**
+  String get resetDevice;
+
+  /// No description provided for @resetDeviceDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Clear all training data on this device and set up Trainy again. Keep your account.'**
+  String get resetDeviceDescription;
+
+  /// No description provided for @resetDeviceConfirm.
+  ///
+  /// In en, this message translates to:
+  /// **'Profiles, drafts, plans, workouts, custom exercises, images, history and local recovery copies will be deleted. Your account will be kept.'**
+  String get resetDeviceConfirm;
+
+  /// No description provided for @resetDeviceKeepLook.
+  ///
+  /// In en, this message translates to:
+  /// **'Keep language and appearance'**
+  String get resetDeviceKeepLook;
+
+  /// No description provided for @resetWithCloud.
+  ///
+  /// In en, this message translates to:
+  /// **'Also delete all cloud backups'**
+  String get resetWithCloud;
+
+  /// No description provided for @resetWithCloudTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Reset device and cloud?'**
+  String get resetWithCloudTitle;
+
+  /// No description provided for @resetWithCloudBody.
+  ///
+  /// In en, this message translates to:
+  /// **'All Trainy backups for this account will be deleted first. Only then will Trainy clear this device. Your account will be kept.'**
+  String get resetWithCloudBody;
+
+  /// No description provided for @resetCloudUnchanged.
+  ///
+  /// In en, this message translates to:
+  /// **'Cloud backups will be kept. Automatic backups will be paused.'**
+  String get resetCloudUnchanged;
+
+  /// No description provided for @resetLookOff.
+  ///
+  /// In en, this message translates to:
+  /// **'Language and appearance will return to their defaults.'**
+  String get resetLookOff;
+
+  /// No description provided for @resetLocalOnly.
+  ///
+  /// In en, this message translates to:
+  /// **'Reset this device only?'**
+  String get resetLocalOnly;
+
+  /// No description provided for @resetCloudPartial.
+  ///
+  /// In en, this message translates to:
+  /// **'Cloud backups were deleted. The device reset is incomplete. Retry without deleting cloud backups.'**
+  String get resetCloudPartial;
+
+  /// No description provided for @resetCloudFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Local data is unchanged. Check your cloud backups before retrying.'**
+  String get resetCloudFailed;
+
+  /// No description provided for @resetBlocked.
+  ///
+  /// In en, this message translates to:
+  /// **'Finish and save the current workout first.'**
+  String get resetBlocked;
+
+  /// No description provided for @resetKeepAccess.
+  ///
+  /// In en, this message translates to:
+  /// **'Saved plans and history are still available. Choose a saved plan or start fresh.'**
+  String get resetKeepAccess;
+
   /// No description provided for @dataAndPrivacy.
   ///
   /// In en, this message translates to:
@@ -2042,7 +2150,7 @@ abstract class AppLocalizations {
   /// No description provided for @deleteCloudData.
   ///
   /// In en, this message translates to:
-  /// **'Delete cloud data'**
+  /// **'Delete cloud backups only'**
   String get deleteCloudData;
 
   /// No description provided for @deleteCloudDataDescription.
@@ -2054,19 +2162,19 @@ abstract class AppLocalizations {
   /// No description provided for @deleteCloudDataConfirm.
   ///
   /// In en, this message translates to:
-  /// **'All Trainy cloud objects for your account will be deleted.'**
+  /// **'All Trainy backups for this account will be removed from the cloud. Automatic backups on this device will stop until you enable them again.'**
   String get deleteCloudDataConfirm;
 
   /// No description provided for @confirmCloudDeleteAgain.
   ///
   /// In en, this message translates to:
-  /// **'Permanently delete cloud data?'**
+  /// **'Delete all cloud backups?'**
   String get confirmCloudDeleteAgain;
 
   /// No description provided for @confirmCloudDeleteAgainDescription.
   ///
   /// In en, this message translates to:
-  /// **'The operation can be retried if the connection is interrupted.'**
+  /// **'Your local data and account are kept. Other devices can upload new backups.'**
   String get confirmCloudDeleteAgainDescription;
 
   /// No description provided for @cloudDataDeleted.
@@ -2084,13 +2192,13 @@ abstract class AppLocalizations {
   /// No description provided for @deleteAccountAndDataDescription.
   ///
   /// In en, this message translates to:
-  /// **'Deletes cloud data, the Firebase account and all local app data.'**
+  /// **'Delete your Trainy account, its backups and local data. Your Google account is kept.'**
   String get deleteAccountAndDataDescription;
 
   /// No description provided for @deleteAccountAndDataConfirm.
   ///
   /// In en, this message translates to:
-  /// **'You will be asked to sign in with Google again. Then the account and all Trainy data will be deleted.'**
+  /// **'You will be asked to sign in with Google again. Your Trainy account, all backups and local data including recovery copies will be deleted.'**
   String get deleteAccountAndDataConfirm;
 
   /// No description provided for @confirmAccountDeleteAgain.

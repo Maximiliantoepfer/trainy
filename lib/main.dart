@@ -38,20 +38,25 @@ Future<DataStartupResult> _initialize() async {
   // recovery retry can rebuild the normal provider tree. Initializing it does
   // not read remote data and therefore does not weaken the local-first flow.
   await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
+  // An unfinished cloud request is not permission to erase local data. Only
+  // the post-Auth recovery phase may need a stale sign-in checked on startup.
   if (startup.isReady &&
-      await DataLifecycleCoordinator.instance.hasPendingAccountDeletion()) {
+      await DataLifecycleCoordinator.instance.reconcileAccountDeletion(
+        FirebaseAuth.instance.currentUser?.uid,
+      )) {
     final current = FirebaseAuth.instance.currentUser;
     if (current != null) {
       try {
-        await current.reload().timeout(const Duration(seconds: 15));
+        await current.reload().timeout(const Duration(seconds: 3));
+      } on TimeoutException {
+        // Keep the journal. A network timeout cannot block local training.
       } on FirebaseAuthException catch (error) {
-        if (error.code == 'user-not-found' || error.code == 'user-disabled') {
+        if (error.code == 'user-not-found' &&
+            FirebaseAuth.instance.currentUser?.uid == current.uid) {
           await FirebaseAuth.instance.signOut();
         }
       }
     }
-  }
-  if (startup.isReady) {
     await DataLifecycleCoordinator.instance
         .completePendingAccountDeletionIfNeeded(
           isSignedIn: FirebaseAuth.instance.currentUser != null,

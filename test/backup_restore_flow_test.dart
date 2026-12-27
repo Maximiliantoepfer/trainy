@@ -15,7 +15,7 @@ class _Cloud extends ChangeNotifier implements CloudSyncProvider {
   final restored = <CloudBackup>[];
 
   @override
-  bool get syncEnabled => false;
+  bool syncEnabled = false;
 
   @override
   Future<CloudBackup?> latestBackup() async {
@@ -25,7 +25,10 @@ class _Cloud extends ChangeNotifier implements CloudSyncProvider {
 
   @override
   Future<void> restoreNow(CloudBackup confirmed) async {
-    if (offline) throw StateError('Offline');
+    if (offline) {
+      syncEnabled = false;
+      throw StateError('Offline');
+    }
     restored.add(confirmed);
   }
 
@@ -101,6 +104,18 @@ void main() {
     await tester.tap(find.byType(FilledButton));
     await tester.pumpAndSettle();
   }
+
+  testWidgets('restore failure explains when automatic backup paused', (
+    tester,
+  ) async {
+    await mount(tester);
+    cloud.syncEnabled = true;
+    await open(tester);
+    cloud.offline = true;
+    await confirm(tester);
+    expect(message, contains(context.planning('backupOff')));
+    expect(lifecycle.generation, 0);
+  });
 
   testWidgets('lookup distinguishes no backup from an offline account', (
     tester,

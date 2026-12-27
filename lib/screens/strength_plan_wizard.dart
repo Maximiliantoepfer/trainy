@@ -489,6 +489,12 @@ class _StrengthPlanWizardState extends State<StrengthPlanWizard> {
         ),
       );
     }
+    // Keep required choices in reach even when the week fills several screens.
+    final pending =
+        _step == 3
+            ? _proposal?.workouts.where((w) => !w.ready).toList() ??
+                const <StrengthWorkoutDraft>[]
+            : const <StrengthWorkoutDraft>[];
     return ProfileQuestion(
       title: context.strength('strength'),
       question: context.strength(
@@ -505,10 +511,14 @@ class _StrengthPlanWizardState extends State<StrengthPlanWizard> {
       busy: _busy || widget.parentBusy,
       error: widget.parentError,
       onClose: widget.onClose,
-      onNext: _next,
+      onNext: pending.isEmpty ? _next : () => _review(pending.first),
       onLater: _skip,
       nextLabel:
-          _step == 3 && widget.nextIsPreview
+          pending.isNotEmpty
+              ? context
+                  .strength('pendingWorkouts')
+                  .replaceFirst('{count}', '${pending.length}')
+              : _step == 3 && widget.nextIsPreview
               ? context.planning('previewPlan')
               : context.strength('next'),
       laterLabel: context.strength('skipSport'),

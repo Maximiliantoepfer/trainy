@@ -11,11 +11,10 @@ import '../widgets/page_heading.dart';
 import '../l10n/planning_l10n.dart';
 import '../providers/active_workout_provider.dart';
 import '../providers/locale_provider.dart';
-import '../providers/data_lifecycle_provider.dart';
+import '../widgets/data_privacy_card.dart';
 import '../widgets/language_preference_picker.dart';
 import 'training_plan_screen.dart';
 import 'user_training_profile_screen.dart';
-import '../providers/cardio_provider.dart';
 import '../l10n/l10n.dart';
 import '../l10n/data_operation_l10n.dart';
 
@@ -97,6 +96,11 @@ class _SettingsScreenState extends State<SettingsScreen>
                   ),
                   const SizedBox(height: 12),
                   SegmentedButton<ThemeMode>(
+                    direction:
+                        MediaQuery.textScalerOf(context).scale(14) > 18 ||
+                                MediaQuery.sizeOf(context).width < 360
+                            ? Axis.vertical
+                            : Axis.horizontal,
                     showSelectedIcon: false,
                     segments: [
                       ButtonSegment(
@@ -198,7 +202,8 @@ class _SettingsScreenState extends State<SettingsScreen>
                         SizedBox(
                           width: double.infinity,
                           child: FilledButton.icon(
-                            onPressed: sync.isBusy ? null : _signIn,
+                            onPressed:
+                                sync.isBusy || _checkingBackup ? null : _signIn,
                             icon: const Icon(Icons.login_rounded),
                             label: Text(l10n.signInWithGoogle),
                           ),
@@ -248,35 +253,47 @@ class _SettingsScreenState extends State<SettingsScreen>
                           ),
                           Switch(
                             value: sync.syncEnabled,
-                            onChanged: restoring ? null : sync.setSyncEnabled,
+                            onChanged:
+                                restoring
+                                    ? null
+                                    : (value) => _cloudAction(
+                                      () => sync.setSyncEnabled(value),
+                                    ),
                           ),
                         ],
                       ),
                       const SizedBox(height: 12),
-                      Row(
-                        children: [
-                          Expanded(
-                            child: SizedBox(
-                              height: 48,
-                              child: FilledButton.icon(
-                                onPressed: restoring ? null : _backup,
-                                icon: const Icon(Icons.cloud_upload_outlined),
-                                label: Text(l10n.backUp),
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: SizedBox(
-                              height: 48,
-                              child: OutlinedButton.icon(
-                                onPressed: restoring ? null : _restore,
-                                icon: const Icon(Icons.cloud_download_outlined),
-                                label: Text(l10n.load),
-                              ),
-                            ),
-                          ),
-                        ],
+                      LayoutBuilder(
+                        builder: (context, constraints) {
+                          final backup = FilledButton.icon(
+                            onPressed: restoring ? null : _backup,
+                            icon: const Icon(Icons.cloud_upload_outlined),
+                            label: Text(l10n.backUp),
+                          );
+                          final restore = OutlinedButton.icon(
+                            onPressed: restoring ? null : _restore,
+                            icon: const Icon(Icons.cloud_download_outlined),
+                            label: Text(l10n.load),
+                          );
+                          if (constraints.maxWidth < 300 ||
+                              MediaQuery.textScalerOf(context).scale(14) > 16) {
+                            return Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                backup,
+                                const SizedBox(height: 10),
+                                restore,
+                              ],
+                            );
+                          }
+                          return Row(
+                            children: [
+                              Expanded(child: backup),
+                              const SizedBox(width: 10),
+                              Expanded(child: restore),
+                            ],
+                          );
+                        },
                       ),
                       const SizedBox(height: 8),
                       Align(
@@ -285,10 +302,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                           onPressed:
                               restoring
                                   ? null
-                                  : () =>
-                                      context
-                                          .read<CloudSyncProvider>()
-                                          .signOut(),
+                                  : () => _cloudAction(sync.signOut),
                           icon: const Icon(Icons.logout_rounded, size: 18),
                           label: Text(l10n.signOut),
                         ),
@@ -303,48 +317,7 @@ class _SettingsScreenState extends State<SettingsScreen>
           const SizedBox(height: 24),
           _SectionHeader(title: l10n.dataAndPrivacy),
           const SizedBox(height: 12),
-          Card(
-            child: Consumer<CloudSyncProvider>(
-              builder:
-                  (context, sync, _) => Column(
-                    children: [
-                      ListTile(
-                        leading: const Icon(Icons.restart_alt_rounded),
-                        title: Text(l10n.resetLocalTrainingData),
-                        subtitle: Text(l10n.resetLocalTrainingDataDescription),
-                        enabled:
-                            !sync.isBusy &&
-                            !context.watch<DataLifecycleProvider>().isBusy,
-                        onTap: _resetLocalData,
-                      ),
-                      if (sync.isSignedIn || sync.pendingLocalDeletion) ...[
-                        const Divider(height: 1),
-                        ListTile(
-                          leading: const Icon(Icons.cloud_off_outlined),
-                          title: Text(l10n.deleteCloudData),
-                          subtitle: Text(l10n.deleteCloudDataDescription),
-                          enabled: sync.isSignedIn && !sync.isBusy,
-                          onTap: _deleteCloudData,
-                        ),
-                        const Divider(height: 1),
-                        ListTile(
-                          leading: Icon(
-                            Icons.person_remove_outlined,
-                            color: scheme.error,
-                          ),
-                          title: Text(
-                            l10n.deleteAccountAndData,
-                            style: TextStyle(color: scheme.error),
-                          ),
-                          subtitle: Text(l10n.deleteAccountAndDataDescription),
-                          enabled: !sync.isBusy,
-                          onTap: _deleteAccountAndData,
-                        ),
-                      ],
-                    ],
-                  ),
-            ),
-          ),
+          DataPrivacyCard(checkingBackup: _checkingBackup),
         ],
       ),
     );
@@ -397,9 +370,9 @@ class _SettingsScreenState extends State<SettingsScreen>
       await _restore(afterLogin: true);
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text(context.l10n.genericError)));
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(dataOperationMessage(context, e))),
+        );
       }
     }
   }
@@ -415,9 +388,9 @@ class _SettingsScreenState extends State<SettingsScreen>
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text(context.l10n.genericError)));
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(dataOperationMessage(context, e))),
+        );
       }
     }
   }
@@ -437,158 +410,14 @@ class _SettingsScreenState extends State<SettingsScreen>
     }
   }
 
-  Future<bool> _discardActiveWorkoutIfNeeded() async {
-    final active = context.read<ActiveWorkoutProvider>();
-    final cardio = context.read<CardioProvider>();
-    if (!active.isActive && !cardio.active) return true;
-    final discard = await showDialog<bool>(
-      context: context,
-      builder:
-          (dialogContext) => AlertDialog(
-            title: Text(dialogContext.l10n.activeWorkoutMustEnd),
-            content: Text(dialogContext.l10n.activeWorkoutMustEndDescription),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(dialogContext, false),
-                child: Text(dialogContext.l10n.cancel),
-              ),
-              FilledButton(
-                onPressed: () => Navigator.pop(dialogContext, true),
-                child: Text(dialogContext.l10n.discardAndContinue),
-              ),
-            ],
-          ),
-    );
-    if (discard == true) {
-      try {
-        if (cardio.active) await cardio.discard();
-        if (active.isActive) active.clear();
-      } catch (error) {
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text(dataOperationMessage(context, error))),
-          );
-        }
-        return false;
-      }
-    }
-    return discard == true;
-  }
-
-  Future<bool> _confirmTwice({
-    required String firstTitle,
-    required String firstBody,
-    required String secondTitle,
-    required String secondBody,
-    required String actionLabel,
-    bool destructive = false,
-  }) async {
-    Future<bool?> ask(String title, String body, bool finalStep) =>
-        showDialog<bool>(
-          context: context,
-          builder:
-              (dialogContext) => AlertDialog(
-                title: Text(title),
-                content: Text(body),
-                actions: [
-                  TextButton(
-                    onPressed: () => Navigator.pop(dialogContext, false),
-                    child: Text(dialogContext.l10n.cancel),
-                  ),
-                  FilledButton(
-                    style:
-                        destructive
-                            ? FilledButton.styleFrom(
-                              backgroundColor:
-                                  Theme.of(dialogContext).colorScheme.error,
-                            )
-                            : null,
-                    onPressed: () => Navigator.pop(dialogContext, true),
-                    child: Text(
-                      finalStep
-                          ? actionLabel
-                          : dialogContext.l10n.continueLabel,
-                    ),
-                  ),
-                ],
-              ),
-        );
-    if (await ask(firstTitle, firstBody, false) != true || !mounted) {
-      return false;
-    }
-    return await ask(secondTitle, secondBody, true) == true;
-  }
-
-  Future<void> _resetLocalData() async {
-    if (!await _discardActiveWorkoutIfNeeded() || !mounted) return;
-    final confirmed = await _confirmTwice(
-      firstTitle: context.l10n.resetLocalTrainingData,
-      firstBody: context.l10n.resetLocalTrainingDataConfirm,
-      secondTitle: context.l10n.confirmResetAgain,
-      secondBody: context.l10n.confirmResetAgainDescription,
-      actionLabel: context.l10n.resetNow,
-      destructive: true,
-    );
-    if (!confirmed || !mounted) return;
+  Future<void> _cloudAction(Future<void> Function() action) async {
     try {
-      await context.read<DataLifecycleProvider>().resetLocalTrainingData();
+      await action();
     } catch (error) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(dataOperationMessage(context, error))),
-        );
-      }
-    }
-  }
-
-  Future<void> _deleteCloudData() async {
-    final confirmed = await _confirmTwice(
-      firstTitle: context.l10n.deleteCloudData,
-      firstBody: context.l10n.deleteCloudDataConfirm,
-      secondTitle: context.l10n.confirmCloudDeleteAgain,
-      secondBody: context.l10n.confirmCloudDeleteAgainDescription,
-      actionLabel: context.l10n.deletePermanently,
-      destructive: true,
-    );
-    if (!confirmed || !mounted) return;
-    try {
-      await context.read<CloudSyncProvider>().deleteCloudData();
-      if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text(context.l10n.cloudDataDeleted)));
-      }
-    } catch (error) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(dataOperationMessage(context, error))),
-        );
-      }
-    }
-  }
-
-  Future<void> _deleteAccountAndData() async {
-    if (!await _discardActiveWorkoutIfNeeded() || !mounted) return;
-    final confirmed = await _confirmTwice(
-      firstTitle: context.l10n.deleteAccountAndData,
-      firstBody: context.l10n.deleteAccountAndDataConfirm,
-      secondTitle: context.l10n.confirmAccountDeleteAgain,
-      secondBody: context.l10n.confirmAccountDeleteAgainDescription,
-      actionLabel: context.l10n.deletePermanently,
-      destructive: true,
-    );
-    if (!confirmed || !mounted) return;
-    final cloud = context.read<CloudSyncProvider>();
-    final lifecycle = context.read<DataLifecycleProvider>();
-    try {
-      await cloud.deleteAccountAndAllData();
-      lifecycle.notifyDataWasReplaced();
-    } catch (error) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(dataOperationMessage(context, error))),
-        );
-      }
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(dataOperationMessage(context, error))),
+      );
     }
   }
 
