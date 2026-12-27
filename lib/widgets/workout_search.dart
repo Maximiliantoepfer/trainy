@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../services/catalog_repository.dart';
 import '../l10n/planning_l10n.dart';
+import '../l10n/l10n.dart';
 import '../l10n/cardio_l10n.dart';
 import '../models/cardio.dart';
 
@@ -40,7 +41,10 @@ class WorkoutSearch extends StatelessWidget {
     textInputAction: TextInputAction.search,
     onChanged: (_) => onChanged(),
     decoration: InputDecoration(
-      hintText: context.planning('searchWorkouts'),
+      hintText:
+          MediaQuery.textScalerOf(context).scale(16) > 21
+              ? context.l10n.search
+              : context.planning('searchWorkouts'),
       prefixIcon: const Icon(Icons.search_rounded),
       suffixIcon:
           controller.text.isEmpty

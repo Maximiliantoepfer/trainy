@@ -6,6 +6,7 @@ import 'package:trainy/services/catalog_repository.dart';
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
@@ -634,6 +635,30 @@ void main() {
       );
     });
   }
+  testWidgets('a two-digit day stays on one line at 200 percent', (
+    tester,
+  ) async {
+    await mount(
+      tester,
+      Scaffold(
+        body: SingleChildScrollView(
+          child: PlanWeekBlock(
+            monday: DateTime(2026, 12, 21),
+            entries: const [],
+            entryBuilder: (_) => const SizedBox.shrink(),
+          ),
+        ),
+      ),
+      width: 320,
+      scale: 2,
+    );
+    final date = tester.renderObject<RenderParagraph>(find.text('27'));
+    final boxes = date.getBoxesForSelection(
+      const TextSelection(baseOffset: 0, extentOffset: 2),
+    );
+    expect(boxes, hasLength(1));
+    expect(tester.takeException(), isNull);
+  });
   testWidgets(
     'a Sunday plan starts with one rest day and keeps prior activity',
     (tester) async {

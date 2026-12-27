@@ -157,6 +157,7 @@ void main() {
         await t.pumpWidget(_app(scale: 2, dark: dark));
         await t.pumpAndSettle();
         expect(find.byType(PageHeading), findsOneWidget);
+        expect(find.text('Suchen'), findsOneWidget);
         await t.tap(find.text('Übungen'));
         await t.pumpAndSettle();
         expect(find.byType(AppBar), findsOneWidget);

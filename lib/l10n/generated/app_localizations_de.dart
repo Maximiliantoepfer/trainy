@@ -1847,7 +1847,7 @@ class AppLocalizationsDe extends AppLocalizations {
   String get resetDeviceDescription => 'Alle Trainingsdaten auf diesem Gerät löschen und neu einrichten. Dein Konto bleibt bestehen.';
 
   @override
-  String get resetDeviceConfirm => 'Profile, Entwürfe, Pläne, Workouts, eigene Übungen, Bilder, Verlauf und lokale Wiederherstellungskopien werden gelöscht. Dein Konto bleibt bestehen.';
+  String get resetDeviceConfirm => 'Profile, Entwürfe, Pläne, Workouts, eigene Übungen, Bilder, Verlauf und lokale Notfallkopien werden gelöscht. Dein Konto bleibt bestehen.';
 
   @override
   String get resetDeviceKeepLook => 'Sprache und Design behalten';
@@ -1928,7 +1928,7 @@ class AppLocalizationsDe extends AppLocalizations {
   String get deleteAccountAndDataDescription => 'Löscht dein Trainy-Konto, seine Backups und die Daten auf diesem Gerät. Dein Google-Konto bleibt bestehen.';
 
   @override
-  String get deleteAccountAndDataConfirm => 'Du meldest dich erneut mit Google an. Danach werden dein Trainy-Konto, alle Backups und lokalen Daten inklusive Wiederherstellungskopien gelöscht.';
+  String get deleteAccountAndDataConfirm => 'Du meldest dich erneut mit Google an. Danach werden dein Trainy-Konto, alle Backups und lokalen Daten inklusive Notfallkopien gelöscht.';
 
   @override
   String get confirmAccountDeleteAgain => 'Konto endgültig löschen?';

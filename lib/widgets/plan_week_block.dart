@@ -128,9 +128,12 @@ class PlanWeekBlock extends StatelessWidget {
                               width: 48,
                               child: Column(
                                 children: [
-                                  Text(
-                                    DateFormat.E(locale).format(day),
-                                    style: Theme.of(c).textTheme.labelSmall,
+                                  FittedBox(
+                                    fit: BoxFit.scaleDown,
+                                    child: Text(
+                                      DateFormat.E(locale).format(day),
+                                      style: Theme.of(c).textTheme.labelSmall,
+                                    ),
                                   ),
                                   const SizedBox(height: 4),
                                   Container(
@@ -142,15 +145,18 @@ class PlanWeekBlock extends StatelessWidget {
                                               ? scheme.primary
                                               : Colors.transparent,
                                     ),
-                                    child: Text(
-                                      '${day.day}',
-                                      style: Theme.of(
-                                        c,
-                                      ).textTheme.titleMedium?.copyWith(
-                                        color:
-                                            isToday
-                                                ? scheme.onPrimary
-                                                : scheme.onSurface,
+                                    child: FittedBox(
+                                      fit: BoxFit.scaleDown,
+                                      child: Text(
+                                        '${day.day}',
+                                        style: Theme.of(
+                                          c,
+                                        ).textTheme.titleMedium?.copyWith(
+                                          color:
+                                              isToday
+                                                  ? scheme.onPrimary
+                                                  : scheme.onSurface,
+                                        ),
                                       ),
                                     ),
                                   ),
