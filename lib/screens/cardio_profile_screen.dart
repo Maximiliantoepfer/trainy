@@ -1173,29 +1173,9 @@ class _CardioProfileScreenState extends State<CardioProfileScreen> {
           }),
       ],
       if (key == 'continuous') ...[
-        Align(
-          alignment: Alignment.centerRight,
-          child: IconButton(
-            icon: const Icon(Icons.info_outline),
-            tooltip: context.planning('continuousHelp'),
-            onPressed:
-                () => showDialog<void>(
-                  context: context,
-                  builder:
-                      (c) => AlertDialog(
-                        content: Text(c.planning('continuousHelp')),
-                        actions: [
-                          TextButton(
-                            onPressed: () => Navigator.pop(c),
-                            child: const Text('OK'),
-                          ),
-                        ],
-                      ),
-                ),
-          ),
-        ),
+        Text(context.planning('continuousHelp')),
         const SizedBox(height: 16),
-        _field('continuous', suffix: 'min'),
+        _field('continuous', label: context.recording('minutes')),
       ],
       if (key == 'frequency') ...[
         Text(context.recording('frequencyHint')),

@@ -1065,6 +1065,8 @@ void main() {
       await next();
       await choose('Anfänger');
       await next();
+      expect(find.textContaining('Ohne Gehpausen'), findsOneWidget);
+      expect(find.text('Minuten'), findsOneWidget);
       await tester.enterText(
         find.byKey(const ValueKey('running-continuous')),
         '45',
