@@ -1,5 +1,27 @@
 import 'package:flutter/material.dart';
+import '../l10n/l10n.dart';
 import '../l10n/planning_l10n.dart';
+
+/// Failed writes must never silently discard answers or trap the user here.
+Future<bool> confirmUnsavedProfileExit(BuildContext context) async =>
+    await showDialog<bool>(
+      context: context,
+      builder:
+          (c) => AlertDialog(
+            title: Text(c.planning('savingError')),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(c, true),
+                child: Text(c.l10n.discardAndContinue),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(c, false),
+                child: Text(c.l10n.cancel),
+              ),
+            ],
+          ),
+    ) ==
+    true;
 
 /// Shared serial form shell; back does not discard the locally saved draft.
 class ProfileQuestion extends StatelessWidget {
@@ -28,7 +50,7 @@ class ProfileQuestion extends StatelessWidget {
   final String? error, nextLabel, laterLabel;
   @override
   Widget build(BuildContext context) => PopScope(
-    canPop: step == 0 && !busy,
+    canPop: false,
     onPopInvokedWithResult: (didPop, _) {
       if (!didPop && !busy) onBack();
     },
@@ -56,27 +78,32 @@ class ProfileQuestion extends StatelessWidget {
           ),
         ),
       ),
-      body: Form(
-        key: formKey,
-        child: ListView(
-          key: ValueKey('profile-question-$step'),
-          padding: const EdgeInsets.all(20),
-          children: [
-            LinearProgressIndicator(value: busy ? null : (step + 1) / count),
-            const SizedBox(height: 24),
-            Text(question, style: Theme.of(context).textTheme.headlineSmall),
-            const SizedBox(height: 16),
-            ...children,
-            if (error != null)
-              Padding(
-                padding: const EdgeInsets.only(top: 12),
-                child: Text(
-                  context.planning(error!),
-                  semanticsLabel: context.planning(error!),
-                  style: TextStyle(color: Theme.of(context).colorScheme.error),
+      body: AbsorbPointer(
+        absorbing: busy,
+        child: Form(
+          key: formKey,
+          child: ListView(
+            key: ValueKey('profile-question-$step'),
+            padding: const EdgeInsets.all(20),
+            children: [
+              LinearProgressIndicator(value: busy ? null : (step + 1) / count),
+              const SizedBox(height: 24),
+              Text(question, style: Theme.of(context).textTheme.headlineSmall),
+              const SizedBox(height: 16),
+              ...children,
+              if (error != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 12),
+                  child: Text(
+                    context.planning(error!),
+                    semanticsLabel: context.planning(error!),
+                    style: TextStyle(
+                      color: Theme.of(context).colorScheme.error,
+                    ),
+                  ),
                 ),
-              ),
-          ],
+            ],
+          ),
         ),
       ),
     ),

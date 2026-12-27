@@ -3,6 +3,7 @@ import 'package:sqflite/sqflite.dart';
 import '../models/workout_plan.dart';
 
 import '../services/database_service.dart';
+import '../services/strength_progression.dart';
 import '../utils/uuid_v4.dart';
 
 class ActivityRepository {
@@ -11,6 +12,73 @@ class ActivityRepository {
 
   final DatabaseService _database;
   static const _domains = {'strength', 'cardio', 'mobility'};
+
+  /// Use the actual recorded sets. Exercise.lastValues is shared between
+  /// locations and can otherwise put the gym load into a home workout.
+  Future<List<StrengthAttempt>> recentStrengthAttempts({
+    required int workoutId,
+    required int exerciseId,
+    required String? catalogId,
+    required String? profileId,
+    required String? setupId,
+    int? legacyVariantId,
+  }) async {
+    final rows = await _database.rawQuery(
+      '''
+      WITH recent AS (
+        SELECT i.id AS item_id, s.started_at_utc, s.selection_snapshot
+        FROM activity_items i JOIN activity_sessions s ON i.session_id = s.id
+        WHERE s.status = 'completed' AND s.activity_type = 'strength'
+          AND s.source = 'manual' AND s.source_local_id = ?
+          AND s.workout_variant_id IS ? AND s.profile_id IS ?
+          AND i.source_local_id = ? AND i.catalog_id_snapshot IS ?
+          AND EXISTS (SELECT 1 FROM activity_efforts e WHERE e.activity_item_id = i.id)
+        ORDER BY s.started_at_utc DESC, s.id DESC LIMIT 2
+      )
+      SELECT recent.*, e.id AS effort_id, m.metric_code, m.canonical_value
+      FROM recent JOIN activity_efforts e ON e.activity_item_id = recent.item_id
+      LEFT JOIN activity_metric_values m ON m.effort_id = e.id
+      WHERE e.effort_type = 'set'
+      ORDER BY recent.started_at_utc DESC, recent.item_id, e.sort_order, e.id
+      ''',
+      ['$workoutId', setupId, profileId, '$exerciseId', catalogId],
+    );
+    final attempts = <String, StrengthAttempt>{};
+    final sets = <String, Map<String, String>>{};
+    for (final row in rows) {
+      final item = row['item_id'] as String;
+      if (!attempts.containsKey(item)) {
+        final selection =
+            jsonDecode(row['selection_snapshot'] as String? ?? '{}') as Map;
+        if (selection['legacyVariantId'] != legacyVariantId) continue;
+        attempts[item] = StrengthAttempt(
+          date: DateTime.fromMillisecondsSinceEpoch(
+            row['started_at_utc'] as int,
+          ),
+          controlled:
+              (selection['controlledExercises'] as List? ?? []).contains(
+                exerciseId,
+              ) &&
+              !(selection['closedExercises'] as List? ?? []).contains(
+                exerciseId,
+              ),
+          sets: [],
+        );
+      }
+      final set = sets.putIfAbsent(row['effort_id'] as String, () {
+        final values = <String, String>{};
+        attempts[item]!.sets.add(values);
+        return values;
+      });
+      final value = row['canonical_value'] as num?;
+      if (value == null || !value.isFinite) continue;
+      final key = row['metric_code'] as String;
+      set[key == 'repetitions' ? 'reps' : key] = StrengthProgression.format(
+        key == 'distance' ? value / 1000 : value,
+      );
+    }
+    return attempts.values.toList();
+  }
 
   /// Immutable item names and entered units remain readable after template edits.
   Future<List<Map<String, Object?>>> sessionItemsWithMetrics(

@@ -2,6 +2,53 @@ import '../l10n/strength_l10n.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import '../l10n/plan_l10n.dart';
+import '../l10n/planning_l10n.dart';
+import '../models/cardio.dart';
+
+/// A run-only plan can start with one or more completely empty weeks.
+class NextRunLink extends StatelessWidget {
+  const NextRunLink({
+    super.key,
+    required this.runs,
+    required this.start,
+    required this.onOpen,
+  });
+  final Iterable<ScheduledCardioWorkout> runs;
+  final DateTime start;
+  final ValueChanged<DateTime> onOpen;
+
+  @override
+  Widget build(BuildContext context) {
+    final nextMonday = DateTime(
+      start.year,
+      start.month,
+      start.day + 8 - start.weekday,
+    );
+    ScheduledCardioWorkout? first;
+    for (final run in runs) {
+      if (run.date.isBefore(start) ||
+          run.status != 'planned' ||
+          run.sessionId != null) {
+        continue;
+      }
+      if (run.date.isBefore(nextMonday)) return const SizedBox.shrink();
+      if (first == null || run.date.isBefore(first.date)) first = run;
+    }
+    final next = first;
+    if (next == null) return const SizedBox.shrink();
+    final date = DateFormat.MMMEd(
+      Localizations.localeOf(context).toString(),
+    ).format(next.date);
+    return ListTile(
+      contentPadding: EdgeInsets.zero,
+      leading: const Icon(Icons.directions_run),
+      title: Text('${context.planning('seeNext')} · $date'),
+      subtitle: Text(next.workout.name),
+      trailing: const Icon(Icons.chevron_right),
+      onTap: () => onOpen(next.date),
+    );
+  }
+}
 
 class PlanDayPicker extends StatelessWidget {
   const PlanDayPicker({
@@ -15,25 +62,31 @@ class PlanDayPicker extends StatelessWidget {
   final ValueChanged<Set<int>> onChanged;
   @override
   Widget build(BuildContext context) => Wrap(
-    spacing: 8,
-    runSpacing: 8,
+    spacing: 2,
+    runSpacing: 4,
     children: [
       for (var d = 1; d <= 7; d++)
-        FilterChip(
-          label: Text(
-            DateFormat.E(
-              Localizations.localeOf(context).toString(),
-            ).format(DateTime(2024, 1, d)),
+        ConstrainedBox(
+          constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+          child: FilterChip(
+            showCheckmark: false,
+            labelPadding: const EdgeInsets.symmetric(horizontal: 6),
+            padding: const EdgeInsets.all(4),
+            label: Text(
+              DateFormat.E(
+                Localizations.localeOf(context).toString(),
+              ).format(DateTime(2024, 1, d)),
+            ),
+            selected: selected.contains(d),
+            onSelected:
+                available != null &&
+                        !available!.contains(d) &&
+                        !selected.contains(d)
+                    ? null
+                    : (v) => onChanged(
+                      v ? {...selected, d} : ({...selected}..remove(d)),
+                    ),
           ),
-          selected: selected.contains(d),
-          onSelected:
-              available != null &&
-                      !available!.contains(d) &&
-                      !selected.contains(d)
-                  ? null
-                  : (v) => onChanged(
-                    v ? {...selected, d} : ({...selected}..remove(d)),
-                  ),
         ),
     ],
   );

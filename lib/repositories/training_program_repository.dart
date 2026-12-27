@@ -1,9 +1,12 @@
-import '../models/training_profile.dart';
 import 'dart:convert';
+
+import 'package:crypto/crypto.dart';
+import 'package:sqflite/sqflite.dart';
+
+import '../models/training_profile.dart';
 import '../models/strength_plan.dart';
 import '../services/catalog_repository.dart';
 import 'workout_planning_repository.dart';
-import 'package:sqflite/sqflite.dart';
 import '../models/cardio.dart';
 import '../models/training_program.dart';
 import '../services/cardio_training.dart';
@@ -89,6 +92,160 @@ class TrainingProgramRepository {
       (await db.query('active_training_plan')).firstOrNull?['plan_id']
           as String?;
 
+  static String _digest(Object data) =>
+      sha256.convert(utf8.encode(jsonEncode(data))).toString();
+
+  // A dated edit keeps the old series for history. The next editor must
+  // open the new series and its actual launchable template.
+  static TrainingProgram _bindProposal(
+    TrainingProgram plan,
+    Map<String, String> replacements,
+  ) {
+    final raw = plan.strengthSettings['proposal'];
+    if (raw is! Map || raw['workouts'] is! List) return plan;
+    final proposal = StrengthPlanProposal.fromJson(
+      Map<String, dynamic>.from(raw),
+    );
+    final bindings = {
+      for (final slot in plan.strengthSeries) slot.id: slot.workoutId,
+    };
+    final rebound = StrengthPlanProposal(
+      version: proposal.version,
+      workouts: [
+        for (final workout in proposal.workouts)
+          workout.copyWith(
+            slotId: replacements[workout.slotId],
+            id: bindings[replacements[workout.slotId] ?? workout.slotId],
+          ),
+      ],
+    );
+    return plan.copyWith(
+      strengthSettings: {
+        ...plan.strengthSettings,
+        'proposal': rebound.toJson(),
+      },
+    );
+  }
+
+  /// Anchor dated exceptions to the new series so that they continue to
+  /// replace a weekly session. Independently moved dates stay fixed.
+  static Future<TrainingProgram> _rebindSeries(
+    DatabaseExecutor txn,
+    TrainingProgram plan,
+    String oldSlot,
+    String newSlot,
+    DateTime first, {
+    int shift = 0,
+    bool moveReplacements = false,
+  }) async {
+    final delta = '$shift days';
+    final whereArgs = [plan.id, oldSlot, dateKey(first)];
+    if (moveReplacements) {
+      await txn.delete(
+        'plan_slot_overrides',
+        where:
+            'plan_id=? AND slot_id=? AND original_date=? AND workout_id IS NULL',
+        whereArgs: whereArgs,
+      );
+    }
+    await txn.rawUpdate(
+      '''UPDATE plan_slot_overrides SET slot_id=?,
+      local_date=CASE WHEN ?=1 AND (original_date=? OR local_date=original_date)
+                      THEN date(original_date,?) ELSE local_date END,
+      original_date=date(original_date,?)
+      WHERE plan_id=? AND slot_id=? AND original_date>=?''',
+      [
+        newSlot,
+        moveReplacements ? 1 : 0,
+        dateKey(first),
+        delta,
+        delta,
+        ...whereArgs,
+      ],
+    );
+    await txn.rawUpdate(
+      '''UPDATE strength_occurrence_parts SET slot_id=?,
+      source_occurrence_id=? || ':' || date(original_date,?), original_date=date(original_date,?)
+      WHERE plan_id=? AND slot_id=? AND original_date>=?''',
+      [newSlot, newSlot, delta, delta, ...whereArgs],
+    );
+    // Copies must share their completion with the original after a move.
+    final raw = plan.strengthSettings['carryOverOrigins'];
+    if (raw is! Map || raw.isEmpty) return plan;
+    final origins = Map<String, String>.from(raw);
+    for (final key in origins.keys.toList()) {
+      if (!key.startsWith('$oldSlot:')) continue;
+      final date = DateTime.tryParse(key.substring(oldSlot.length + 1));
+      if (date == null || date.isBefore(first)) continue;
+      final moved = DateTime(date.year, date.month, date.day + shift);
+      origins['$newSlot:${dateKey(moved)}'] = origins.remove(key)!;
+    }
+    return plan.copyWith(
+      strengthSettings: {...plan.strengthSettings, 'carryOverOrigins': origins},
+    );
+  }
+
+  /// An editor can outlive calendar edits, imports, and session starts.
+  /// Compare its baseline inside the same transaction that applies the edit.
+  Future<String> revision(String planId) =>
+      db.transaction((txn) => _revision(txn, planId));
+
+  static Future<String> _revision(DatabaseExecutor txn, String id) async {
+    final active =
+        (await txn.query('active_training_plan')).firstOrNull?['plan_id'];
+    final state = <Object?>[active, id];
+    for (final plan in {id, if (active is String) active}) {
+      final rows = await txn.query(
+        'training_programs',
+        where: 'id=?',
+        whereArgs: [plan],
+      );
+      if (rows.isEmpty) continue;
+      state.add(_json(rows.single['program_json'])..remove('_lastSave'));
+      for (final table in const [
+        'plan_slot_overrides',
+        'strength_occurrence_parts',
+        'strength_session_links',
+        'cardio_occurrences',
+      ]) {
+        state.add(
+          await txn.query(
+            table,
+            where: 'plan_id=?',
+            whereArgs: [plan],
+            orderBy:
+                table == 'plan_slot_overrides'
+                    ? 'slot_id,original_date'
+                    : table == 'strength_session_links'
+                    ? 'occurrence_id'
+                    : 'id',
+          ),
+        );
+      }
+    }
+    state.add(
+      await txn.query(
+        'activity_sessions',
+        columns: ['id'],
+        where: "status='active'",
+        orderBy: 'id',
+      ),
+    );
+    return _digest(state);
+  }
+
+  static Future<Map<String, String>> _activeRuns(DatabaseExecutor txn) async {
+    final links = <String, String>{};
+    for (final row in await txn.rawQuery('''
+      SELECT d.session_id, d.snapshot_json FROM cardio_session_details d
+      JOIN activity_sessions a ON a.id=d.session_id WHERE a.status='active'
+    ''')) {
+      final id = _json(row['snapshot_json'])['occurrenceId'];
+      if (id is String) links[id] = row['session_id'] as String;
+    }
+    return links;
+  }
+
   Future<void> save(
     TrainingProgram program, {
     RunningPlanProposal? running,
@@ -97,39 +254,93 @@ class TrainingProgramRepository {
     Map<String, String> strengthMoves = const {},
     Map<String, String> strengthReplacements = const {},
     Set<String> runningEdits = const {},
+    Map<String, DateTime> runningOrigins = const {},
+    DateTime? effectiveFrom,
+    String? expectedRevision,
+    List<ProgramEntry> carryOver = const [],
+    String? draftId,
+    bool manualRunning = false,
     bool activate = true,
   }) async {
     program.validate();
+    if (strength?.workouts.isEmpty == true) strength = null;
     if (strength != null && !await CatalogRepository.instance.load()) {
       throw StateError('Catalog unavailable');
     }
     await db.transaction((txn) async {
       final todayDate = DateTime.now();
       final today = DateTime(todayDate.year, todayDate.month, todayDate.day);
+      final cutoff = [
+        today,
+        DateTime(program.start.year, program.start.month, program.start.day),
+        if (effectiveFrom != null)
+          DateTime(effectiveFrom.year, effectiveFrom.month, effectiveFrom.day),
+      ].reduce((a, b) => a.isAfter(b) ? a : b);
       final existing = await txn.query(
         'training_programs',
         where: 'id=?',
         whereArgs: [program.id],
       );
+      final previousJson =
+          existing.isEmpty ? null : _json(existing.single['program_json']);
       final old =
-          existing.isEmpty
-              ? null
-              : TrainingProgram.fromJson(
-                _json(existing.single['program_json']),
-              );
+          previousJson == null ? null : TrainingProgram.fromJson(previousJson);
+      String? operation;
+      if (expectedRevision != null) {
+        operation = _digest([
+          expectedRevision,
+          program.toJson(),
+          strength?.toJson(),
+          running?.request.toJson(),
+          if (running != null)
+            for (final o in running.occurrences)
+              [o.id, dateKey(o.date), o.workout.toJson(), o.locked],
+          strengthMoves,
+          strengthReplacements,
+          runningEdits.toList()..sort(),
+          runningOrigins.map((id, date) => MapEntry(id, dateKey(date))),
+          carryOver.map((e) => [e.planId, e.id, dateKey(e.date)]).toList(),
+          dateKey(cutoff),
+          manualRunning,
+          activate,
+        ]);
+        final current = await _revision(txn, program.id);
+        final receipt = previousJson?['_lastSave'];
+        if (receipt is Map &&
+            receipt['operation'] == operation &&
+            receipt['revision'] == current) {
+          return;
+        }
+        if (current != expectedRevision) throw StateError('stale_proposal');
+      }
       final active = await txn.query('active_training_plan', where: 'id=0');
       final newlyActivating =
           activate &&
           (active.isEmpty || active.single['plan_id'] != program.id);
+      final manual =
+          manualRunning ||
+          running == null && old?.strengthSettings['manualRunning'] == true;
+      final settings = {...program.strengthSettings}..remove('manualRunning');
+      if (manual && program.hasRunning) settings['manualRunning'] = true;
+      if (old?.strengthSettings['carryOverOrigins'] != null) {
+        settings['carryOverOrigins'] =
+            old!.strengthSettings['carryOverOrigins'];
+      } else {
+        settings.remove('carryOverOrigins');
+      }
+      program = program.copyWith(strengthSettings: settings);
       await _requireProfiles(
         txn,
         strength:
-            program.currentSlots.any((s) => s.kind == 'strength') &&
+            program.currentSlots.any(
+              (s) => s.kind == 'strength' && s.workoutId == null,
+            ) &&
             (newlyActivating ||
                 old == null ||
                 !old.currentSlots.any((s) => s.kind == 'strength')),
         running:
             program.hasRunning &&
+            !manual &&
             (newlyActivating ||
                 old == null ||
                 !old.hasRunning ||
@@ -163,7 +374,14 @@ class TrainingProgramRepository {
                     (s) =>
                         s.id == w.slotId &&
                         s.kind == 'strength' &&
-                        (s.workoutId == null || s.workoutId == w.id),
+                        (s.workoutId == null ||
+                            s.workoutId == w.id ||
+                            old?.slots.any(
+                                  (oldSlot) =>
+                                      oldSlot.id == s.id &&
+                                      oldSlot.workoutId == s.workoutId,
+                                ) ==
+                                true),
                   ),
             ) ||
             strength.workouts.any(
@@ -183,41 +401,50 @@ class TrainingProgramRepository {
             'proposal': strength.toJson(),
           },
         );
-        await WorkoutPlanningRepository.writeGenerated(
+        final bindings = await WorkoutPlanningRepository.writeGenerated(
           txn,
           strength,
           CatalogRepository.instance,
           locale,
+          previous: {
+            for (final s in old?.slots ?? const <ProgramSlot>[])
+              if (s.workoutId != null) s.id: s.workoutId!,
+          },
         );
         program = program.copyWith(
           slots: [
             for (final s in program.slots)
-              if (s.workoutId == null &&
-                  strength.workouts.any((w) => w.slotId == s.id))
-                s.copyWith(
-                  workoutId:
-                      strength.workouts.firstWhere((w) => w.slotId == s.id).id,
-                )
+              if (bindings.containsKey(s.id))
+                s.copyWith(workoutId: bindings[s.id])
               else
                 s,
           ],
         );
       }
       final replacedSlotIds = <String, String>{};
-      final existingWorkouts =
-          existing.isEmpty
-              ? <String?>{}
-              : TrainingProgram.fromJson(
-                _json(existing.single['program_json']),
-              ).slots.map((s) => s.workoutId).toSet();
-      if (existing.isNotEmpty) {
-        final old = TrainingProgram.fromJson(
-          _json(existing.single['program_json']),
-        );
-        final slots = [...program.slots];
+      final existingWorkouts = old?.slots.map((s) => s.workoutId).toSet() ?? {};
+      if (old != null) {
+        final oldIds = old.slots.map((s) => s.id).toSet();
+        final added =
+            program.slots
+                .where((s) => !oldIds.contains(s.id) && s.until == null)
+                .toList();
+        final slots = [
+          for (final s in program.slots)
+            if (added.contains(s) &&
+                (s.from == null || s.from!.isBefore(cutoff)))
+              s.copyWith(from: cutoff)
+            else
+              s,
+        ];
         for (final previous in old.slots) {
           final index = slots.indexWhere((s) => s.id == previous.id);
-          final next = index < 0 ? null : slots[index];
+          final candidate = index < 0 ? null : slots[index];
+          // A deleted slot may still be in the draft as a closed series.
+          final next =
+              previous.until == null && candidate?.until != null
+                  ? null
+                  : candidate;
           final changed =
               next == null ||
               next.workoutId != previous.workoutId ||
@@ -233,7 +460,7 @@ class TrainingProgramRepository {
                   .isNotEmpty ||
               next.cycleWeek != previous.cycleWeek;
           if (!changed) continue;
-          var effectiveFrom = today;
+          var firstChange = cutoff;
           final protected = await txn.rawQuery(
             '''SELECT l.occurrence_id FROM strength_session_links l
             JOIN activity_sessions s ON s.id=l.session_id WHERE l.plan_id=? AND l.occurrence_id LIKE ? AND s.status!='discarded' ''',
@@ -244,59 +471,103 @@ class TrainingProgramRepository {
             final date = DateTime.tryParse(
               occurrence.substring(previous.id.length + 1),
             );
-            if (date != null && !date.isBefore(effectiveFrom)) {
-              effectiveFrom = DateTime(date.year, date.month, date.day + 1);
+            if (date != null && !date.isBefore(firstChange)) {
+              firstChange = DateTime(date.year, date.month, date.day + 1);
             }
+          }
+          // An explicit appointment keeps its original workout even if the
+          // default template for this weekday changes.
+          if (previous.workoutId != null &&
+              previous.workoutId != next?.workoutId) {
+            await txn.update(
+              'plan_slot_overrides',
+              {'workout_id': previous.workoutId},
+              where:
+                  'plan_id=? AND slot_id=? AND original_date>=? AND workout_id IS NULL',
+              whereArgs: [program.id, previous.id, dateKey(firstChange)],
+            );
+          }
+          // A future slot with no history does not require a second identity.
+          if (next != null &&
+              protected.isEmpty &&
+              !old.start.isBefore(firstChange) &&
+              next.kind == previous.kind) {
+            if (next.weekday != previous.weekday) {
+              program = await _rebindSeries(
+                txn,
+                program,
+                previous.id,
+                next.id,
+                firstChange,
+                shift: next.weekday - previous.weekday,
+              );
+            }
+            continue;
           }
           if (index >= 0) slots.removeAt(index);
           slots.add(
-            previous.until != null && previous.until!.isBefore(today)
+            previous.until != null && previous.until!.isBefore(firstChange)
                 ? previous
                 : previous.copyWith(
                   until: DateTime(
-                    effectiveFrom.year,
-                    effectiveFrom.month,
-                    effectiveFrom.day - 1,
+                    firstChange.year,
+                    firstChange.month,
+                    firstChange.day - 1,
                   ),
                 ),
           );
-          if (next != null) {
-            final newId = UuidV4.generate();
+          // Regeneration creates fresh IDs. Transfer exceptions to the new
+          // series only for an unambiguous match on sport and recurrence.
+          final regenerated =
+              next == null && previous.until == null
+                  ? added
+                      .where(
+                        (s) =>
+                            s.weekday == previous.weekday &&
+                            s.kind == previous.kind &&
+                            s.cycleWeek == previous.cycleWeek,
+                      )
+                      .toList()
+                  : const <ProgramSlot>[];
+          if (next != null || regenerated.length == 1) {
+            final newId =
+                next == null ? regenerated.single.id : UuidV4.generate();
             replacedSlotIds[previous.id] = newId;
-            slots.add(
-              ProgramSlot(
-                id: newId,
-                weekday: next.weekday,
-                label: next.label,
-                workoutId: next.workoutId,
-                kind: next.kind,
-                focus: next.focus,
-                cycleWeek: next.cycleWeek,
-                from: effectiveFrom,
-                until: next.until,
-              ),
+            program = await _rebindSeries(
+              txn,
+              program,
+              previous.id,
+              newId,
+              firstChange,
+              shift: (next?.weekday ?? previous.weekday) - previous.weekday,
             );
-            await txn.update(
-              'plan_slot_overrides',
-              {'slot_id': newId},
-              where: 'plan_id=? AND slot_id=? AND original_date>=?',
-              whereArgs: [program.id, previous.id, dateKey(effectiveFrom)],
-            );
-            await txn.rawUpdate(
-              '''UPDATE strength_occurrence_parts SET slot_id=?, source_occurrence_id=? || substr(source_occurrence_id,?)
-              WHERE plan_id=? AND slot_id=? AND original_date>=?''',
-              [
-                newId,
-                newId,
-                previous.id.length + 1,
-                program.id,
-                previous.id,
-                dateKey(effectiveFrom),
-              ],
-            );
+            if (next == null) {
+              added.remove(regenerated.single);
+              final i = slots.indexWhere((s) => s.id == newId);
+              if (slots[i].from!.isBefore(firstChange)) {
+                slots[i] = slots[i].copyWith(from: firstChange);
+              }
+            } else {
+              slots.add(
+                ProgramSlot(
+                  id: newId,
+                  weekday: next.weekday,
+                  label: next.label,
+                  workoutId: next.workoutId,
+                  kind: next.kind,
+                  focus: next.focus,
+                  cycleWeek: next.cycleWeek,
+                  from: firstChange,
+                  until: next.until,
+                ),
+              );
+            }
           }
         }
         program = program.copyWith(slots: slots);
+      }
+      if (strength != null || replacedSlotIds.isNotEmpty) {
+        program = _bindProposal(program, replacedSlotIds);
       }
       for (final slot in program.currentSlots.where(
         (s) => s.workoutId != null,
@@ -330,6 +601,14 @@ class TrainingProgramRepository {
         where: 'id=?',
         whereArgs: [program.id],
       );
+      if (carryOver.isNotEmpty) {
+        if (old != null ||
+            !newlyActivating ||
+            active.firstOrNull?['plan_id'] != carryOver.first.planId) {
+          throw StateError('stale_proposal');
+        }
+        program = await _carryOver(txn, program, carryOver, cutoff);
+      }
       await txn.insert('training_programs', {
         'id': program.id,
         'program_json': jsonEncode(program.toJson()),
@@ -359,9 +638,13 @@ class TrainingProgramRepository {
         final originalSlotId = move.key.substring(0, separator);
         final slotId = replacedSlotIds[originalSlotId] ?? originalSlotId;
         final originalDate = move.key.substring(separator + 1);
+        if (originalDate.compareTo(dateKey(cutoff)) < 0 ||
+            move.value.compareTo(dateKey(cutoff)) < 0) {
+          throw StateError('stale_proposal');
+        }
         await _requireUnstarted(txn, '$originalSlotId:$originalDate');
         final slot = program.slots.where((s) => s.id == slotId).firstOrNull;
-        if (slot == null) continue;
+        if (slot == null) throw StateError('stale_proposal');
         final replacement = strengthReplacements[move.key];
         if (replacement != null &&
             (await txn.query(
@@ -412,6 +695,7 @@ class TrainingProgramRepository {
           }),
         }, conflictAlgorithm: ConflictAlgorithm.replace);
       }
+      final activeRuns = await _activeRuns(txn);
       if (running != null) {
         await txn.insert('cardio_plans', {
           'id': program.id,
@@ -425,14 +709,14 @@ class TrainingProgramRepository {
           whereArgs: [program.id],
         );
         // Preserve history, in-progress sessions and every explicitly edited/moved occurrence.
-        final today = dateKey(DateTime.now());
+        final firstDay = dateKey(cutoff);
         for (final id in runningEdits) {
           final replacement =
               running.occurrences.where((o) => o.id == id).firstOrNull;
           if (replacement == null) {
             throw StateError('Missing edited occurrence');
           }
-          if (replacement.date.isBefore(program.start) ||
+          if (dateKey(replacement.date).compareTo(firstDay) < 0 ||
               (program.endDate != null &&
                   replacement.date.isAfter(program.endDate!))) {
             throw StateError('Occurrence outside plan dates');
@@ -444,7 +728,10 @@ class TrainingProgramRepository {
           );
           if (rows.isEmpty) continue; // New proposal, inserted below.
           final current = rows.single;
-          if (current['status'] != 'planned' || current['session_id'] != null) {
+          if (current['status'] != 'planned' ||
+              current['session_id'] != null ||
+              activeRuns.containsKey(id) ||
+              (current['local_date'] as String).compareTo(firstDay) < 0) {
             throw StateError('Protected occurrence');
           }
           final oldWorkout = CardioWorkout.fromJson(
@@ -470,82 +757,152 @@ class TrainingProgramRepository {
             whereArgs: [id],
           );
         }
-        final preserved = await txn.query(
-          'cardio_occurrences',
-          where:
-              "plan_id=? AND (status!='planned' OR locked=1 OR session_id IS NOT NULL OR local_date<?)",
-          whereArgs: [program.id, today],
+        final rows = await txn.rawQuery(
+          '''
+          SELECT c.id, c.status, c.locked, c.session_id, c.local_date, o.original_date, c.workout_json
+          FROM cardio_occurrences c
+          LEFT JOIN cardio_occurrence_origins o ON o.occurrence_id=c.id
+          WHERE c.plan_id=?
+        ''',
+          [program.id],
         );
-        final dates = preserved.map((r) => r['local_date']).toSet();
-        final preservedIds = preserved.map((r) => r['id']).toSet();
-        final existingIds =
-            (await txn.query(
-              'cardio_occurrences',
-              columns: ['id'],
-              where: 'plan_id=?',
-              whereArgs: [program.id],
-            )).map((r) => r['id']).toSet();
-        for (final row in preserved) {
-          final origins = await txn.query(
-            'cardio_occurrence_origins',
-            where: 'occurrence_id=?',
-            whereArgs: [row['id']],
-          );
-          dates.addAll(origins.map((r) => r['original_date']));
+        final removable = <String>{};
+        final protected = <String>{};
+        final dates = <String>{};
+        for (final row in rows) {
+          final id = row['id'] as String;
+          final date = row['local_date'] as String;
+          if (!manual &&
+              row['status'] == 'planned' &&
+              row['locked'] == 0 &&
+              row['session_id'] == null &&
+              !activeRuns.containsKey(id) &&
+              date.compareTo(firstDay) >= 0 &&
+              !_hasManualTarget(row)) {
+            removable.add(id);
+          } else {
+            protected.add(id);
+            dates.add(date);
+            if (row['original_date'] is String) {
+              dates.add(row['original_date'] as String);
+            }
+          }
         }
-        await txn.delete(
-          'cardio_occurrences',
-          where:
-              "plan_id=? AND status='planned' AND locked=0 AND session_id IS NULL AND local_date>=?",
-          whereArgs: [program.id, today],
-        );
-        for (final o in running.occurrences.where(
-          (o) =>
-              (program.endDate == null || !o.date.isAfter(program.endDate!)) &&
-              !o.date.isBefore(program.start) &&
-              !preservedIds.contains(o.id) &&
-              // A preview edit keeps the existing neighbours, even when it
-              // moves onto an occupied day. Only newly generated replacements
-              // defer to dates already covered by protected occurrences.
-              (existingIds.contains(o.id) ||
-                  !dates.contains(dateKey(o.date))) &&
-              dateKey(o.date).compareTo(today) >= 0,
-        )) {
+        if (manual &&
+            running.occurrences.any(
+              (o) =>
+                  !protected.contains(o.id) &&
+                  (!o.locked ||
+                      dateKey(o.date).compareTo(firstDay) < 0 ||
+                      program.endDate != null &&
+                          o.date.isAfter(program.endDate!)),
+            )) {
+          throw StateError('invalid_manual_run');
+        }
+        final replacements =
+            running.occurrences
+                .where(
+                  (o) =>
+                      (program.endDate == null ||
+                          !o.date.isAfter(program.endDate!)) &&
+                      dateKey(o.date).compareTo(firstDay) >= 0 &&
+                      !protected.contains(o.id) &&
+                      (removable.contains(o.id) ||
+                          o.locked ||
+                          runningEdits.contains(o.id) ||
+                          !dates.contains(dateKey(o.date))),
+                )
+                .toList();
+        if (removable.isNotEmpty && replacements.isEmpty) {
+          throw StateError('stale_proposal');
+        }
+        await _deleteRuns(txn, removable);
+        for (final o in replacements) {
           o.workout.validate();
           await txn.insert('cardio_occurrences', {
             'id': o.id,
             'plan_id': program.id,
             'local_date': dateKey(o.date),
             'workout_json': jsonEncode(o.workout.toJson()),
-            'locked': o.locked ? 1 : 0,
+            'locked': o.locked || runningEdits.contains(o.id) ? 1 : 0,
           });
           await txn.insert('cardio_occurrence_origins', {
             'occurrence_id': o.id,
-            'original_date': dateKey(o.date),
+            'original_date': dateKey(runningOrigins[o.id] ?? o.date),
           });
         }
-      } else if (!program.hasRunning) {
-        await txn.delete(
+      } else if (!program.hasRunning && old?.hasRunning == true) {
+        final rows = await txn.query(
           'cardio_occurrences',
+          columns: ['id', 'workout_json'],
           where:
               "plan_id=? AND status='planned' AND locked=0 AND session_id IS NULL AND local_date>=?",
-          whereArgs: [program.id, dateKey(today)],
+          whereArgs: [program.id, dateKey(cutoff)],
+        );
+        await _deleteRuns(
+          txn,
+          rows
+              .where((row) => !_hasManualTarget(row))
+              .map((row) => row['id'] as String)
+              .where((id) => !activeRuns.containsKey(id)),
         );
       }
       if (activate) await _activate(txn, program.id);
-      await txn.delete(
-        'setup_drafts',
-        where: 'id=?',
-        whereArgs: ['plan:${program.id}'],
-      );
-      if (existing.isEmpty) {
-        await txn.delete(
-          'setup_drafts',
+      for (final key in {
+        if (draftId != null) draftId else 'plan:${program.id}',
+        if (strength != null) 'strength-plan:${program.id}',
+        if (running != null) 'running-plan:${program.id}',
+      }) {
+        await txn.delete('setup_drafts', where: 'id=?', whereArgs: [key]);
+      }
+      if (draftId == null && old == null) {
+        // Legacy drafts share a global key. A different draft must survive.
+        final drafts = await txn.query('setup_drafts', where: "id='plan:new'");
+        if (drafts.isNotEmpty) {
+          final draft = _json(drafts.single['payload_json'])['program'];
+          if (draft is Map && draft['id'] == program.id) {
+            await txn.delete('setup_drafts', where: "id='plan:new'");
+          }
+        }
+      }
+      if (operation != null) {
+        await txn.update(
+          'training_programs',
+          {
+            'program_json': jsonEncode({
+              ...program.toJson(),
+              '_lastSave': {
+                'operation': operation,
+                'revision': await _revision(txn, program.id),
+              },
+            }),
+          },
           where: 'id=?',
-          whereArgs: ['plan:new'],
+          whereArgs: [program.id],
         );
       }
     });
+  }
+
+  static bool _hasManualTarget(Map<String, Object?> row) =>
+      CardioWorkout.fromJson(
+        _json(row['workout_json']),
+      ).steps.any((s) => s.targetSource == 'manual');
+
+  static Future<void> _deleteRuns(
+    DatabaseExecutor txn,
+    Iterable<String> ids,
+  ) async {
+    // Stay below the SQLite host parameter limit even on older devices.
+    final items = ids.toList();
+    for (var i = 0; i < items.length; i += 500) {
+      final chunk = items.skip(i).take(500).toList();
+      await txn.delete(
+        'cardio_occurrences',
+        where: 'id IN (${List.filled(chunk.length, '?').join(',')})',
+        whereArgs: chunk,
+      );
+    }
   }
 
   Future<void> activate(String id) => db.transaction((txn) async {
@@ -558,8 +915,10 @@ class TrainingProgramRepository {
     final p = TrainingProgram.fromJson(_json(rows.single['program_json']));
     await _requireProfiles(
       txn,
-      strength: p.currentSlots.any((s) => s.kind == 'strength'),
-      running: p.hasRunning,
+      strength: p.currentSlots.any(
+        (s) => s.kind == 'strength' && s.workoutId == null,
+      ),
+      running: p.hasRunning && p.strengthSettings['manualRunning'] != true,
     );
     await _activate(txn, id);
   });
@@ -577,7 +936,6 @@ class TrainingProgramRepository {
       throw const FormatException('Date outside plan');
     }
     await db.transaction((txn) async {
-      await _requireProfiles(txn, strength: false, running: true);
       final rows = await txn.query(
         'training_programs',
         where: 'id=?',
@@ -587,32 +945,212 @@ class TrainingProgramRepository {
       final current = TrainingProgram.fromJson(
         _json(rows.single['program_json']),
       );
-      final next = current.copyWith(
-        runningDays: {...current.runningDays, date.weekday}.toList()..sort(),
-      );
-      await txn.update(
-        'training_programs',
-        {'program_json': jsonEncode(next.toJson())},
-        where: 'id=?',
-        whereArgs: [program.id],
-      );
-      await txn.insert('cardio_plans', {
-        'id': program.id,
-        'request_json': jsonEncode(
-          RunningPlanRequest(
-            targetMeters: next.targetMeters,
-            startDate: next.start,
-          ).toJson(),
-        ),
-      }, conflictAlgorithm: ConflictAlgorithm.ignore);
-      await txn.insert('cardio_occurrences', {
-        'id': UuidV4.generate(),
-        'plan_id': program.id,
-        'local_date': dateKey(date),
-        'workout_json': jsonEncode(workout.toJson()),
-        'locked': 1,
-      });
+      if (calendarDays(date, current.start) < 0 ||
+          (current.endDate != null &&
+              calendarDays(date, current.endDate!) > 0)) {
+        throw const FormatException('Date outside plan');
+      }
+      await _insertManualRun(txn, current, date, workout);
     });
+  }
+
+  static Future<String> _insertManualRun(
+    DatabaseExecutor txn,
+    TrainingProgram program,
+    DateTime date,
+    CardioWorkout workout,
+  ) async {
+    final id = UuidV4.generate();
+    await txn.insert('cardio_plans', {
+      'id': program.id,
+      'request_json': jsonEncode(
+        RunningPlanRequest(
+          targetMeters: program.targetMeters,
+          startDate: program.start,
+        ).toJson(),
+      ),
+    }, conflictAlgorithm: ConflictAlgorithm.ignore);
+    await txn.insert('cardio_occurrences', {
+      'id': id,
+      'plan_id': program.id,
+      'local_date': dateKey(date),
+      'workout_json': jsonEncode(workout.toJson()),
+      'locked': 1,
+    });
+    return id;
+  }
+
+  /// Only explicit exceptions are transferable. A recurring slot cannot
+  /// silently become a new series simply because it has a workout assigned.
+  Future<List<ProgramEntry>> carryOverOptions(
+    TrainingProgram previous, {
+    DateTime? from,
+  }) => db.transaction(
+    (txn) => _carryOverOptions(txn, previous, from ?? DateTime.now()),
+  );
+
+  static Future<List<ProgramEntry>> _carryOverOptions(
+    DatabaseExecutor txn,
+    TrainingProgram previous,
+    DateTime from,
+  ) async {
+    final first = dateKey(from);
+    final dates = await txn.rawQuery(
+      '''
+      SELECT local_date FROM cardio_occurrences
+        WHERE plan_id=? AND locked=1 AND status='planned' AND local_date>=?
+      UNION SELECT local_date FROM plan_slot_overrides
+        WHERE plan_id=? AND local_date>=?
+      UNION SELECT local_date FROM strength_occurrence_parts
+        WHERE plan_id=? AND local_date>=?
+    ''',
+      [previous.id, first, previous.id, first, previous.id, first],
+    );
+    final singles = {
+      for (final s in previous.slots)
+        if (s.from != null &&
+            s.until == s.from &&
+            dateKey(s.from!).compareTo(first) >= 0)
+          s.id: s.from!,
+    };
+    final days = {
+      for (final row in dates) DateTime.parse(row['local_date'] as String),
+      ...singles.values,
+    };
+    if (days.isEmpty) return [];
+    final overrides = {
+      for (final row in await txn.query(
+        'plan_slot_overrides',
+        where: 'plan_id=? AND local_date>=?',
+        whereArgs: [previous.id, first],
+      ))
+        '${row['slot_id']}:${row['original_date']}',
+    };
+    final firstDate = days.reduce((a, b) => a.isBefore(b) ? a : b);
+    final lastDate = days.reduce((a, b) => a.isAfter(b) ? a : b);
+    final entries = await _entries(
+      txn,
+      previous,
+      firstDate,
+      DateTime(lastDate.year, lastDate.month, lastDate.day + 1),
+    );
+    return entries
+        .where(
+          (e) =>
+              !e.completed &&
+              e.sessionId == null &&
+              !e.needsWorkout &&
+              (e.cardio?.locked == true ||
+                  e.splitSourceId != null ||
+                  singles.containsKey(e.slotId) ||
+                  overrides.contains(e.id)),
+        )
+        .toList();
+  }
+
+  static Future<TrainingProgram> _carryOver(
+    DatabaseExecutor txn,
+    TrainingProgram program,
+    List<ProgramEntry> selected,
+    DateTime cutoff,
+  ) async {
+    final rows = await txn.query(
+      'training_programs',
+      where: 'id=?',
+      whereArgs: [selected.first.planId],
+    );
+    if (rows.isEmpty) throw StateError('stale_proposal');
+    final source = TrainingProgram.fromJson(_json(rows.single['program_json']));
+    final candidates = {
+      for (final entry in await _carryOverOptions(txn, source, cutoff))
+        entry.id: entry,
+    };
+    final origins = <String, String>{};
+    final previous = source.strengthSettings['carryOverOrigins'] as Map?;
+    final extra = <ProgramSlot>[];
+    final weeks = <DateTime, List<ProgramEntry>>{};
+    for (final request in selected) {
+      final entry = candidates.remove(request.id);
+      if (entry == null ||
+          request.planId != entry.planId ||
+          request.date != entry.date ||
+          request.workoutId != entry.workoutId ||
+          jsonEncode(request.cardio?.workout.toJson()) !=
+              jsonEncode(entry.cardio?.workout.toJson())) {
+        throw StateError('stale_proposal');
+      }
+      final date = entry.date;
+      if ((program.endDate != null && date.isAfter(program.endDate!)) ||
+          (entry.cardio != null
+              ? !program.hasRunning
+              : !program.currentSlots.any((s) => s.kind == entry.kind))) {
+        throw StateError('carry_over_conflict');
+      }
+      final origin =
+          previous?[entry.id] as String? ??
+          jsonEncode([entry.planId, entry.id]);
+      if (entry.cardio != null) {
+        final id = await _insertManualRun(
+          txn,
+          program,
+          date,
+          entry.cardio!.workout,
+        );
+        origins[id] = origin;
+        continue;
+      }
+      // Reuse a free placement of the same sport in this week only. The
+      // following week and all of the source plan stay untouched.
+      final monday = DateTime(
+        date.year,
+        date.month,
+        date.day - date.weekday + 1,
+      );
+      final week =
+          weeks[monday] ??= await _entries(
+            txn,
+            program,
+            monday,
+            DateTime(monday.year, monday.month, monday.day + 7),
+          );
+      final slots = week.where(
+        (s) =>
+            s.kind == entry.kind &&
+            !s.completed &&
+            s.sessionId == null &&
+            !origins.containsKey(s.id),
+      );
+      final slot =
+          slots.where((s) => s.date == date).firstOrNull ?? slots.firstOrNull;
+      if (slot == null) {
+        final single = ProgramSlot(
+          weekday: date.weekday,
+          label: entry.name,
+          workoutId: entry.workoutId,
+          kind: entry.kind,
+          from: date,
+          until: date,
+        );
+        extra.add(single);
+        origins['${single.id}:${dateKey(date)}'] = origin;
+      } else {
+        await _writeOverride(txn, {
+          'plan_id': program.id,
+          'slot_id': slot.slotId,
+          'original_date': dateKey(slot.originalDate!),
+          'local_date': dateKey(date),
+          'workout_id': entry.workoutId,
+        });
+        origins[slot.id] = origin;
+      }
+    }
+    return program.copyWith(
+      slots: [...program.slots, ...extra],
+      strengthSettings: {
+        ...program.strengthSettings,
+        'carryOverOrigins': origins,
+      },
+    );
   }
 
   Future<void> _requireProfiles(
@@ -649,6 +1187,18 @@ class TrainingProgramRepository {
   }
 
   Future<void> _activate(Transaction txn, String id) async {
+    final active =
+        (await txn.query('active_training_plan')).firstOrNull?['plan_id'];
+    if (active != null &&
+        active != id &&
+        (await txn.query(
+          'activity_sessions',
+          columns: ['id'],
+          where: "status='active'",
+          limit: 1,
+        )).isNotEmpty) {
+      throw StateError('active_session');
+    }
     if ((await txn.query(
       'training_programs',
       where: 'id=?',
@@ -678,11 +1228,60 @@ class TrainingProgramRepository {
     TrainingProgram p,
     DateTime from,
     DateTime to,
+  ) => db.transaction((txn) => _entries(txn, p, from, to));
+
+  /// A copied appointment and its source share completion, never a second
+  /// activity row. Preserve this across reactivation and chains of restarts.
+  static Future<Map<String, Map<String, Object?>>> _fulfilledCopies(
+    DatabaseExecutor txn,
+    String planId,
+  ) async {
+    final roots = <String, String>{};
+    final local = <String, String>{};
+    for (final row in await txn.rawQuery('''
+      SELECT id, program_json FROM training_programs
+      WHERE program_json LIKE '%"carryOverOrigins":%'
+    ''')) {
+      final settings = _json(row['program_json'])['strengthSettings'] as Map?;
+      final origins = settings?['carryOverOrigins'];
+      if (origins is! Map) continue;
+      for (final copy in origins.entries) {
+        final root = copy.value as String;
+        roots[jsonEncode([row['id'], copy.key])] = root;
+        final original = jsonDecode(root) as List;
+        if (row['id'] == planId) local[root] = copy.key as String;
+        if (original.first == planId) local[root] = original.last as String;
+      }
+    }
+    if (local.isEmpty) return {};
+    final result = <String, Map<String, Object?>>{};
+    for (final row in await txn.rawQuery('''
+      SELECT c.plan_id, c.id AS occurrence_id, c.session_id AS id, c.status
+      FROM cardio_occurrences c WHERE c.status='completed'
+      UNION ALL
+      SELECT l.plan_id, l.occurrence_id, s.id, s.status
+      FROM strength_session_links l JOIN activity_sessions s ON s.id=l.session_id
+      WHERE s.status='completed'
+    ''')) {
+      if (row['plan_id'] == planId) continue;
+      final key = jsonEncode([row['plan_id'], row['occurrence_id']]);
+      final id = local[roots[key] ?? key];
+      if (id != null) result[id] = row;
+    }
+    return result;
+  }
+
+  static Future<List<ProgramEntry>> _entries(
+    DatabaseExecutor db,
+    TrainingProgram p,
+    DateTime from,
+    DateTime to,
   ) async {
     // Calendar bounds are local civil dates, including UTC dates restored from drafts.
     from = DateTime(from.year, from.month, from.day);
     to = DateTime(to.year, to.month, to.day);
     final result = <ProgramEntry>[];
+    final fulfilled = await _fulfilledCopies(db, p.id);
     final overrides = await db.query(
       'plan_slot_overrides',
       where: 'plan_id=?',
@@ -700,7 +1299,9 @@ class TrainingProgramRepository {
     );
     final sessions = await db.query(
       'activity_sessions',
-      where: "status='completed' AND started_at_utc>=? AND started_at_utc<?",
+      where: """status='completed' AND started_at_utc>=? AND started_at_utc<?
+          AND NOT EXISTS (SELECT 1 FROM strength_session_links l
+          WHERE l.session_id=activity_sessions.id)""",
       whereArgs: [from.millisecondsSinceEpoch, to.millisecondsSinceEpoch],
     );
     final names = {
@@ -738,7 +1339,6 @@ class TrainingProgramRepository {
               .where(
                 (r) =>
                     !consumedSessions.contains(r['id']) &&
-                    !links.any((l) => l['id'] == r['id']) &&
                     slot.workoutId != null &&
                     r['workout_id'] == slot.workoutId &&
                     dateKey(
@@ -756,6 +1356,7 @@ class TrainingProgramRepository {
               .length;
       final match =
           linked ??
+          fulfilled[id] ??
           (candidates.length == 1 && sameDaySlots <= 1
               ? candidates.single
               : null);
@@ -867,6 +1468,7 @@ class TrainingProgramRepository {
         result.add(strength(slot, original, date));
       }
     }
+    final activeRuns = await _activeRuns(db);
     for (final r in await db.query(
       'cardio_occurrences',
       where: 'plan_id=? AND local_date>=? AND local_date<?',
@@ -878,9 +1480,13 @@ class TrainingProgramRepository {
         planId: p.id,
         date: DateTime.parse(r['local_date'] as String),
         workout: CardioWorkout.fromJson(_json(r['workout_json'])),
-        status: r['status'] as String,
+        status:
+            fulfilled[r['id']]?['status'] as String? ?? r['status'] as String,
         locked: r['locked'] == 1,
-        sessionId: r['session_id'] as String?,
+        sessionId:
+            r['session_id'] as String? ??
+            activeRuns[r['id']] ??
+            fulfilled[r['id']]?['id'] as String?,
       );
       if (p.endDate != null &&
           o.date.isAfter(p.endDate!) &&
@@ -919,6 +1525,53 @@ class TrainingProgramRepository {
       '${values.containsKey('workout_id') ? ', workout_id=excluded.workout_id' : ''}',
       keys.map((k) => values[k]).toList(),
     );
+    if (values['original_date'] == values['local_date']) {
+      // Returning to the original day must not turn a plain recurring slot
+      // into a fixed exception. Explicit workout replacements still apply.
+      await txn.delete(
+        'plan_slot_overrides',
+        where:
+            'plan_id=? AND slot_id=? AND original_date=? AND workout_id IS NULL',
+        whereArgs: [
+          values['plan_id'],
+          values['slot_id'],
+          values['original_date'],
+        ],
+      );
+    }
+  }
+
+  static Future<TrainingProgram> _requireCurrentEntry(
+    DatabaseExecutor txn,
+    ProgramEntry expected,
+  ) async {
+    final rows = await txn.query(
+      'training_programs',
+      where: 'id=?',
+      whereArgs: [expected.planId],
+    );
+    if (rows.isEmpty) throw StateError('stale_proposal');
+    final plan = TrainingProgram.fromJson(_json(rows.single['program_json']));
+    final day = expected.date;
+    final entries = await _entries(
+      txn,
+      plan,
+      day,
+      DateTime(day.year, day.month, day.day + 1),
+    );
+    final current = entries.where((e) => e.id == expected.id).firstOrNull;
+    if (current == null ||
+        current.sessionId != null ||
+        current.completed ||
+        current.workoutId != expected.workoutId ||
+        current.slotId != expected.slotId ||
+        current.splitSourceId != expected.splitSourceId ||
+        current.cardio?.locked != expected.cardio?.locked ||
+        jsonEncode(current.cardio?.workout.toJson()) !=
+            jsonEncode(expected.cardio?.workout.toJson())) {
+      throw StateError('stale_proposal');
+    }
+    return plan;
   }
 
   Future<void> replaceStrengthOccurrence(
@@ -933,7 +1586,8 @@ class TrainingProgramRepository {
       throw StateError('Protected occurrence');
     }
     await db.transaction((txn) async {
-      await _requireUnstarted(txn, e.id);
+      if (p.id != e.planId) throw StateError('stale_proposal');
+      await _requireCurrentEntry(txn, e);
       if ((await txn.query(
         'workout_templates',
         where: 'id=? AND is_archived=0 AND primary_goal_code=?',
@@ -966,7 +1620,11 @@ class TrainingProgramRepository {
     DateTime date, {
     required bool future,
   }) async {
-    if (entry.completed || entry.sessionId != null || entry.slotId == null) {
+    if (entry.completed ||
+        entry.sessionId != null ||
+        entry.slotId == null ||
+        entry.planId != p.id ||
+        entry.originalDate == null) {
       throw StateError('Completed or invalid entry');
     }
     final original = entry.originalDate!;
@@ -977,7 +1635,11 @@ class TrainingProgramRepository {
       throw StateError('Date is before plan start');
     }
     await db.transaction((txn) async {
-      await _requireUnstarted(txn, entry.id);
+      p = await _requireCurrentEntry(txn, entry);
+      if (calendarDays(date, p.start) < 0 ||
+          (p.endDate != null && calendarDays(date, p.endDate!) > 0)) {
+        throw StateError('outside_plan');
+      }
       if (entry.splitSourceId != null) {
         if (future) throw StateError('A split only applies to this week');
         await txn.update(
@@ -990,6 +1652,18 @@ class TrainingProgramRepository {
       }
       if (future) {
         final old = p.slots.firstWhere((s) => s.id == entry.slotId);
+        if (old.until != null) {
+          throw StateError('A fixed or superseded slot has no future series');
+        }
+        final end = p.endDate;
+        if (end != null) {
+          final interval = old.cycleWeek == 0 ? 7 : 14;
+          final lastOffset =
+              (calendarDays(end, original) ~/ interval) * interval;
+          if (lastOffset > calendarDays(end, date)) {
+            throw StateError('outside_plan');
+          }
+        }
         final linked = await txn.rawQuery(
           '''SELECT l.occurrence_id FROM strength_session_links l
           JOIN activity_sessions a ON a.id=l.session_id
@@ -1012,16 +1686,26 @@ class TrainingProgramRepository {
           );
         }
         final newId = UuidV4.generate();
-        final boundary = date.isBefore(original) ? date : original;
+        // Moving a later series back over its previous occurrence must
+        // never erase that earlier appointment.
+        final interval = old.cycleWeek == 0 ? 7 : 14;
+        final prior = DateTime(
+          original.year,
+          original.month,
+          original.day - interval,
+        );
+        if (!prior.isBefore(old.from ?? p.start) && !date.isAfter(prior)) {
+          throw StateError('outside_plan');
+        }
         // Split the recurrence instead of retroactively moving historical sessions.
         final slots = [
           for (final s in p.slots)
             s.id == old.id
                 ? s.copyWith(
                   until: DateTime(
-                    boundary.year,
-                    boundary.month,
-                    boundary.day - 1,
+                    original.year,
+                    original.month,
+                    original.day - 1,
                   ),
                 )
                 : s,
@@ -1049,28 +1733,25 @@ class TrainingProgramRepository {
             from: date,
           ),
         ];
+        final shiftDays = calendarDays(date, original);
+        final movedPlan = await _rebindSeries(
+          txn,
+          p.copyWith(slots: slots),
+          old.id,
+          newId,
+          original,
+          shift: shiftDays,
+          moveReplacements: true,
+        );
         await txn.update(
           'training_programs',
-          {'program_json': jsonEncode(p.copyWith(slots: slots).toJson())},
+          {
+            'program_json': jsonEncode(
+              _bindProposal(movedPlan, {old.id: newId}).toJson(),
+            ),
+          },
           where: 'id=?',
           whereArgs: [p.id],
-        );
-        await txn.delete(
-          'plan_slot_overrides',
-          where: 'plan_id=? AND slot_id=? AND original_date=?',
-          whereArgs: [p.id, old.id, dateKey(original)],
-        );
-        final shift = '${calendarDays(date, original)} days';
-        await txn.rawUpdate(
-          '''UPDATE plan_slot_overrides SET slot_id=?, original_date=date(original_date,?)
-          WHERE plan_id=? AND slot_id=? AND original_date>=?''',
-          [newId, shift, p.id, old.id, dateKey(original)],
-        );
-        await txn.rawUpdate(
-          '''UPDATE strength_occurrence_parts SET slot_id=?,
-          source_occurrence_id=? || ':' || date(original_date,?), original_date=date(original_date,?)
-          WHERE plan_id=? AND slot_id=? AND original_date>=?''',
-          [newId, newId, shift, shift, p.id, old.id, dateKey(original)],
         );
       } else {
         await _writeOverride(txn, {
@@ -1103,15 +1784,17 @@ class TrainingProgramRepository {
       throw StateError('Invalid swap');
     }
     await db.transaction((txn) async {
+      await _requireCurrentEntry(txn, a);
+      await _requireCurrentEntry(txn, b);
       for (final pair in [(a, b.date), (b, a.date)]) {
         final e = pair.$1, date = pair.$2;
-        await _requireUnstarted(txn, e.id);
         if (e.cardio != null) {
           final changed = await txn.update(
             'cardio_occurrences',
             {'local_date': dateKey(date), 'locked': 1},
-            where: "id=? AND status='planned' AND session_id IS NULL",
-            whereArgs: [e.id],
+            where:
+                "id=? AND plan_id=? AND status='planned' AND session_id IS NULL",
+            whereArgs: [e.id, e.planId],
           );
           if (changed != 1) throw StateError('Occurrence already started');
           await txn.insert(
@@ -1161,16 +1844,7 @@ class TrainingProgramRepository {
       throw StateError('Choose another day in this week');
     }
     await db.transaction((txn) async {
-      await _requireUnstarted(txn, entry.id);
-      final storedPlan = await txn.query(
-        'training_programs',
-        where: 'id=?',
-        whereArgs: [entry.planId],
-      );
-      if (storedPlan.isEmpty) throw StateError('Plan unavailable');
-      final plan = TrainingProgram.fromJson(
-        _json(storedPlan.single['program_json']),
-      );
+      final plan = await _requireCurrentEntry(txn, entry);
       if (dateKey(secondDate).compareTo(dateKey(plan.start)) < 0 ||
           (plan.endDate != null &&
               dateKey(secondDate).compareTo(dateKey(plan.endDate!)) > 0)) {

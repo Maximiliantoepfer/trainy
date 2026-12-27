@@ -11,6 +11,7 @@ import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:trainy/l10n/generated/app_localizations.dart';
 import 'package:trainy/models/cardio.dart';
+import 'package:trainy/navigation/main_navigation.dart';
 import 'package:trainy/models/training_program.dart';
 import 'package:trainy/providers/active_workout_provider.dart';
 import 'package:trainy/providers/cardio_provider.dart';
@@ -102,6 +103,7 @@ class MemoryPrograms extends TrainingProgramRepository {
     DateTime to,
   ) async => p == null ? [] : entries(p, from, to);
   final drafts = <String, Map<String, dynamic>>{};
+  bool failProfileDrafts = false;
   final saved = <TrainingProgram>[];
   String? selected;
   @override
@@ -113,9 +115,14 @@ class MemoryPrograms extends TrainingProgramRepository {
   @override
   Future<String?> activeId() async => selected;
   @override
+  Future<String> revision(String planId) async => 'current';
+  @override
   Future<Map<String, dynamic>?> draft(String id) async => drafts[id];
   @override
   Future<void> saveDraft(String id, Map<String, dynamic> data) async {
+    if (failProfileDrafts && id == 'strength-profile') {
+      throw StateError('Storage unavailable');
+    }
     drafts[id] = data;
   }
 
@@ -214,6 +221,7 @@ void main() {
     double width = 390,
     double scale = 1,
     String locale = 'de',
+    TrainingProfilePreferencesStore? profileStore,
   }) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = Size(width, 844);
@@ -260,7 +268,10 @@ void main() {
           ChangeNotifierProvider(create: (_) => ActiveWorkoutProvider()),
           ChangeNotifierProvider(create: (_) => ProgressProvider()),
           ChangeNotifierProvider(
-            create: (_) => TrainingProfileProvider(store: EmptyEquipment()),
+            create:
+                (_) => TrainingProfileProvider(
+                  store: profileStore ?? EmptyEquipment(),
+                ),
           ),
         ],
         child: Consumer<LocaleProvider>(
@@ -638,17 +649,16 @@ void main() {
       await tester.pumpAndSettle();
       expect(programs.user.strengthSetupVersion, 0);
       expect(programs.drafts['strength-profile']?['step'], 1);
-      // Skipping only strength leads to a non-activatable empty preview.
-      await tester.tap(find.byType(BackButton).first);
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Kraft'));
+      // Leaving the profile returns to the selected activity without dropping it.
+      expect(find.byType(StrengthProfileScreen), findsNothing);
+      expect(find.byType(PlanDayPicker), findsOneWidget);
       await tester.tap(find.text('Weiter'));
       await tester.pumpAndSettle();
       expect(find.byType(StrengthProfileScreen), findsOneWidget);
       await tester.tap(find.text('Fit bleiben'));
       await tester.tap(find.text('Weiter'));
       await tester.pumpAndSettle();
-      expect(find.text('Home Gym'), findsWidgets);
+      expect(find.text('Home Gym'), findsOneWidget);
       await tester.tap(find.text('Weiter'));
       await tester.pumpAndSettle();
       expect(
@@ -723,7 +733,7 @@ void main() {
       );
       expect(find.text('Trainingsplan erstellen'), findsOneWidget);
       expect(find.text('Ohne Plan trainieren'), findsNothing);
-      expect(find.text('Weiteres Workout starten'), findsOneWidget);
+      expect(find.text('Frei trainieren'), findsOneWidget);
       expect(find.text('Ausdauer'), findsNothing);
       expect(find.byType(FloatingActionButton), findsNothing);
       expect(tester.takeException(), isNull);
@@ -748,14 +758,6 @@ void main() {
       await mount(tester, const TrainingPlanSetupScreen());
       expect(find.byType(PlanDayPicker), findsNothing);
       await tester.tap(find.text('Kraft'));
-      await tester.tap(find.text('Weiter'));
-      await tester.pumpAndSettle();
-      expect(find.text('3×'), findsOneWidget);
-      expect(find.byType(PlanDayPicker), findsNothing);
-      await tester.tap(find.text('Weiter'));
-      await tester.pumpAndSettle();
-      expect(find.text('45 min'), findsOneWidget);
-      await tester.tap(find.text('Weiter'));
       await tester.pumpAndSettle();
       expect(
         tester.widget<PlanDayPicker>(find.byType(PlanDayPicker)).selected,
@@ -763,10 +765,11 @@ void main() {
       );
       await tester.tap(find.text('Weiter'));
       await tester.pumpAndSettle();
-      final draft =
-          programs.drafts.entries
-              .firstWhere((e) => e.key.startsWith('strength-plan:'))
-              .value;
+      final draft = programs.drafts['plan:new']!['strengthDraft'] as Map;
+      expect(
+        programs.drafts.keys.where((key) => key.startsWith('strength-plan:')),
+        isEmpty,
+      );
       expect((draft['slots'] as List).length, 3);
       expect(draft['proposal'], isNotNull);
       expect(find.text('Push + Abs / Pull + Legs'), findsWidgets);
@@ -860,91 +863,45 @@ void main() {
     await tester.pumpAndSettle();
     expect(appearance.themeMode, ThemeMode.dark);
   });
+  testWidgets('welcome starts a plan without connecting optional services', (
+    tester,
+  ) async {
+    await mount(tester, const WelcomeSetupScreen());
+    expect(find.byType(LanguagePreferencePicker), findsNothing);
+    expect(find.text('Frei trainieren'), findsOneWidget);
+    await tester.tap(find.text('Trainingsplan erstellen'));
+    await tester.pumpAndSettle();
+    expect(find.byType(TrainingPlanSetupScreen), findsOneWidget);
+    expect(cardioRepo.value.healthEnabled, false);
+    expect(tester.takeException(), isNull);
+  });
+  testWidgets('language can be changed directly from the welcome screen', (
+    tester,
+  ) async {
+    await mount(tester, const WelcomeSetupScreen(), width: 320, scale: 1.8);
+    await tester.tap(find.byIcon(Icons.language));
+    await tester.pumpAndSettle();
+    expect(find.byType(LanguagePreferencePicker), findsOneWidget);
+    await tester.tap(find.text('English'));
+    await tester.pumpAndSettle();
+    expect(find.text('Train freely'), findsOneWidget);
+    final reloaded = LocaleProvider();
+    await reloaded.init();
+    expect(reloaded.preference, AppLanguagePreference.english);
+    reloaded.dispose();
+    expect(tester.takeException(), isNull);
+  });
   testWidgets(
-    'onboarding can skip every optional service and keeps unfinished plan draft',
+    'old welcome stages do not restart optional setup or remove the plan draft',
     (tester) async {
-      var completed = 0;
+      programs.drafts['onboarding'] = {'stage': 'look'};
       programs.drafts['plan:new'] = {'step': 1};
-      await mount(
-        tester,
-        WelcomeSetupScreen(
-          completeSetup: () async {
-            completed++;
-          },
-        ),
-      );
-      expect(find.byType(LanguagePreferencePicker), findsOneWidget);
-      expect(find.byType(AppearancePicker), findsNothing);
-      for (var i = 0; i < 4; i++) {
-        await tester.tap(find.text('Weiter'));
-        await tester.pumpAndSettle();
-      }
-      expect(completed, 0);
-      await tester.tap(find.text('Fertig'));
-      await tester.pumpAndSettle();
-      expect(completed, 1);
-      expect(programs.drafts['onboarding'], isNull);
-      expect(programs.drafts['plan:new'], isNotNull);
-      expect(cardioRepo.value.healthEnabled, false);
-      expect(tester.takeException(), isNull);
-    },
-  );
-  testWidgets(
-    'onboarding starts with language, applies and saves it immediately',
-    (tester) async {
-      await mount(tester, const WelcomeSetupScreen(), width: 320, scale: 1.8);
-      expect(find.text('Sprache'), findsOneWidget);
-      expect(find.text('System'), findsOneWidget);
-      expect(find.text('Deutsch'), findsOneWidget);
-      expect(find.text('English'), findsOneWidget);
-      expect(find.byType(AppearancePicker), findsNothing);
-      expect(tester.takeException(), isNull);
-      await tester.tap(find.text('English'));
-      await tester.pumpAndSettle();
-      expect(find.text('Language'), findsOneWidget);
-      expect(find.text('Continue'), findsOneWidget);
-      expect(language.preference, AppLanguagePreference.english);
-      final reloaded = LocaleProvider();
-      await reloaded.init();
-      expect(reloaded.preference, AppLanguagePreference.english);
-      reloaded.dispose();
-      await tester.tap(find.text('Continue'));
-      await tester.pumpAndSettle();
-      expect(find.byType(AppearancePicker), findsOneWidget);
-      expect(programs.drafts['onboarding'], {'stage': 'look'});
-      await tester.tap(find.byIcon(Icons.arrow_back));
-      await tester.pumpAndSettle();
-      expect(find.text('Language'), findsOneWidget);
-      await tester.tap(find.text('System'));
-      await tester.pumpAndSettle();
-      expect(find.text('Sprache'), findsOneWidget);
-      expect(language.localeOverride, isNull);
-      await tester.tap(find.text('Deutsch'));
-      await tester.pumpAndSettle();
-      expect(language.localeOverride, const Locale('de'));
-      expect(tester.takeException(), isNull);
-    },
-  );
-  testWidgets(
-    'onboarding resumes named and pre-language drafts at the same stage',
-    (tester) async {
-      for (final draft in [
-        {'stage': 'look'},
-        {'step': 0},
-      ]) {
-        programs.drafts['onboarding'] = draft;
-        await mount(tester, const WelcomeSetupScreen());
-        expect(find.byType(AppearancePicker), findsOneWidget);
-        await tester.tap(find.text('Weiter'));
-        await tester.pumpAndSettle();
-        expect(programs.drafts['onboarding'], {'stage': 'backup'});
-        expect(find.byIcon(Icons.cloud_outlined), findsOneWidget);
-        await tester.pumpWidget(const SizedBox.shrink());
-      }
-      programs.drafts['onboarding'] = {'step': 3};
+      await plans.load();
       await mount(tester, const WelcomeSetupScreen());
-      expect(find.text('Fertig'), findsOneWidget);
-      expect(find.byIcon(Icons.favorite_outline), findsOneWidget);
+      expect(find.byType(AppearancePicker), findsNothing);
+      expect(find.text('Neu beginnen'), findsOneWidget);
+      expect(programs.drafts['plan:new'], isNotNull);
+      expect(find.byIcon(Icons.cloud_outlined), findsOneWidget);
       expect(tester.takeException(), isNull);
     },
   );
@@ -959,7 +916,7 @@ void main() {
           },
         ),
       );
-      await tester.tap(find.text('Später'));
+      await tester.tap(find.text('Frei trainieren'));
       await tester.pumpAndSettle();
       expect(find.byType(WelcomeSetupScreen), findsOneWidget);
       expect(
@@ -1049,6 +1006,11 @@ void main() {
       }
 
       Future<void> choose(String text) async {
+        await tester.scrollUntilVisible(
+          find.text(text),
+          180,
+          scrollable: find.byType(Scrollable).first,
+        );
         await Scrollable.ensureVisible(
           tester.element(find.text(text).first),
           alignment: .5,
@@ -1059,11 +1021,11 @@ void main() {
 
       await choose('Tempo verbessern');
       await next();
+      await next();
+      expect(find.text('Bitte wähle eine Antwort.'), findsOneWidget);
       await choose('Keine');
       await next();
       await choose('Anfänger');
-      await next();
-      await choose('Weniger als 6 Monate');
       await next();
       await tester.enterText(
         find.byKey(const ValueKey('running-continuous')),
@@ -1072,8 +1034,14 @@ void main() {
       await next();
       await choose('3');
       await next();
-      await choose('Weiß ich nicht');
+      await choose('3×');
+      await tester.enterText(
+        find.byKey(const ValueKey('minutesPerSession')),
+        '45',
+      );
       await next();
+      await choose('Längster jüngster Lauf');
+      await tester.pumpAndSettle();
       await tester.tap(find.byType(ExpansionTile).first);
       await tester.pumpAndSettle();
       await tester.enterText(
@@ -1088,17 +1056,8 @@ void main() {
       await next();
       await tester.enterText(find.byKey(const ValueKey('longestEffort')), '4');
       await next();
-      await choose('3');
-      await next();
-      await next(); // explicitly confirm available days
-      await tester.enterText(
-        find.byKey(const ValueKey('minutesPerSession')),
-        '45',
-      );
-      await next();
-      await choose('Nein');
-      await next();
-      await next(); // no other strenuous training
+      await choose('Referenzzeit');
+      await tester.pumpAndSettle();
       await tester.enterText(find.byKey(const ValueKey('running-time')), '0');
       await next();
       expect(find.textContaining('Zeit über 0'), findsOneWidget);
@@ -1109,16 +1068,15 @@ void main() {
       await next();
       await choose('Normaler Trainingslauf');
       await next();
+      await choose('Weitere Angaben (optional)');
+      await tester.pumpAndSettle();
+      await choose('Ruhepuls');
+      await tester.pumpAndSettle();
       await tester.enterText(
         find.byKey(const ValueKey('running-restPulse')),
         '60',
       );
       await next();
-      await next();
-      await next(); // optional pulse source
-      await choose('Karvonen-Schätzung');
-      await next();
-      await next(); // optional favorite routes
       await tester.tap(find.text('Profil bestätigen'));
       await tester.pumpAndSettle();
       expect(cardioRepo.value.canRunFiveKm, true);
@@ -1127,6 +1085,81 @@ void main() {
       expect(cardioRepo.value.restingHeartRate, 60);
       expect(cardioRepo.value.maximumHeartRate, isNull);
       expect(programs.drafts.containsKey('running-profile'), isFalse);
+      expect(tester.takeException(), isNull);
+    },
+  );
+  testWidgets(
+    'a mixed draft checks actual dates beyond the visible weeks and moves only by consent',
+    (tester) async {
+      final start = DateTime(2030, 1, 7);
+      final day = DateTime(2030, 3, 4);
+      final p = TrainingProgram(
+        name: 'Mix',
+        start: start,
+        runningDays: [1],
+        availableDays: [1, 3],
+        strengthSettings: {'dailyLimit': 60, 'minutes': 45},
+        slots: [
+          ProgramSlot(
+            id: 'one',
+            label: 'Oberkörper A',
+            weekday: 1,
+            workoutId: 's',
+          ),
+        ],
+      );
+      final run = ScheduledCardioWorkout(
+        id: 'r',
+        planId: p.id,
+        date: day,
+        locked: true,
+        workout: CardioWorkout(
+          name: 'Run A',
+          steps: [CardioStep(amount: 1800)],
+        ),
+      );
+      programs.drafts['plan:new'] = {
+        'program': p.toJson(),
+        'sports': ['strength', 'running'],
+        'available': p.availableDays,
+        'section': 'preview',
+        'manualRunning': true,
+        'manualStrength': true,
+        'runningChanged': true,
+        'running':
+            RunningPlanProposal(
+              id: p.id,
+              request: RunningPlanRequest(targetMeters: 5000, startDate: start),
+              occurrences: [run],
+              baseWeeks: 0,
+              warnings: [],
+            ).toJson(),
+      };
+      await mount(
+        tester,
+        const TrainingPlanSetupScreen(),
+        width: 320,
+        scale: 1.3,
+      );
+      await tester.tap(find.text('Termine prüfen'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('75 / 60 min'), findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(programs.drafts['plan:new']!['strengthMoves'], isNull);
+      await tester.tap(find.text('Termine prüfen'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.textContaining('Oberkörper A →'));
+      await tester.pumpAndSettle();
+      expect(programs.drafts['plan:new']!['strengthMoves'], {
+        'one:2030-03-04': '2030-03-06',
+      });
+      expect(find.text('Plan verwenden'), findsOneWidget);
+      await tester.tap(find.byType(SnackBarAction));
+      await tester.pumpAndSettle();
+      expect(find.text('Termine prüfen'), findsOneWidget);
+      expect(programs.drafts['plan:new']!['strengthMoves'], isEmpty);
+      expect(programs.saved, isEmpty);
       expect(tester.takeException(), isNull);
     },
   );
@@ -1163,6 +1196,85 @@ void main() {
     expect(programs.drafts['plan:new'], isNotNull);
     expect(tester.takeException(), isNull);
   });
+  testWidgets(
+    'shared plan week skips duplicate questions and saves no assumed pace',
+    (tester) async {
+      await mount(
+        tester,
+        CardioProfileScreen(
+          provider: cardio,
+          setupRepository: programs,
+          planDays: const [2, 4, 6],
+          planCount: 2,
+          planMinutes: 30,
+          dailyLimit: 60,
+        ),
+      );
+      Future<void> next() async {
+        await tester.tap(find.text('Weiter'));
+        await tester.pumpAndSettle();
+      }
+
+      for (final answer in ['Tempo verbessern', 'Keine', 'Anfänger']) {
+        await tester.tap(find.text(answer));
+        await next();
+      }
+      await tester.enterText(
+        find.byKey(const ValueKey('running-continuous')),
+        '40',
+      );
+      await next();
+      await tester.tap(find.text('2'));
+      await next();
+      expect(find.text('Dein Laufprofil'), findsOneWidget);
+      expect(find.byKey(const ValueKey('minutesPerSession')), findsNothing);
+      await next();
+      final saved = cardioRepo.value;
+      expect(saved.setupVersion, 4);
+      expect(saved.weekdays, [2, 4, 6]);
+      expect(saved.planning.desiredDays, 2);
+      expect(saved.planning.minutesPerSession, 30);
+      expect(saved.planning.hardTrainingDays, isEmpty);
+      expect(saved.confirmedAnswers, isNot(contains('hardTrainingDays')));
+      expect(saved.referenceKind, 'none');
+      expect(saved.referenceSeconds, isNull);
+      expect(saved.restingHeartRate, isNull);
+      expect(saved.maximumHeartRate, isNull);
+      final plan = RunningPlanGenerator().generate(
+        saved,
+        RunningPlanRequest(targetMeters: 5000, startDate: DateTime(2030, 1, 7)),
+        (s) => s,
+      );
+      expect(plan.occurrences, hasLength(16));
+      expect(tester.takeException(), isNull);
+    },
+  );
+  testWidgets(
+    'a missing answer opens directly and leaves confirmed data intact',
+    (tester) async {
+      cardioRepo.value = confirmedRunner({
+        'confirmedAnswers':
+            confirmedAnswers.difference({'complaints'}).toList(),
+      });
+      await cardio.load();
+      await mount(
+        tester,
+        CardioProfileScreen(provider: cardio, setupRepository: programs),
+      );
+      expect(find.text('Keine'), findsOneWidget);
+      await tester.tap(find.text('Weiter'));
+      await tester.pumpAndSettle();
+      expect(find.text('Bitte wähle eine Antwort.'), findsOneWidget);
+      await tester.tap(find.text('Keine'));
+      await tester.tap(find.text('Weiter'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Profil bestätigen'));
+      await tester.pumpAndSettle();
+      expect(cardioRepo.value.referenceSeconds, 2700);
+      expect(cardioRepo.value.weekdays, [1, 3, 5]);
+      expect(tester.takeException(), isNull);
+    },
+  );
   testWidgets(
     'metric draft survives an imperial switch without rounding canonical distances',
     (tester) async {
@@ -1232,9 +1344,288 @@ void main() {
         CardioProfileScreen(provider: cardio, setupRepository: programs),
       );
       expect(find.byType(ExpansionTile), findsNothing);
+      await tester.scrollUntilVisible(find.text('138–151 bpm'), 200);
       expect(find.text('138–151 bpm'), findsOneWidget);
       expect(find.textContaining('keine Leistungsdiagnostik'), findsOneWidget);
       expect(tester.takeException(), isNull);
     },
   );
+  testWidgets('revisiting wizard preserves strength edits in week preview', (
+    tester,
+  ) async {
+    programs.user = const UserTrainingProfile(
+      strengthLevel: 'beginner',
+      strengthProfileId: 'home',
+      strengthProfileIds: ['home'],
+      strengthSetupVersion: 2,
+      strengthGoal: 'generalFitness',
+      strengthPreference: 'guided',
+      strengthAnswers: {'level', 'goal', 'places', 'equipment', 'preference'},
+    );
+    final store = EmptyEquipment();
+    store.items[0] = store.items[0].copyWith(
+      equipmentCodes: StrengthEquipment.gym,
+    );
+    await mount(tester, const TrainingPlanSetupScreen(), profileStore: store);
+    Future<void> tap(Finder f) async {
+      await tester.ensureVisible(f.first);
+      await tester.pumpAndSettle();
+      await tester.tap(f.first);
+      await tester.pumpAndSettle();
+    }
+
+    await tap(find.text('Kraft'));
+    await tap(find.text('Weiter'));
+    await tap(find.text('Weiter'));
+    expect(find.text('Plan verwenden'), findsOneWidget);
+    for (
+      var i = 0;
+      i < 5 && find.byType(PlanWorkoutTile).evaluate().isEmpty;
+      i++
+    ) {
+      await tester.drag(find.byType(ListView).first, const Offset(0, -450));
+      await tester.pumpAndSettle();
+    }
+    await tap(find.byType(PlanWorkoutTile));
+    expect(find.byType(StrengthProposalScreen), findsOneWidget);
+    final workout =
+        tester
+            .widget<StrengthProposalScreen>(find.byType(StrengthProposalScreen))
+            .workout;
+    int count() {
+      final current = (programs.drafts['plan:new']!['strength']['workouts']
+              as List)
+          .singleWhere((w) => w['id'] == workout.id);
+      return (current['variants'][0]['exercises'] as List).length;
+    }
+
+    final before = count();
+    await tap(find.text('Entfernen'));
+    await tap(find.text('Workout bestätigen'));
+    expect(count(), before - 1, reason: 'updated in parent draft');
+    await tap(find.byType(BackButton));
+    await tap(find.text('Weiter'));
+    expect(count(), before - 1, reason: 'back next discarded the change');
+  });
+  testWidgets('free training from welcome and home keeps one tab bar', (
+    tester,
+  ) async {
+    bool? choice;
+    bool complete = false;
+    await mount(
+      tester,
+      Builder(
+        builder:
+            (context) => TextButton(
+              onPressed: () async {
+                choice = await Navigator.push<bool>(
+                  context,
+                  MaterialPageRoute(
+                    builder:
+                        (_) => WelcomeSetupScreen(
+                          completeSetup: () async {
+                            complete = true;
+                          },
+                        ),
+                  ),
+                );
+              },
+              child: const Text('Open'),
+            ),
+      ),
+    );
+    await tester.tap(find.text('Open'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Frei trainieren'));
+    await tester.pumpAndSettle();
+    expect(complete, isTrue);
+    expect(choice, isTrue);
+    expect(find.text('Open'), findsOneWidget);
+    await mount(tester, MainNavigation(startInTraining: choice!));
+    int selectedTab() =>
+        tester.widget<NavigationBar>(find.byType(NavigationBar)).selectedIndex;
+    expect(selectedTab(), 2);
+    await tester.tap(find.byType(NavigationDestination).first);
+    await tester.pumpAndSettle();
+    expect(selectedTab(), 0);
+    await tester.tap(find.text('Frei trainieren'));
+    await tester.pumpAndSettle();
+    expect(selectedTab(), 2);
+  });
+  testWidgets('a failed profile draft can be retried or explicitly discarded', (
+    tester,
+  ) async {
+    await mount(tester, const TrainingPlanSetupScreen());
+    await tester.tap(find.text('Kraft'));
+    await tester.tap(find.text('Weiter'));
+    await tester.pumpAndSettle();
+    programs.failProfileDrafts = true;
+    await tester.tap(find.text('Anfänger'));
+    await tester.pumpAndSettle();
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsOneWidget);
+    expect(programs.drafts['strength-profile'], isNull);
+    await tester.tap(find.text('Abbrechen'));
+    await tester.pumpAndSettle();
+    expect(find.byType(StrengthProfileScreen), findsOneWidget);
+    programs.failProfileDrafts = false;
+    await tester.tap(find.byTooltip('Diesen Sport später einrichten'));
+    await tester.pumpAndSettle();
+    expect(programs.drafts['strength-profile']?['level'], 'beginner');
+    await tester.tap(find.text('Weiter'));
+    await tester.pumpAndSettle();
+    programs.failProfileDrafts = true;
+    await tester.tap(find.byTooltip('Diesen Sport später einrichten'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Verwerfen & fortfahren'));
+    await tester.pumpAndSettle();
+    expect(find.byType(StrengthProfileScreen), findsNothing);
+    expect(programs.drafts['strength-profile']?['level'], 'beginner');
+  });
+
+  testWidgets('revisiting a gym profile keeps one gym choice preselected', (
+    tester,
+  ) async {
+    programs.user = const UserTrainingProfile(
+      strengthLevel: 'intermediate',
+      strengthProfileId: 'existing',
+      strengthProfileIds: ['existing'],
+      strengthSetupVersion: 2,
+      strengthGoal: 'generalFitness',
+    );
+    final store = EmptyEquipment();
+    store.items.add(
+      TrainingProfileRecord(
+        id: 'existing',
+        name: 'Gym',
+        equipmentCodes: StrengthEquipment.gym,
+        createdAtUtc: DateTime.utc(2026),
+        updatedAtUtc: DateTime.utc(2026),
+      ),
+    );
+    await mount(tester, const StrengthProfileScreen(), profileStore: store);
+    for (var i = 0; i < 2; i++) {
+      await tester.tap(find.text('Weiter'));
+      await tester.pumpAndSettle();
+    }
+    expect(find.text('Home Gym'), findsOneWidget);
+    final gym = tester.widget<RadioListTile<String>>(
+      find.widgetWithText(RadioListTile<String>, 'Gym'),
+    );
+    expect(gym.groupValue, gym.value);
+    await tester.tap(find.text('Weiter'));
+    await tester.pumpAndSettle();
+    expect(find.text('Gym'), findsOneWidget);
+  });
+  for (final stale in [false, true]) {
+    testWidgets(
+      'empty home requests confirmation only for stale drafts: $stale',
+      (tester) async {
+        final p = TrainingProgram(
+          name: 'My week',
+          start: DateTime(2030, 1, 7),
+          slots: ProgramSplits.slots([1, 3, 5], 'fullBody'),
+        );
+        programs.drafts['plan:new'] = {
+          'program': p.toJson(),
+          'sports': ['strength'],
+          'available': [1, 3, 5],
+          'step': 0,
+          'revision': stale ? 'old' : 'current',
+        };
+        await plans.load();
+        await mount(tester, const PlanHomeScreen());
+        expect(find.text('Neu beginnen'), findsOneWidget);
+        await tester.tap(find.text('Plan fortsetzen'));
+        await tester.pumpAndSettle();
+        expect(find.byType(AlertDialog), stale ? findsOneWidget : findsNothing);
+        expect(
+          find.byType(TrainingPlanSetupScreen),
+          stale ? findsNothing : findsOneWidget,
+        );
+        expect(programs.drafts['plan:new'], isNotNull);
+      },
+    );
+  }
+
+  testWidgets(
+    'calendar arrows jump to a future week and back across a year boundary',
+    (tester) async {
+      final date = DateTime(2030, 12, 30);
+      final plan = TrainingProgram(
+        name: 'Mix',
+        start: date,
+        slots: [ProgramSlot(weekday: 1, label: 'upper')],
+      );
+      programs.saved.add(plan);
+      programs.selected = plan.id;
+      await plans.load();
+      await mount(tester, TrainingPlanScreen(initialDate: date));
+      DateTime displayed() =>
+          tester.widget<PlanWeekView>(find.byType(PlanWeekView).first).date;
+      expect(displayed(), date);
+      final nextPosition = tester.getCenter(find.byTooltip('Nächste Woche'));
+      await tester.tapAt(nextPosition);
+      await tester.pumpAndSettle();
+      expect(displayed(), DateTime(2031, 1, 6));
+      await tester.tapAt(nextPosition);
+      await tester.pumpAndSettle();
+      expect(displayed(), DateTime(2031, 1, 13));
+      await tester.tap(find.byTooltip('Vorherige Woche'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Vorherige Woche'));
+      await tester.pumpAndSettle();
+      expect(displayed(), date);
+      expect(find.byTooltip('Plan anpassen'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'the expired schedule offers a follow-up before the first calendar week',
+    (tester) async {
+      final plan = TrainingProgram(
+        name: 'Früher',
+        start: DateTime(2020),
+        endDate: DateTime(2020, 2),
+        runningDays: [2],
+      );
+      programs.saved.add(plan);
+      programs.selected = plan.id;
+      await plans.load();
+      await mount(tester, const TrainingPlanScreen(), width: 320, scale: 1.5);
+      expect(find.text('Nächste Wochen planen'), findsOneWidget);
+      expect(
+        tester
+            .widget<IconButton>(
+              find.ancestor(
+                of: find.byTooltip('Nächste Woche'),
+                matching: find.byType(IconButton),
+              ),
+            )
+            .onPressed,
+        isNull,
+      );
+    },
+  );
+
+  testWidgets('home opens the calendar tab on the selected date', (
+    tester,
+  ) async {
+    await mount(tester, const MainNavigation());
+    final home = tester.widget<PlanHomeScreen>(find.byType(PlanHomeScreen));
+    final date = DateTime(2030, 3, 17);
+    home.onOpenCalendar!(date);
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<NavigationBar>(find.byType(NavigationBar)).selectedIndex,
+      1,
+    );
+    expect(
+      tester
+          .widget<TrainingPlanScreen>(find.byType(TrainingPlanScreen))
+          .initialDate,
+      date,
+    );
+  });
 }

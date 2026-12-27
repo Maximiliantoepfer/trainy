@@ -16,8 +16,8 @@ import '../providers/cloud_sync_provider.dart';
 import '../widgets/active_workout_banner.dart';
 import '../widgets/exercise_editor_sheet.dart';
 import '../widgets/exercise_library_filter_sheet.dart';
-import '../widgets/app_bar_title.dart';
-import '../widgets/screen_info_dialog.dart';
+import '../widgets/page_heading.dart';
+import '../l10n/planning_l10n.dart';
 import '../widgets/tap_scale.dart';
 import '../utils/goal_utils.dart';
 import '../utils/utils.dart';
@@ -288,31 +288,26 @@ class _ExerciseScreenState extends State<ExerciseScreen>
     final isActive = context.watch<ActiveWorkoutProvider>().isActive;
 
     return Scaffold(
-      appBar: AppBar(
-        automaticallyImplyLeading: !widget.embedded,
-        title: widget.embedded ? null : AppBarTitle(context.l10n.exercises),
-        toolbarHeight: widget.embedded ? 44 : null,
-        actions: [
-          if (provider.openDuplicates.isNotEmpty)
-            IconButton(
-              icon: const Icon(Icons.copy_all_outlined, size: 20),
-              onPressed: () => _reviewDuplicates(context),
-              tooltip: context.l10n.reviewDuplicates,
-            ),
-          IconButton(
-            icon: const Icon(Icons.info_outline_rounded, size: 20),
-            onPressed:
-                () => showScreenInfoDialog(
-                  context,
-                  title: context.l10n.exercises,
-                  description: context.l10n.exerciseDescription,
+      appBar:
+          widget.embedded
+              ? null
+              : AppBar(
+                title: PageHeading(
+                  context.l10n.exercises,
+                  help: context.l10n.exerciseDescription,
                 ),
-            tooltip: context.l10n.info,
-          ),
-        ],
-      ),
+              ),
       body: Column(
         children: [
+          if (provider.openDuplicates.isNotEmpty)
+            Align(
+              alignment: AlignmentDirectional.centerEnd,
+              child: TextButton.icon(
+                icon: const Icon(Icons.copy_all_outlined),
+                onPressed: () => _reviewDuplicates(context),
+                label: Text(context.l10n.reviewDuplicates),
+              ),
+            ),
           if (provider.duplicateError != null)
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -350,6 +345,7 @@ class _ExerciseScreenState extends State<ExerciseScreen>
                       suffixIcon:
                           _catalogQuery.text.isNotEmpty
                               ? IconButton(
+                                tooltip: context.planning('clearSearch'),
                                 icon: Icon(
                                   Icons.close_rounded,
                                   color: scheme.onSurfaceVariant,
@@ -402,25 +398,44 @@ class _ExerciseScreenState extends State<ExerciseScreen>
                 child: Text(context.l10n.retry),
               ),
             ),
-          if (context.read<CardioProvider?>() != null)
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 20),
-              child: Row(
-                children: [
-                  ChoiceChip(
-                    label: Text(context.plan('all')),
-                    selected: !_runningOnly,
-                    onSelected: (_) => setState(() => _runningOnly = false),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 20),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Wrap(
+                    spacing: 6,
+                    children: [
+                      if (context.read<CardioProvider?>() != null)
+                        for (final onlyRuns in [false, true])
+                          ChoiceChip(
+                            showCheckmark: false,
+                            label: Text(
+                              context.plan(onlyRuns ? 'running' : 'all'),
+                            ),
+                            selected: _runningOnly == onlyRuns,
+                            onSelected:
+                                (_) => setState(() => _runningOnly = onlyRuns),
+                          ),
+                    ],
                   ),
-                  const SizedBox(width: 8),
-                  ChoiceChip(
-                    label: Text(context.plan('running')),
-                    selected: _runningOnly,
-                    onSelected: (_) => setState(() => _runningOnly = true),
+                ),
+                if (MediaQuery.sizeOf(context).width < 380 ||
+                    MediaQuery.textScalerOf(context).scale(14) > 16)
+                  IconButton.filledTonal(
+                    tooltip: context.l10n.newExercise,
+                    icon: const Icon(Icons.add_rounded),
+                    onPressed: () => _openEditor(context),
+                  )
+                else
+                  TextButton.icon(
+                    icon: const Icon(Icons.add_rounded),
+                    onPressed: () => _openEditor(context),
+                    label: Text(context.l10n.newExercise),
                   ),
-                ],
-              ),
+              ],
             ),
+          ),
           if (catalog.isLoaded) ...[
             if (_catalogQuery.activeFilterCount > 0)
               Padding(
@@ -447,20 +462,25 @@ class _ExerciseScreenState extends State<ExerciseScreen>
                       onReset: _resetLibraryFilters,
                     )
                     : ListView.separated(
-                      padding: const EdgeInsets.fromLTRB(20, 8, 20, 100),
+                      padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
                       itemCount: libraryItems.length + runningBlocks.length,
                       separatorBuilder: (_, __) => const SizedBox(height: 8),
                       itemBuilder: (_, i) {
                         if (i < runningBlocks.length) {
                           final code = runningBlocks[i];
-                          return Card(
-                            child: ListTile(
-                              leading: const Icon(Icons.directions_run),
-                              title: Text(context.cardio(code)),
-                              subtitle: Text(context.plan('runningBlocks')),
-                              trailing: const Icon(Icons.chevron_right),
-                              onTap: () => _addRunningBlock(code),
+                          return _ExerciseRow(
+                            onTap: () => _addRunningBlock(code),
+                            cover: const Icon(
+                              Icons.directions_run_rounded,
+                              size: 30,
                             ),
+                            title: context.cardio(code),
+                            details: [
+                              Text(
+                                context.plan('runningBlocks'),
+                                style: Theme.of(context).textTheme.bodySmall,
+                              ),
+                            ],
                           );
                         }
                         final item = libraryItems[i - runningBlocks.length];
@@ -497,11 +517,6 @@ class _ExerciseScreenState extends State<ExerciseScreen>
                     ),
           ),
         ],
-      ),
-      floatingActionButton: FloatingActionButton.extended(
-        onPressed: () => _openEditor(context),
-        icon: const Icon(Icons.add_rounded),
-        label: Text(context.l10n.newExercise),
       ),
     );
   }
@@ -733,70 +748,106 @@ class _ExerciseTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     return TapScale(
-      child: Card(
-        child: InkWell(
-          onTap: onTap,
-          onLongPress: onLongPress,
-          borderRadius: BorderRadius.circular(16),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-            child: Row(
-              children: [
-                if (exercise.catalogId != null ||
-                    exercise.imagePaths.isNotEmpty) ...[
-                  _ExerciseCover(exercise: exercise),
-                  const SizedBox(width: 12),
-                ],
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        displayExerciseName(context, exercise),
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: Theme.of(context).textTheme.titleMedium,
-                      ),
-                      const SizedBox(height: 6),
-                      Wrap(
-                        spacing: 6,
-                        runSpacing: 6,
-                        children: [
-                          _OriginLabel(isCatalog: exercise.catalogId != null),
-                          for (final goal in exercise.goalCodes.take(2))
-                            goalBadge(context, goal, scheme),
-                        ],
-                      ),
-                      if (tags.isNotEmpty) ...[
-                        const SizedBox(height: 4),
-                        Text(
-                          tags.join(' · '),
-                          style: Theme.of(context).textTheme.bodySmall,
-                        ),
-                      ],
-                      if (aliasHint != null) ...[
-                        const SizedBox(height: 2),
-                        Text(
-                          context.l10n.formerName(aliasHint!),
-                          style: Theme.of(
-                            context,
-                          ).textTheme.bodySmall?.copyWith(
-                            fontStyle: FontStyle.italic,
-                            color: scheme.onSurfaceVariant.withValues(
-                              alpha: 0.6,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ],
+      child: _ExerciseRow(
+        onTap: onTap,
+        onLongPress: onLongPress,
+        cover: _ExerciseCover(exercise: exercise),
+        title: displayExerciseName(context, exercise),
+        details: [
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              _OriginLabel(isCatalog: exercise.catalogId != null),
+              for (final goal in exercise.goalCodes.take(2))
+                goalBadge(context, goal, scheme),
+            ],
+          ),
+          if (tags.isNotEmpty) ...[
+            const SizedBox(height: 4),
+            Text(
+              tags.join(' · '),
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+          ],
+          if (aliasHint != null) ...[
+            const SizedBox(height: 2),
+            Text(
+              context.l10n.formerName(aliasHint!),
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                fontStyle: FontStyle.italic,
+                color: scheme.onSurfaceVariant.withValues(alpha: 0.6),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _ExerciseRow extends StatelessWidget {
+  const _ExerciseRow({
+    required this.onTap,
+    this.onLongPress,
+    required this.cover,
+    required this.title,
+    required this.details,
+  });
+
+  final VoidCallback onTap;
+  final VoidCallback? onLongPress;
+  final Widget cover;
+  final String title;
+  final List<Widget> details;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final size = MediaQuery.sizeOf(context).width < 360 ? 56.0 : 68.0;
+    return Card(
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        onLongPress: onLongPress,
+        child: Padding(
+          padding: const EdgeInsets.all(12),
+          child: Row(
+            children: [
+              ClipRRect(
+                borderRadius: BorderRadius.circular(14),
+                child: ColoredBox(
+                  color: scheme.primary.withValues(alpha: .09),
+                  child: SizedBox.square(
+                    dimension: size,
+                    child: IconTheme(
+                      data: IconThemeData(color: scheme.primary, size: 28),
+                      child: ExcludeSemantics(child: cover),
+                    ),
                   ),
                 ),
-                Icon(
-                  Icons.chevron_right_rounded,
-                  color: scheme.onSurfaceVariant.withValues(alpha: 0.4),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      title,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.titleMedium,
+                    ),
+                    const SizedBox(height: 4),
+                    ...details,
+                  ],
                 ),
-              ],
-            ),
+              ),
+              const SizedBox(width: 4),
+              Icon(Icons.chevron_right_rounded, color: scheme.onSurfaceVariant),
+            ],
           ),
         ),
       ),
@@ -814,7 +865,6 @@ class _ExerciseCover extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final definition = CatalogRepository.instance.byId(exercise.catalogId);
-    final borderRadius = BorderRadius.circular(10);
     Widget child;
     if (definition != null) {
       child = Image.asset(
@@ -829,7 +879,12 @@ class _ExerciseCover extends StatelessWidget {
         ),
         builder: (context, snapshot) {
           if (snapshot.hasData) {
-            return Image.file(snapshot.data!, fit: BoxFit.cover);
+            return Image.file(
+              snapshot.data!,
+              fit: BoxFit.cover,
+              errorBuilder:
+                  (_, __, ___) => const Icon(Icons.fitness_center_rounded),
+            );
           }
           return const Center(child: Icon(Icons.image_outlined));
         },
@@ -837,10 +892,7 @@ class _ExerciseCover extends StatelessWidget {
     } else {
       child = const Icon(Icons.fitness_center_rounded);
     }
-    return ClipRRect(
-      borderRadius: borderRadius,
-      child: SizedBox(width: 56, height: 56, child: child),
-    );
+    return child;
   }
 }
 
@@ -875,68 +927,36 @@ class _CatalogExerciseTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    return Card(
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: onTap,
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(minHeight: 104),
-          child: Row(
-            children: [
-              SizedBox(
-                width: 104,
-                height: 104,
-                child: Image.asset(
-                  item.definition.imageAssetPath,
-                  fit: BoxFit.cover,
-                  errorBuilder:
-                      (_, __, ___) => const Center(
-                        child: Icon(Icons.fitness_center_rounded),
-                      ),
-                ),
-              ),
-              Expanded(
-                child: Padding(
-                  padding: const EdgeInsets.all(12),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        item.content.name,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: Theme.of(context).textTheme.titleMedium,
-                      ),
-                      const SizedBox(height: 5),
-                      Text(
-                        item.content.description,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: Theme.of(context).textTheme.bodySmall,
-                      ),
-                      const SizedBox(height: 6),
-                      Wrap(
-                        spacing: 6,
-                        runSpacing: 4,
-                        children: [
-                          const _OriginLabel(isCatalog: true),
-                          for (final goal in item.definition.goalCodes.take(2))
-                            goalBadge(context, goal, scheme),
-                        ],
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-              const Padding(
-                padding: EdgeInsets.all(12),
-                child: Icon(Icons.chevron_right_rounded),
-              ),
-            ],
-          ),
-        ),
+    return _ExerciseRow(
+      onTap: onTap,
+      cover: Image.asset(
+        item.definition.imageAssetPath,
+        fit: BoxFit.cover,
+        errorBuilder: (_, __, ___) => const Icon(Icons.fitness_center_rounded),
       ),
+      title: item.content.name,
+      details: [
+        if (item.content.description.isNotEmpty) ...[
+          Text(
+            item.content.description,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: Theme.of(
+              context,
+            ).textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+          ),
+          const SizedBox(height: 5),
+        ],
+        Wrap(
+          spacing: 6,
+          runSpacing: 4,
+          children: [
+            const _OriginLabel(isCatalog: true),
+            for (final goal in item.definition.goalCodes.take(2))
+              goalBadge(context, goal, scheme),
+          ],
+        ),
+      ],
     );
   }
 }

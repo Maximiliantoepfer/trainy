@@ -6,6 +6,108 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 class CardioEngineTest {
+    @Test fun queuedSpeechExpiresOnPauseMuteAndTimeout() {
+        val e = engine(listOf(step("run", 120.0)), indoor = true)
+        e.tick(0.0); e.tick(60.0)
+        val half = e.state.getJSONObject("audioEvent")
+        assertTrue(e.canSpeak(half))
+        e.pause()
+        assertFalse(e.canSpeak(half))
+        val paused = e.state.getJSONObject("audioEvent")
+        assertTrue(e.canSpeak(paused))
+        e.resume()
+        assertFalse(e.canSpeak(paused))
+        val resume = e.state.getJSONObject("audioEvent")
+        e.state.put("audioEnabled", false)
+        assertFalse(e.canSpeak(resume))
+        e.state.put("audioEnabled", true)
+        e.tick(70.0); e.tick(80.0)
+        assertFalse(e.canSpeak(resume))
+    }
+    @Test fun oneStationaryFixThenTunnelDoesNotPauseOrCoach() {
+        val cues = mutableListOf<String>()
+        val e = engine(listOf(step("run", 120.0)), cues = cues)
+        e.tick(0.0)
+        assertEquals("gpsWaiting", e.state.getString("gps"))
+        e.location(52.0, 13.0, 3.0, 0.0, 0.0, 0)
+        for (t in 1..12) e.tick(t.toDouble())
+        assertEquals("active", e.state.getString("status"))
+        assertEquals("gpsLost", e.state.getString("gps"))
+        assertFalse(e.state.has("speed"))
+        assertEquals(listOf("gpsLost"), cues)
+        e.location(52.0, 13.0, 3.0, 0.0, 13.0, 13000)
+        e.tick(13.0)
+        assertEquals("active", e.state.getString("status"))
+    }
+
+    @Test fun waitForGpsIsOptInAndNeverConsumesTheCountdownWhileWaiting() {
+        val cues = mutableListOf<String>()
+        val e = engine(listOf(step("run", 120.0)), cues = cues)
+        e.state.put("waitForGps", true).put("countdown", 3.0)
+        e.tick(0.0); e.tick(20.0)
+        assertEquals(3.0, e.state.getDouble("countdown"), .001)
+        assertEquals(0.0, e.state.getDouble("activeSeconds"), .001)
+        e.location(52.0, 13.0, 3.0, 0.0, 22.0, 22000)
+        e.tick(22.0); e.tick(25.0)
+        assertEquals(listOf("start run"), cues)
+        assertEquals(0.0, e.state.getDouble("activeSeconds"), .001)
+    }
+
+    @Test fun routeSpokenRemainderMatchesDisplayAndSkipsZero() {
+        for (distance in listOf(2600.0, 4000.0)) {
+            val cues = mutableListOf<String>()
+            val e = engine(listOf(step("warm", 100.0), step("Locker", 2000.0, "distance")
+                .put("routeTotalMeters", 4000.0).put("startCue", "Estimated 2 km")), indoor = true, cues = cues)
+            e.state.put("locale", "de-DE").put("stepMeters", distance).put("distanceMeters", distance)
+            e.tick(0.0); e.tick(85.0)
+            assertEquals(listOf("Danach Locker bis 4 km."), cues)
+            cues.clear()
+            e.tick(100.0)
+            if (distance == 4000.0) {
+                assertEquals(listOf("goalReached"), cues)
+                assertTrue(e.state.getBoolean("goalReached"))
+            } else {
+                assertEquals(1400.0, e.state.getDouble("stepTargetAmount"), .001)
+                assertEquals(listOf("Locker. Noch 1,4 km."), cues)
+                e.state.put("stepMeters", 700.0).put("distanceMeters", 3300.0)
+                e.tick(101.0)
+                assertEquals("half. Locker. Noch 0,7 km.", cues.last())
+            }
+        }
+    }
+
+    @Test fun skippedStepsNeverQueueExpiredInstructions() {
+        val cues = mutableListOf<String>()
+        val e = engine(listOf(step("a", 5.0), step("b", 5.0), step("c", 30.0)), indoor = true, cues = cues)
+        e.state.put("countdown", 3.0)
+        e.tick(0.0); e.tick(16.0)
+        assertEquals(listOf("start c"), cues)
+        assertEquals(2, e.state.getJSONArray("results").length())
+    }
+
+    @Test fun earlyFinishIsExplicitEvenAtZeroOrExactlyBetweenSteps() {
+        for (t in listOf(0.0, 5.0, 9.9, 10.0, 11.0)) {
+            val e = engine(listOf(step("a", 5.0), step("b", 5.0)), indoor = true)
+            e.tick(0.0); e.tick(t); e.finish()
+            assertEquals(t < 10, e.state.getBoolean("finishedEarly"))
+            if (t == 5.0) {
+                assertEquals(1, e.state.getJSONArray("results").length())
+                assertFalse(e.state.getJSONArray("results").getJSONObject(0).getBoolean("partial"))
+            }
+        }
+    }
+
+    @Test fun extraRunningNeverImprovesPlannedCoverage() {
+        val e = engine(listOf(step("run", 1200.0)))
+        e.tick(0.0)
+        for (t in 1..1800) {
+            if (t >= 240) e.location(52.0, 13.0, 3.0, 2.0, t.toDouble(), t * 1000L)
+            e.tick(t.toDouble())
+        }
+        e.finish()
+        assertEquals(960.0, e.state.getDouble("plannedGpsCoveredSeconds"), .001)
+        assertEquals(1560.0, e.state.getDouble("gpsCoveredSeconds"), .001)
+    }
     @Test fun measurementContractReplayV2() {
         val cases = JSONObject(java.io.File("../../test/fixtures/gps_measurement_v2.json").readText()).getJSONArray("cases")
         for (i in 0 until cases.length()) {

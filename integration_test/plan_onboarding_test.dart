@@ -1,4 +1,5 @@
 import 'package:trainy/screens/strength_profile_screen.dart';
+import 'package:trainy/screens/training_plan_screen.dart';
 import 'package:trainy/services/catalog_repository.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -25,11 +26,53 @@ import 'package:trainy/repositories/training_profile_repository.dart';
 import 'package:trainy/services/data_lifecycle_coordinator.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:trainy/models/cardio.dart';
+import 'package:trainy/models/training_program.dart';
 import 'package:trainy/models/running_preferences.dart';
 import 'package:trainy/services/cardio_training.dart';
 import 'package:trainy/services/cardio_health_service.dart';
 import 'package:trainy/widgets/running_recommendation_card.dart';
 import 'package:trainy/widgets/running_forecast_view.dart';
+
+AthleteRunningProfile _runningProfile([String goal = 'runFaster']) =>
+    AthleteRunningProfile(
+      referenceSeconds: 2700,
+      continuousMinutes: 45,
+      recentRunsPerWeek: 3,
+      level: RunningLevel.beginner,
+      experienceMonths: 2,
+      referenceKind: 'normal',
+      setupVersion: 1,
+      weekdays: const [2, 4, 6],
+      confirmedAnswers: const {
+        'goal',
+        'complaints',
+        'weeklyMinutes',
+        'desiredDays',
+        'availableDays',
+        'minutesPerSession',
+        'hardTrainingDays',
+        'routePreference',
+        'walkBreaks',
+        'audio',
+        'level',
+        'experience',
+        'continuous',
+        'frequency',
+        'volume',
+        'reference',
+        'referenceKind',
+      },
+      planning: RunningPreferences(
+        goal: goal,
+        complaints: 'none',
+        desiredDays: 3,
+        minutesPerSession: 60,
+        hardTrainingDays: [5],
+        routePreference: 'time',
+        walkBreaks: true,
+        audio: true,
+      ),
+    );
 
 /// Real Android SQLite + complete local running setup. Android integration targets
 /// build as com.example.trainy.integration, separately from the installed app.
@@ -45,45 +88,7 @@ void main() {
       final repo = CardioRepository(database: DatabaseService(database: db));
       final provider = CardioProvider(repository: repo);
       final now = DateTime.now();
-      final profile = AthleteRunningProfile(
-        referenceSeconds: 2700,
-        continuousMinutes: 45,
-        recentRunsPerWeek: 3,
-        level: RunningLevel.beginner,
-        experienceMonths: 2,
-        referenceKind: 'normal',
-        setupVersion: 1,
-        weekdays: const [2, 4, 6],
-        confirmedAnswers: const {
-          'goal',
-          'complaints',
-          'weeklyMinutes',
-          'desiredDays',
-          'availableDays',
-          'minutesPerSession',
-          'hardTrainingDays',
-          'routePreference',
-          'walkBreaks',
-          'audio',
-          'level',
-          'experience',
-          'continuous',
-          'frequency',
-          'volume',
-          'reference',
-          'referenceKind',
-        },
-        planning: const RunningPreferences(
-          goal: 'runFaster',
-          complaints: 'none',
-          desiredDays: 3,
-          minutesPerSession: 60,
-          hardTrainingDays: [5],
-          routePreference: 'time',
-          walkBreaks: true,
-          audio: true,
-        ),
-      );
+      final profile = _runningProfile();
       try {
         await repo.saveProfile(profile);
         final plan = RunningPlanGenerator().generate(
@@ -265,44 +270,14 @@ void main() {
         await next();
         await choose('Anfänger');
         await next();
-        await choose('Weniger als 6 Monate');
-        await next();
         await tester.enterText(
           find.byKey(const ValueKey('running-continuous')),
           '45',
         );
         await next();
         await choose('2');
-        await next();
-        await choose('Weiß ich nicht');
-        await next();
-        await next(); // optional longest run, one question
-        await choose('3');
-        await next();
-        await next(); // available days
-        await tester.enterText(
-          find.byKey(const ValueKey('minutesPerSession')),
-          '45',
-        );
-        await next();
-        await choose('Nein');
-        await next();
-        await next(); // other training
-        await tester.enterText(
-          find.byKey(const ValueKey('running-time')),
-          '45',
-        );
-        await next();
-        await choose('Normaler Trainingslauf');
-        await next();
-        await next();
-        await next();
-        await next(); // pulse source
-        await choose('Karvonen-Schätzung');
-        await next();
-        await next(); // optional favorite routes; no walk-break/audio questions
-        await tester.tap(find.text('Profil bestätigen'));
-        await tester.pumpAndSettle();
+        await next(); // weekly volume may be unknown
+        await next(); // review, optional pulse and route details stay closed
         expect(find.byType(CardioProfileScreen), findsNothing);
         expect(find.byType(TrainingPlanSetupScreen), findsOneWidget);
         await tester.tap(find.text('Weiter'));
@@ -316,9 +291,9 @@ void main() {
         expect(find.byType(TrainingPlanSetupScreen), findsNothing);
         expect(find.text('Offline 5 km'), findsOneWidget);
         expect(plans.active?.name, 'Offline 5 km');
-        expect((await cardio.repository.profile()).referenceSeconds, 2700);
-        expect((await cardio.repository.profile()).setupVersion, 3);
-        expect((await cardio.repository.profile()).canRunFiveKm, true);
+        expect((await cardio.repository.profile()).referenceSeconds, isNull);
+        expect((await cardio.repository.profile()).setupVersion, 4);
+        expect((await cardio.repository.profile()).continuousMinutes, 45);
         expect((await cardio.repository.occurrences()).length, greaterThan(15));
         expect(await db.rawQuery('PRAGMA foreign_key_check'), isEmpty);
         expect(tester.takeException(), isNull);
@@ -333,7 +308,7 @@ void main() {
     },
   );
   testWidgets(
-    'strength proposal activates complete workouts and running is explicitly deferred',
+    'strength-only setup activates complete workouts without running prompts',
     (tester) async {
       final db = await AppDatabase.instance.openIsolated(inMemoryDatabasePath);
       final database = DatabaseService(database: db);
@@ -382,7 +357,6 @@ void main() {
 
         await tap('Trainingsplan erstellen');
         await tap('Kraft');
-        await tap('Laufen');
         await tap('Weiter');
         expect(find.byType(StrengthProfileScreen), findsOneWidget);
         await tap('Anfänger');
@@ -393,19 +367,10 @@ void main() {
         await tap('Weiter');
         await tap('Profil bestätigen');
         expect((await repo.userProfile()).strengthSetupVersion, 2);
-        await tap('Weiter');
-        await tap('60 min');
-        await tap('Weiter');
+        expect(find.byType(CardioProfileScreen), findsNothing);
+        expect(find.text('Dein Kraftplan ist vorbereitet.'), findsNothing);
         await tap('Weiter');
         expect(find.byType(CardioProfileScreen), findsNothing);
-        for (var i = 0; i < 3; i++) {
-          await tap('Workout prüfen');
-          await tap('Workout bestätigen');
-        }
-        await tap('Weiter');
-        expect(find.text('Dein Kraftplan ist vorbereitet.'), findsOneWidget);
-        expect(find.byType(CardioProfileScreen), findsNothing);
-        await tap('Jetzt ohne Laufen fortfahren');
         await tester.enterText(
           find.byType(TextFormField).first,
           'Kraft komplett',
@@ -430,6 +395,103 @@ void main() {
           ).setupsForWorkout(slot.workoutId!);
           expect(setups.single.exerciseCount, greaterThan(2));
         }
+        // Exercise the real editor, then read the launchable workout through
+        // a new repository. The title alone was already correct in v7.
+        final original = plans.active!;
+        final slot = original.currentSlots.first;
+        final storage = WorkoutPlanningRepository(database: database);
+        final before = (await storage.setupsForWorkout(slot.workoutId!)).single;
+        final home = tester.element(find.byType(PlanHomeScreen));
+        final edit = openPlanSetup(home, plan: original, section: 'strength');
+        for (
+          var i = 0;
+          i < 100 && find.text('Geprüft · öffnen').evaluate().isEmpty;
+          i++
+        ) {
+          await tester.pump(const Duration(milliseconds: 100));
+        }
+        await tester.pumpAndSettle();
+        await tap('Geprüft · öffnen');
+        await tap('Entfernen');
+        await tap('Workout bestätigen');
+        await tap('Weiter');
+        await tap('Änderungen übernehmen');
+        for (
+          var i = 0;
+          i < 150 && find.byType(TrainingPlanSetupScreen).evaluate().isNotEmpty;
+          i++
+        ) {
+          await tester.pump(const Duration(milliseconds: 100));
+        }
+        await tester.pumpAndSettle();
+        expect(find.byType(TrainingPlanSetupScreen), findsNothing);
+        await edit;
+        final cold = TrainingProgramRepository(database: database);
+        final revised = (await cold.plans()).singleWhere(
+          (p) => p.id == original.id,
+        );
+        final entries = await cold.entries(
+          revised,
+          original.start,
+          original.start.add(const Duration(days: 7)),
+        );
+        final launch = entries.firstWhere((e) => e.slotId == slot.id);
+        final after =
+            (await storage.setupsForWorkout(launch.workoutId!)).single;
+        expect(after.exerciseCount, before.exerciseCount - 1);
+        expect(await cold.draft('plan:${original.id}:strength'), isNull);
+        expect(await cold.activeId(), original.id);
+
+        // Add running to the edited plan. Reuse an existing running profile
+        // without repeating its questions or regenerating the strength side.
+        await cardio.repository.saveProfile(_runningProfile('runFurther'));
+        await cardio.load();
+        await tester.pumpAndSettle();
+        final addition = openPlanSetup(home, plan: revised, section: 'running');
+        for (
+          var i = 0;
+          i < 120 && find.byType(TrainingPlanSetupScreen).evaluate().isEmpty;
+          i++
+        ) {
+          await tester.pump(const Duration(milliseconds: 100));
+        }
+        await tester.pumpAndSettle();
+        expect(find.byType(CardioProfileScreen), findsNothing);
+        expect(find.byType(StrengthProfileScreen), findsNothing);
+        await tap('Weiter');
+        await tap('Änderungen übernehmen');
+        for (
+          var i = 0;
+          i < 150 && find.byType(TrainingPlanSetupScreen).evaluate().isNotEmpty;
+          i++
+        ) {
+          await tester.pump(const Duration(milliseconds: 100));
+        }
+        await tester.pumpAndSettle();
+        expect(find.byType(TrainingPlanSetupScreen), findsNothing);
+        await addition;
+        final mixed = (await cold.plans()).singleWhere(
+          (p) => p.id == original.id,
+        );
+        expect(mixed.runningGoal, 'runFurther');
+        expect(mixed.runningDays, [2, 4, 6]);
+        expect(
+          mixed.currentSlots.map((s) => s.workoutId),
+          revised.currentSlots.map((s) => s.workoutId),
+        );
+        final upcoming = await cold.entries(
+          mixed,
+          original.start,
+          original.start.add(const Duration(days: 14)),
+        );
+        expect(upcoming.where((e) => e.cardio != null), isNotEmpty);
+        final lift = upcoming.firstWhere((e) => e.slotId == slot.id);
+        expect(
+          (await storage.setupsForWorkout(
+            lift.workoutId!,
+          )).single.exerciseCount,
+          after.exerciseCount,
+        );
         expect(await db.rawQuery('PRAGMA foreign_key_check'), isEmpty);
         expect(tester.takeException(), isNull);
       } finally {
@@ -439,6 +501,150 @@ void main() {
         workouts.dispose();
         active.dispose();
         profiles.dispose();
+        await db.close();
+      }
+    },
+  );
+
+  testWidgets(
+    'restart with only one carried run, resume draft and edit without automatic questions',
+    (tester) async {
+      final db = await AppDatabase.instance.openIsolated(inMemoryDatabasePath);
+      final database = DatabaseService(database: db);
+      final repo = TrainingProgramRepository(database: database);
+      final cardio = CardioProvider(
+        repository: CardioRepository(database: database),
+      );
+      final plans = TrainingProgramProvider(repository: repo);
+      final workouts = WorkoutProvider(
+        repository: WorkoutPlanningRepository(database: database),
+      );
+      final active = ActiveWorkoutProvider();
+      final profiles = TrainingProfileProvider(
+        store: TrainingProfileRepository(database: database),
+      );
+      final now = DateTime.now();
+      final date = DateTime(now.year, now.month, now.day + 9);
+      final plan = TrainingProgram(
+        name: 'Original',
+        start: date,
+        runningDays: [date.weekday],
+      );
+      const runName = 'Mein Testlauf';
+      try {
+        await repo.save(
+          plan,
+          manualRunning: true,
+          running: RunningPlanProposal(
+            id: plan.id,
+            request: RunningPlanRequest(startDate: date, targetMeters: 5000),
+            baseWeeks: 0,
+            warnings: [],
+            occurrences: [
+              ScheduledCardioWorkout(
+                id: 'source',
+                planId: plan.id,
+                date: date,
+                locked: true,
+                workout: CardioWorkout(name: runName, steps: [CardioStep()]),
+              ),
+            ],
+          ),
+        );
+        await plans.load();
+        await cardio.load();
+        await tester.pumpWidget(
+          MultiProvider(
+            providers: [
+              ChangeNotifierProvider.value(value: plans),
+              ChangeNotifierProvider.value(value: cardio),
+              ChangeNotifierProvider.value(value: workouts),
+              ChangeNotifierProvider.value(value: active),
+              ChangeNotifierProvider.value(value: profiles),
+              ChangeNotifierProvider(create: (_) => ProgressProvider()),
+            ],
+            child: MaterialApp(
+              locale: const Locale('de'),
+              supportedLocales: AppLocalizations.supportedLocales,
+              localizationsDelegates: AppLocalizations.localizationsDelegates,
+              home: const Scaffold(body: Text('Test home')),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final home = tester.element(find.text('Test home'));
+        Future<void> tap(String text) async {
+          final finder = find.text(text);
+          for (var i = 0; i < 60 && finder.evaluate().isEmpty; i++) {
+            await tester.pump(const Duration(milliseconds: 100));
+          }
+          expect(finder, findsWidgets, reason: text);
+          await tester.ensureVisible(finder.last);
+          await tester.pumpAndSettle();
+          await tester.tap(finder.last);
+          await tester.pumpAndSettle();
+        }
+
+        final first = openPlanSetup(home);
+        await tap('Laufen');
+        await tap('Selbst planen');
+        await tap(runName);
+        await tap('Weiter');
+        expect(find.byType(CardioProfileScreen), findsNothing);
+        expect(find.text(runName), findsOneWidget);
+        await tester.tap(find.byIcon(Icons.save_outlined));
+        await tester.pumpAndSettle();
+        await first.timeout(const Duration(seconds: 15));
+        expect(await repo.activeId(), plan.id);
+        final resumed = openPlanSetup(home);
+        await tap('Entwurf fortsetzen');
+        await tap('Weiter');
+        expect(find.text('Einzelne Läufe'), findsOneWidget);
+        await tester.tap(find.textContaining('Nächste Einheit'));
+        await tester.pumpAndSettle();
+        expect(find.text('Zur ersten Woche'), findsOneWidget);
+        expect(find.textContaining('Nächste Einheit'), findsNothing);
+        await tap('Plan verwenden');
+        await resumed.timeout(const Duration(seconds: 15));
+        final saved = plans.active!;
+        expect(saved.id, isNot(plan.id));
+        expect(saved.strengthSettings['manualRunning'], true);
+        final entries = await repo.entries(
+          saved,
+          date,
+          date.add(const Duration(days: 15)),
+        );
+        expect(entries.single.name, runName);
+        expect(entries.single.date, date);
+        final edit = openPlanSetup(home, plan: saved, section: 'running');
+        await tap('Weiter');
+        expect(find.textContaining('Einzelne Läufe'), findsWidgets);
+        await tap('Änderungen übernehmen');
+        await edit.timeout(const Duration(seconds: 15));
+        expect(
+          (await repo.entries(
+            plans.active!,
+            date,
+            date.add(const Duration(days: 15)),
+          )).single.id,
+          entries.single.id,
+        );
+        expect(
+          (await repo.entries(
+            plan,
+            date,
+            date.add(const Duration(days: 15)),
+          )).single.id,
+          'source',
+        );
+        expect(tester.takeException(), isNull);
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        active.dispose();
+        workouts.dispose();
+        profiles.dispose();
+        cardio.dispose();
+        plans.dispose();
         await db.close();
       }
     },

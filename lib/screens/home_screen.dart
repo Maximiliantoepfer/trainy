@@ -7,8 +7,8 @@ import '../providers/workout_provider.dart';
 import '../providers/cloud_sync_provider.dart';
 import '../providers/progress_provider.dart';
 import '../widgets/workout_card.dart';
-import '../widgets/app_bar_title.dart';
-import '../widgets/screen_info_dialog.dart';
+import '../widgets/page_heading.dart';
+
 import 'workout_detail_screen.dart';
 import 'backdate_workout_screen.dart';
 import '../widgets/active_workout_banner.dart';
@@ -217,18 +217,8 @@ class _HomeScreenState extends State<HomeScreen>
       },
       child: Scaffold(
         appBar: AppBar(
-          title: const AppBarTitle('Trainy'),
+          title: PageHeading('Trainy', help: context.l10n.homeDescription),
           actions: [
-            IconButton(
-              icon: const Icon(Icons.info_outline_rounded, size: 20),
-              onPressed:
-                  () => showScreenInfoDialog(
-                    context,
-                    title: context.l10n.appName,
-                    description: context.l10n.homeDescription,
-                  ),
-              tooltip: context.l10n.info,
-            ),
             Padding(
               padding: const EdgeInsets.only(right: 20),
               child: Center(

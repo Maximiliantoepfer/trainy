@@ -85,14 +85,16 @@ class ProgramSlot {
   final List<String> focus;
   Set<String> get effectiveFocus =>
       focus.isEmpty ? ProgramSplits.focusFor(label) : focus.toSet();
-  bool get legHeavy =>
-      effectiveFocus.any({'legs', 'quads', 'glutes', 'calves'}.contains);
+  bool get legHeavy => effectiveFocus.any(
+    {'legs', 'quads', 'glutes', 'hamstrings', 'fullBody'}.contains,
+  );
   ProgramSlot copyWith({
     int? weekday,
     int? cycleWeek,
     String? label,
     String? workoutId,
     bool clearWorkout = false,
+    DateTime? from,
     DateTime? until,
     List<String>? focus,
   }) => ProgramSlot(
@@ -102,7 +104,7 @@ class ProgramSlot {
     workoutId: clearWorkout ? null : workoutId ?? this.workoutId,
     kind: kind,
     cycleWeek: cycleWeek ?? this.cycleWeek,
-    from: from,
+    from: from ?? this.from,
     until: until ?? this.until,
     focus: focus ?? this.focus,
   );
@@ -159,6 +161,32 @@ class TrainingProgram {
   final List<int> runningDays;
   final List<ProgramSlot> slots;
   bool get hasRunning => runningDays.isNotEmpty;
+
+  /// Plan-specific durations supersede the general profile default. A shorter
+  /// day or a shared daily limit still caps an individual run.
+  int? runningBudget(
+    AthleteRunningProfile profile,
+    int day, {
+    int? minutes,
+    int? dailyLimit,
+  }) {
+    final daily = dailyLimit ?? strengthSettings['dailyLimit'] as int?;
+    final available = profile.planning.dayMinutes[day];
+    var budget =
+        minutes ??
+        strengthSettings['runMinutes'] as int? ??
+        available ??
+        profile.planning.minutesPerSession;
+    if (budget == null) return null;
+    if (available != null && budget > available) budget = available;
+    if (daily != null && budget > daily) budget = daily;
+    return budget;
+  }
+
+  // A dated extra session and the older half of a split recurrence are
+  // calendar appointments, never additional weekly training days.
+  Iterable<ProgramSlot> get strengthSeries =>
+      slots.where((s) => s.kind == 'strength' && s.until == null);
   Set<int> get days => {...runningDays, ...currentSlots.map((s) => s.weekday)};
   Iterable<ProgramSlot> get currentSlots => slots.where(
     (s) =>

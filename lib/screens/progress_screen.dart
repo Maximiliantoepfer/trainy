@@ -20,8 +20,8 @@ import '../widgets/tap_scale.dart';
 import '../providers/exercise_provider.dart';
 import '../utils/duration_utils.dart';
 import '../providers/active_workout_provider.dart';
-import '../widgets/app_bar_title.dart';
-import '../widgets/screen_info_dialog.dart';
+import '../widgets/page_heading.dart';
+
 import '../providers/cloud_sync_provider.dart';
 import '../l10n/l10n.dart';
 import '../utils/goal_utils.dart';
@@ -85,19 +85,10 @@ class _ProgressScreenState extends State<ProgressScreen>
 
     return Scaffold(
       appBar: AppBar(
-        title: AppBarTitle(context.l10n.progress),
-        actions: [
-          IconButton(
-            icon: const Icon(Icons.info_outline_rounded, size: 20),
-            onPressed:
-                () => showScreenInfoDialog(
-                  context,
-                  title: context.l10n.progress,
-                  description: context.l10n.progressDescription,
-                ),
-            tooltip: context.l10n.info,
-          ),
-        ],
+        title: PageHeading(
+          context.l10n.progress,
+          help: context.l10n.progressDescription,
+        ),
         bottom: PreferredSize(
           preferredSize: Size.fromHeight(
             PillTabBar.heightFor(context) + (active.isActive ? 56 : 0),
@@ -158,18 +149,20 @@ class _ProgressScreenState extends State<ProgressScreen>
     return ListView(
       padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
       children: [
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(12, 12, 12, 8),
-            child: WeeklyActivityChart(
-              entries: entries,
-              additionalDurations: provider.cardioDurations,
-              title: context.l10n.activity,
-              subtitle: context.l10n.minutesPerDay,
+        if (history.isNotEmpty) ...[
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(12, 12, 12, 8),
+              child: WeeklyActivityChart(
+                entries: entries,
+                additionalDurations: provider.cardioDurations,
+                title: context.l10n.activity,
+                subtitle: context.l10n.minutesPerDay,
+              ),
             ),
           ),
-        ),
-        const SizedBox(height: 12),
+          const SizedBox(height: 12),
+        ],
         if (provider.cardioSessions.isNotEmpty)
           ListTile(
             contentPadding: EdgeInsets.zero,

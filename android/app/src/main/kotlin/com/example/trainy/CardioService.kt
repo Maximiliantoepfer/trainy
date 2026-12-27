@@ -6,31 +6,16 @@ import android.content.*
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.location.*
-import android.media.AudioAttributes
-import android.media.AudioFocusRequest
-import android.media.AudioManager
 import android.os.*
-import android.speech.tts.TextToSpeech
-import android.speech.tts.UtteranceProgressListener
 import android.util.AtomicFile
 import org.json.*
 import java.io.File
-import java.util.Locale
 
 class CardioService : Service(), LocationListener {
     private val handler = Handler(Looper.getMainLooper())
     private var engine: CardioEngine? = null
-    private var tts: TextToSpeech? = null
-    private var speechReady = false
-    private val pendingSpeech = mutableListOf<JSONObject>()
-    private var activeSpeechId: String? = null
-    private var queuedSpeech = 0
-    private val audio by lazy { getSystemService(AUDIO_SERVICE) as AudioManager }
-    private val audioAttributes = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()
-    private val audioFocus: AudioFocusRequest by lazy { AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
-        .setAudioAttributes(audioAttributes).setOnAudioFocusChangeListener { change ->
-            if (change < 0) { tts?.stop(); queuedSpeech = 0; audio.abandonAudioFocusRequest(audioFocus); engine?.state?.put("audioUnavailable", true) }
-        }.build() }
+    private var speech: CardioSpeech? = null
+    private var pendingSpeech: JSONObject? = null
     private var lastPersist = 0L
     private var wakeLock: PowerManager.WakeLock? = null
     private val locations get() = getSystemService(LOCATION_SERVICE) as LocationManager
@@ -47,31 +32,35 @@ class CardioService : Service(), LocationListener {
     override fun onCreate() {
         super.onCreate(); instance = this
         wakeLock = (getSystemService(POWER_SERVICE) as PowerManager).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "trainy:cardio").apply { acquire(12 * 60 * 60 * 1000L) }
-        tts = TextToSpeech(this) { status ->
-            if (status == TextToSpeech.SUCCESS) {
-                val locale = Locale.forLanguageTag(engine?.state?.optString("locale") ?: "en")
-                val voice = tts?.voices?.firstOrNull { !it.isNetworkConnectionRequired && it.locale.language == locale.language && !it.features.contains("notInstalled") }
-                if (voice != null) {
-                    tts?.voice = voice; speechReady = true
-                    tts?.setAudioAttributes(audioAttributes)
-                    tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                        override fun onStart(id: String?) {}
-                        override fun onDone(id: String?) { if (id == activeSpeechId) releaseSpeechFocus() }
-                        @Deprecated("Legacy callback") override fun onError(id: String?) {
-                            handler.post { engine?.state?.put("audioUnavailable", true) }
-                            if (id == activeSpeechId) releaseSpeechFocus()
-                        }
-                    })
-                    pendingSpeech.toList().forEach { deliver(it) }; pendingSpeech.clear()
-                } else engine?.state?.put("audioUnavailable", true)
-            } else engine?.state?.put("audioUnavailable", true)
+    }
+
+    private fun prepareSpeech(state: JSONObject) {
+        closeSpeech()
+        state.remove("audioUnavailable")
+        if (!state.optBoolean("audioEnabled", true)) return
+        val player = CardioSpeech(this) { state.put("audioUnavailable", true) }
+        speech = player
+        player.prepare(state.optString("locale", "en")) { ready ->
+            if (speech !== player || engine?.state !== state) return@prepare
+            val pending = pendingSpeech
+            pendingSpeech = null
+            if (!ready) state.put("audioUnavailable", true)
+            else if (pending != null) deliver(pending)
         }
     }
+
+    private fun closeSpeech() {
+        pendingSpeech = null
+        val player = speech
+        speech = null
+        player?.close()
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val manager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
-        if (Build.VERSION.SDK_INT >= 26) manager.createNotificationChannel(NotificationChannel("cardio", "Trainy", NotificationManager.IMPORTANCE_LOW))
+        manager.createNotificationChannel(NotificationChannel("cardio", "Trainy", NotificationManager.IMPORTANCE_LOW))
         val launch = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-        val builder = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(this, "cardio") else Notification.Builder(this)
+        val builder = Notification.Builder(this, "cardio")
         val raw = intent?.getStringExtra("snapshot")
         val initial = if (raw != null) JSONObject(raw) else read(this)
         if (initial == null || initial.optString("status") == "completed") { stopSelf(); return START_NOT_STICKY }
@@ -87,10 +76,12 @@ class CardioService : Service(), LocationListener {
             }
             if (data == null) { stopSelf(); return START_NOT_STICKY }
             if (raw == null) data.put("sequence", CardioSampleJournal.reconcile(samplesFile(this), data.optLong("sequence", -1)))
-            engine = CardioEngine(data, ::say); current = data; persist()
+            engine = CardioEngine(data, ::say); current = data
+            prepareSpeech(data)
+            persist()
             if (!data.optBoolean("indoor") && checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED) {
                 try { locations.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000, 0f, this) }
-                catch (_: Exception) { data.put("gps", "gpsLost") }
+                catch (_: Exception) { engine?.gpsUnavailable() }
             }
             handler.post(ticker)
         }
@@ -99,32 +90,22 @@ class CardioService : Service(), LocationListener {
     private fun say(message: String) {
         if (message.isBlank()) return
         val event = engine?.state?.optJSONObject("audioEvent") ?: return
-        if (!speechReady) {
-            if (event.optInt("priority") >= 80) pendingSpeech.clear()
-            if (pendingSpeech.size < 3) pendingSpeech.add(JSONObject(event.toString()))
-            return
+        if (speech?.ready == true) {
+            deliver(event)
+        } else if (pendingSpeech == null || event.optInt("priority") >= 80) {
+            // At most one instruction survives initialization. A pause, resume,
+            // goal or step change replaces everything that came before it.
+            pendingSpeech = event
         }
-        deliver(event)
     }
+
     private fun deliver(event: JSONObject) {
-        val state = engine?.state ?: return
-        if (event.optInt("index") != state.optInt("index") || event.optDouble("expires") < state.optDouble("elapsedSeconds")) return
-        val interrupt = event.optInt("priority") >= 80
-        // Never accumulate an audible backlog. Low-priority coaching expires if busy.
-        if (!interrupt && queuedSpeech > 0) return
-        if (queuedSpeech == 0 && audio.requestAudioFocus(audioFocus) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
-            engine?.state?.put("audioUnavailable", true); return
-        }
-        activeSpeechId = "${event.optString("id")}:${SystemClock.elapsedRealtimeNanos()}"
-        queuedSpeech = 1
-        if (tts?.speak(event.getString("text"), TextToSpeech.QUEUE_FLUSH, null, activeSpeechId) == TextToSpeech.ERROR) {
-            state.put("audioUnavailable", true); releaseSpeechFocus()
-        }
+        val e = engine ?: return
+        if (!e.canSpeak(event)) return
+        val ok = speech?.speak(event.getString("text"), event.optInt("priority") >= 80)
+        e.state.put("audioUnavailable", ok != true)
     }
-    private fun releaseSpeechFocus() { handler.post {
-        queuedSpeech = (queuedSpeech - 1).coerceAtLeast(0)
-        if (queuedSpeech == 0) audio.abandonAudioFocusRequest(audioFocus)
-    } }
+
     override fun onLocationChanged(location: Location) {
         if ((SystemClock.elapsedRealtimeNanos() - location.elapsedRealtimeNanos) / 1e9 > 5) return
         val sample = engine?.location(location.latitude, location.longitude, location.accuracy.toDouble(),
@@ -135,7 +116,7 @@ class CardioService : Service(), LocationListener {
         try { samplesFile(this).appendText(sample.toString() + "\n") }
         catch (_: Exception) { engine?.pause(); engine?.state?.put("storageError", true) }
     }
-    override fun onProviderDisabled(provider: String) { engine?.state?.put("gps", "gpsLost") }
+    override fun onProviderDisabled(provider: String) { engine?.gpsUnavailable() }
     override fun onProviderEnabled(provider: String) {
         if (provider == LocationManager.GPS_PROVIDER) engine?.state?.put("gps", "gpsWaiting")
     }
@@ -143,8 +124,9 @@ class CardioService : Service(), LocationListener {
     override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}
     fun pause() { engine?.pause(); persist() }
     fun setAudioEnabled(enabled: Boolean) {
-        engine?.state?.put("audioEnabled", enabled)
-        if (!enabled) { pendingSpeech.clear(); tts?.stop(); releaseSpeechFocus() }
+        val state = engine?.state ?: return
+        state.put("audioEnabled", enabled)
+        prepareSpeech(state)
         persist()
     }
     fun resume() { engine?.resume(); persist() }
@@ -157,6 +139,7 @@ class CardioService : Service(), LocationListener {
         }
     }
     fun discard() {
+        closeSpeech()
         engine = null; current = null; handler.removeCallbacksAndMessages(null)
         locations.removeUpdates(this); stopSelf()
     }
@@ -169,7 +152,10 @@ class CardioService : Service(), LocationListener {
     }
     override fun onDestroy() {
         handler.removeCallbacks(ticker); locations.removeUpdates(this)
-        persist(); tts?.stop(); tts?.shutdown(); audio.abandonAudioFocusRequest(audioFocus); if (wakeLock?.isHeld == true) wakeLock?.release(); instance = null
+        persist()
+        closeSpeech()
+        if (wakeLock?.isHeld == true) wakeLock?.release()
+        instance = null
         super.onDestroy()
     }
     override fun onBind(intent: Intent?): IBinder? = null

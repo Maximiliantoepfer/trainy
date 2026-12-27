@@ -11,6 +11,7 @@ void showScreenInfoDialog(
     context: context,
     builder:
         (ctx) => AlertDialog(
+          scrollable: true,
           title: Text(title),
           content: Text(description),
           actions: [

@@ -5,6 +5,208 @@ import CoreLocation
 @testable import Runner
 
 class RunnerTests: XCTestCase {
+  private func gpsEngine(speak: @escaping (String) -> Void) -> CardioEngine {
+    let engine = CardioEngine(CardioEngine.fresh([
+      "sessionId": "gps", "indoor": false, "autoPause": true,
+      "steps": [["id": "run", "goal": "time", "amount": 1200.0, "movement": "run", "startCue": "start run"]]
+    ]), speak: speak)
+    engine.state["countdown"] = 0.0
+    return engine
+  }
+
+  private func fix(speed: Double) -> CLLocation {
+    CLLocation(coordinate: CLLocationCoordinate2D(latitude: 52, longitude: 13), altitude: 0,
+               horizontalAccuracy: 3, verticalAccuracy: 3, course: 0, speed: speed, timestamp: Date())
+  }
+
+  func testSpokenSplitUsesActiveTimeAndNeverCompetesWithTheNextPhase() {
+    let first = fix(speed: 4)
+    let next = CLLocation(coordinate: CLLocationCoordinate2D(latitude: 52.00004, longitude: 13), altitude: 0,
+                          horizontalAccuracy: 3, verticalAccuracy: 3, course: 0, speed: 4, timestamp: Date())
+    for (locale, unit, expected) in [
+      ("de-DE", 1000.0, "1 Kilometer. Aktive Zeit 6 Minuten 1 Sekunde."),
+      ("en-GB", 1609.344, "1 mile. Active time 6 minutes 1 second.")
+    ] {
+      var cues: [String] = []
+      let engine = gpsEngine { cues.append($0) }
+      engine.state["locale"] = locale
+      engine.state["sport"] = "running"
+      engine.state["unitMeters"] = unit
+      engine.state["stepSeconds"] = 60.0
+      engine.state["activeSeconds"] = 361.0
+      engine.state["elapsedSeconds"] = 623.0
+      engine.state["distanceMeters"] = unit - 2
+      _ = engine.location(first, now: 10)
+      _ = engine.location(next, now: 11)
+      XCTAssertEqual(cues, [expected])
+    }
+    var cues: [String] = []
+    let engine = gpsEngine { cues.append($0) }
+    engine.state["sport"] = "running"
+    engine.state["distanceMeters"] = 998.0
+    engine.state["stepMeters"] = 398.0
+    engine.state["stepSeconds"] = 100.0
+    engine.state["steps"] = [
+      ["id": "work", "goal": "distance", "amount": 400.0],
+      ["id": "pause", "goal": "time", "amount": 60.0, "startCue": "Pause 1. Gehen. 1 Minute."]
+    ]
+    _ = engine.location(first, now: 10)
+    _ = engine.location(next, now: 11)
+    XCTAssertEqual(cues, ["Pause 1. Gehen. 1 Minute."])
+    XCTAssertEqual(engine.index, 1)
+  }
+
+  func testGPSLossAndPhaseChangeUseOneInstruction() {
+    var cues: [String] = []
+    let engine = gpsEngine { cues.append($0) }
+    engine.state["steps"] = [
+      ["id": "start", "goal": "time", "amount": 6.0],
+      ["id": "work", "goal": "distance", "amount": 400.0, "startCue": "Interval 1."]
+    ]
+    _ = engine.location(fix(speed: 1), now: 0)
+    engine.tick(0)
+    engine.tick(6)
+    XCTAssertEqual(cues, ["Interval 1. gpsLost"])
+  }
+
+  func testExplicitLossNotifiesOnceButNeverWhilePausedOrWaiting() {
+    var cues: [String] = []
+    let engine = gpsEngine { cues.append($0) }
+    _ = engine.location(fix(speed: 1), now: 0)
+    engine.gpsUnavailable()
+    engine.gpsUnavailable()
+    engine.tick(1)
+    XCTAssertEqual(cues, ["gpsLost"])
+    _ = engine.location(fix(speed: 1), now: 2)
+    engine.pause()
+    engine.gpsUnavailable()
+    XCTAssertEqual(cues, ["gpsLost", "paused"])
+    engine.resume()
+    engine.state["countdown"] = 3.0
+    _ = engine.location(fix(speed: 1), now: 4)
+    engine.gpsUnavailable()
+    XCTAssertEqual(cues.filter { $0 == "gpsLost" }.count, 1)
+  }
+
+  func testPaceCorrectionRequiresSustainedDeviationInTheSameDirection() {
+    var cues: [String] = []
+    let engine = gpsEngine { cues.append($0) }
+    engine.state["steps"] = [["id": "run", "goal": "time", "amount": 300.0,
+                              "primaryTarget": "pace", "minSpeed": 2.5, "maxSpeed": 3.0]]
+    engine.tick(0)
+    for t in 30...70 {
+      _ = engine.location(fix(speed: 1), now: Double(t))
+      engine.state["speed"] = t < 50 ? 1.0 : 4.0
+      engine.state["paceQuality"] = "reliable"
+      engine.tick(Double(t))
+      if t < 70 { XCTAssertTrue(cues.isEmpty) }
+    }
+    XCTAssertEqual(cues, ["slower"])
+  }
+
+  func testTunnelAndFreshStationaryFixes() {
+    var cues: [String] = []
+    let engine = gpsEngine { cues.append($0) }
+    engine.tick(0)
+    XCTAssertEqual(engine.state["gps"] as? String, "gpsWaiting")
+    _ = engine.location(fix(speed: 0), now: 0)
+    for t in 1...12 { engine.tick(Double(t)) }
+    XCTAssertEqual(engine.state["status"] as? String, "active")
+    XCTAssertEqual(engine.state["gps"] as? String, "gpsLost")
+    XCTAssertNil(engine.state["speed"])
+    XCTAssertEqual(cues, ["gpsLost"])
+    for t in 13...23 {
+      _ = engine.location(fix(speed: 0), now: Double(t))
+      engine.tick(Double(t))
+      XCTAssertEqual(engine.state["status"] as? String, t < 23 ? "active" : "paused")
+    }
+    XCTAssertEqual(engine.state["autoPaused"] as? Bool, true)
+    _ = engine.location(fix(speed: 2), now: 24)
+    XCTAssertEqual(engine.state["status"] as? String, "active")
+  }
+
+  func testGpsWaitKeepsCountdownUntilFirstFix() {
+    var cues: [String] = []
+    let engine = gpsEngine { cues.append($0) }
+    engine.state["waitForGps"] = true
+    engine.state["countdown"] = 3.0
+    engine.tick(0); engine.tick(20)
+    XCTAssertEqual(engine.number("countdown"), 3)
+    _ = engine.location(fix(speed: 0), now: 22)
+    engine.tick(22); engine.tick(25)
+    XCTAssertEqual(cues, ["start run"])
+    XCTAssertEqual(engine.number("activeSeconds"), 0)
+  }
+
+  func testLiveRouteCuesAndZeroRemainder() {
+    for distance in [2600.0, 4000.0] {
+      var cues: [String] = []
+      let snapshot: [String: Any] = ["sessionId": "route", "indoor": true, "locale": "de-DE",
+        "steps": [["id": "warm", "goal": "time", "amount": 100.0],
+                  ["id": "route", "goal": "distance", "displayName": "Locker", "amount": 2000.0,
+                   "routeTotalMeters": 4000.0, "startCue": "Estimated 2 km"]]]
+      let engine = CardioEngine(CardioEngine.fresh(snapshot), speak: { cues.append($0) })
+      engine.state["countdown"] = 0.0
+      engine.state["stepMeters"] = distance
+      engine.state["distanceMeters"] = distance
+      engine.tick(0); engine.tick(85)
+      XCTAssertEqual(cues, ["Danach Locker bis 4 km."])
+      cues.removeAll()
+      engine.tick(100)
+      if distance == 4000 {
+        XCTAssertEqual(cues, ["goalReached"])
+        XCTAssertTrue(engine.continuing)
+      } else {
+        XCTAssertEqual(engine.number("stepTargetAmount"), 1400)
+        XCTAssertEqual(cues, ["Locker. Noch 1,4 km."])
+        engine.state["stepMeters"] = 700.0
+        engine.state["distanceMeters"] = 3300.0
+        engine.tick(101)
+        XCTAssertEqual(cues.last, "half. Locker. Noch 0,7 km.")
+      }
+    }
+  }
+
+  func testDelayedTickOnlyAnnouncesCurrentStep() {
+    var cues: [String] = []
+    let snapshot: [String: Any] = ["sessionId": "late", "indoor": true,
+      "steps": [["id": "a", "goal": "time", "amount": 5.0, "startCue": "start a"],
+                ["id": "b", "goal": "time", "amount": 5.0, "startCue": "start b"],
+                ["id": "c", "goal": "time", "amount": 30.0, "startCue": "start c"]]]
+    let engine = CardioEngine(CardioEngine.fresh(snapshot), speak: { cues.append($0) })
+    engine.tick(0); engine.tick(16)
+    XCTAssertEqual(cues, ["start c"])
+    XCTAssertEqual((engine.state["results"] as? [[String: Any]])?.count, 2)
+  }
+
+  func testEarlyFinishBetweenSteps() {
+    for t in [0.0, 5.0, 9.9, 10.0, 11.0] {
+      let snapshot: [String: Any] = ["sessionId": "early", "indoor": true,
+        "steps": [["id": "a", "goal": "time", "amount": 5.0], ["id": "b", "goal": "time", "amount": 5.0]]]
+      let engine = CardioEngine(CardioEngine.fresh(snapshot), speak: { _ in })
+      engine.state["countdown"] = 0.0
+      engine.tick(0); engine.tick(t); engine.finish()
+      XCTAssertEqual(engine.state["finishedEarly"] as? Bool, t < 10)
+      if t == 5 {
+        let results = engine.state["results"] as? [[String: Any]]
+        XCTAssertEqual(results?.count, 1)
+        XCTAssertEqual(results?.first?["partial"] as? Bool, false)
+      }
+    }
+  }
+
+  func testExtraRunningNeverImprovesPlannedCoverage() {
+    let engine = gpsEngine { _ in }
+    engine.tick(0)
+    for t in 1...1800 {
+      if t >= 240 { _ = engine.location(fix(speed: 2), now: Double(t)) }
+      engine.tick(Double(t))
+    }
+    engine.finish()
+    XCTAssertEqual(engine.number("plannedGpsCoveredSeconds"), 960, accuracy: 0.001)
+    XCTAssertEqual(engine.number("gpsCoveredSeconds"), 1560, accuracy: 0.001)
+  }
+
   func testSharedMeasurementContractV2() throws {
     guard #available(iOS 13.4, *) else { throw XCTSkip("Speed accuracy initializer requires iOS 13.4") }
     let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()

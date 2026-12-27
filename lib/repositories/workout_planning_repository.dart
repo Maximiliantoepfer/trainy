@@ -20,33 +20,104 @@ class WorkoutPlanningRepository {
 
   final DatabaseService _database;
 
-  /// Called by the plan repository's transaction. Nothing is materialized by
-  /// opening a preview. Stable draft IDs make a retried activation idempotent.
-  static Future<void> writeGenerated(
+  /// A draft ID identifies the intended slot, not the contents of its workout.
+  /// Compare the actual setup used by the runner, including old plans whose
+  /// JSON may already contain an edit that never reached the template.
+  static Future<bool> _matchesGenerated(
+    DatabaseExecutor txn,
+    String id,
+    StrengthWorkoutDraft workout,
+  ) async {
+    final rows = await txn.rawQuery(
+      '''
+      SELECT v.profile_id, v.name, v.is_default, g.group_kind,
+             i.catalog_id, s.slot_kind, p.sets, p.min_reps, p.max_reps,
+             p.rest_seconds, p.duration_seconds, p.source
+      FROM workout_templates w
+      JOIN workout_variants_v2 v ON v.workout_id=w.id
+      JOIN workout_variant_group_selections_v2 x ON x.workout_variant_id=v.id
+      JOIN workout_groups_v2 g ON g.id=x.workout_group_id
+      JOIN workout_slots_v2 s ON s.group_variant_id=x.group_variant_id
+      JOIN exercise_items i ON i.id=s.exercise_id
+      LEFT JOIN workout_slot_prescriptions p ON p.slot_id=s.id
+      WHERE w.id=? AND w.name=? AND w.is_archived=0 AND w.primary_goal_code='strength'
+      ORDER BY v.sort_order, g.sort_order, s.sort_order, s.id
+    ''',
+      [id, workout.name],
+    );
+    var index = 0;
+    for (final (vi, variant) in workout.variants.indexed) {
+      for (final (kind, exercises) in [
+        ('warmup', variant.warmup),
+        ('core', variant.exercises),
+        ('cooldown', variant.cooldown),
+      ]) {
+        for (final exercise in exercises) {
+          if (index >= rows.length) return false;
+          final row = rows[index++];
+          final prescription = exercise.prescription;
+          if (row['profile_id'] != variant.profileId ||
+              row['name'] != variant.name ||
+              row['is_default'] != (vi == 0 ? 1 : 0) ||
+              row['group_kind'] != kind ||
+              row['catalog_id'] != exercise.catalogId ||
+              row['slot_kind'] != (exercise.optional ? 'optional' : 'core') ||
+              row['sets'] != prescription.sets ||
+              row['min_reps'] != prescription.minReps ||
+              row['max_reps'] != prescription.maxReps ||
+              row['rest_seconds'] != prescription.restSeconds ||
+              row['duration_seconds'] != prescription.durationSeconds ||
+              row['source'] != prescription.source) {
+            return false;
+          }
+        }
+      }
+    }
+    return index == rows.length;
+  }
+
+  /// Returns the template actually bound to each slot. Old templates remain
+  /// usable by past sessions, fixed appointments and other plans.
+  static Future<Map<String, String>> writeGenerated(
     DatabaseExecutor txn,
     StrengthPlanProposal proposal,
     CatalogRepository catalog,
-    String locale,
-  ) async {
+    String locale, {
+    Map<String, String> previous = const {},
+  }) async {
     if (!proposal.ready || !proposal.reviewed || proposal.version != 1) {
       throw StateError('Incomplete strength proposal');
     }
     final now = DateTime.now().toUtc().millisecondsSinceEpoch;
+    final bindings = <String, String>{};
     for (final workout in proposal.workouts) {
-      if ((await txn.query(
-        'workout_templates',
-        where: 'id=?',
-        whereArgs: [workout.id],
-      )).isNotEmpty) {
+      final bound = previous[workout.slotId];
+      if (bound != null && await _matchesGenerated(txn, bound, workout)) {
+        bindings[workout.slotId] = bound;
         continue;
       }
+      final exists =
+          (await txn.query(
+            'workout_templates',
+            columns: ['id'],
+            where: 'id=?',
+            whereArgs: [workout.id],
+          )).isNotEmpty;
+      if (exists &&
+          bound != workout.id &&
+          await _matchesGenerated(txn, workout.id, workout)) {
+        bindings[workout.slotId] = workout.id;
+        continue;
+      }
+      final templateId = exists ? UuidV4.generate() : workout.id;
+      bindings[workout.slotId] = templateId;
       final localId = await txn.insert('workouts', {
         'name': workout.name,
         'description': '',
         'goalCodes': jsonEncode(['strength']),
       });
       await txn.insert('workout_templates', {
-        'id': workout.id,
+        'id': templateId,
         'legacy_local_id': localId,
         'name': workout.name,
         'description': '',
@@ -55,14 +126,14 @@ class WorkoutPlanningRepository {
         'created_at_utc': now,
         'updated_at_utc': now,
       });
-      await _replaceWorkoutTags(txn, workout.id, WorkoutPrimaryGoal.strength);
+      await _replaceWorkoutTags(txn, templateId, WorkoutPrimaryGoal.strength);
       final groups = <String, String>{};
       for (final kind in ['warmup', 'core', 'cooldown']) {
         final id = UuidV4.generate();
         groups[kind] = id;
         await txn.insert('workout_groups_v2', {
           'id': id,
-          'workout_id': workout.id,
+          'workout_id': templateId,
           'name': kind,
           'group_kind': kind,
           'sort_order': groups.length - 1,
@@ -80,7 +151,7 @@ class WorkoutPlanningRepository {
         final setupId = UuidV4.generate();
         await txn.insert('workout_variants_v2', {
           'id': setupId,
-          'workout_id': workout.id,
+          'workout_id': templateId,
           'profile_id': variant.profileId,
           'name': variant.name,
           'is_default': vi == 0 ? 1 : 0,
@@ -172,6 +243,7 @@ class WorkoutPlanningRepository {
         }
       }
     }
+    return bindings;
   }
 
   Future<List<Workout>> workouts() async {

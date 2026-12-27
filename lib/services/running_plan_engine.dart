@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 import '../models/cardio.dart';
+import '../models/training_program.dart';
 import '../utils/uuid_v4.dart';
 import 'cardio_training.dart';
 import 'profile_readiness.dart';
@@ -18,8 +19,12 @@ class AdaptiveRunningPlanEngine {
   RunningPlanProposal generate(
     AthleteRunningProfile p,
     RunningPlanRequest request,
-    CardioTranslate t,
-  ) {
+    CardioTranslate t, {
+    DateTime? endDate,
+    List<ScheduledCardioWorkout> fixed = const [],
+    Map<String, DateTime> origins = const {},
+    Set<DateTime>? heavyDates,
+  }) {
     ProfileReadiness.requireRunning(p, now: request.startDate);
     if (![5000, 10000, 21097.5, 42195].contains(request.targetMeters) ||
         request.dayMinutes.entries.any(
@@ -39,12 +44,22 @@ class AdaptiveRunningPlanEngine {
     }
     final beginner = novice || level == RunningLevel.beginner;
     final goal = request.goal ?? planning.goal ?? 'runFaster';
-    final days = _days(
-      p.weekdays,
-      math.min(planning.desiredDays ?? p.weekdays.length, 6),
-      {...planning.hardTrainingDays, ...request.hardTrainingDays}.toList(),
+    final hard = {...planning.hardTrainingDays, ...request.hardTrainingDays};
+    final days =
+        RunningWeekSchedule.options(
+          available: p.weekdays.toSet(),
+          strengthDays: const [],
+          runningCount: math.min(planning.desiredDays ?? p.weekdays.length, 6),
+          heavyDays: hard,
+        ).first.runningDays;
+    final id = UuidV4.generate();
+    final start = RunningWeekSchedule.startDate(
+      request.startDate,
+      now: request.startDate,
     );
-    final id = UuidV4.generate(), start = request.startDate;
+    if (endDate != null && calendarDays(endDate, start) < 0) {
+      throw StateError('plan_expired');
+    }
     final monday = DateTime(
       start.year,
       start.month,
@@ -70,17 +85,27 @@ class AdaptiveRunningPlanEngine {
             ? p.weeklyMeters / easy
             : 0.0;
     final measured = fitness?.weeklySeconds ?? 0;
+    // History is averaged over 28 days. One recorded workout is not proof
+    // of three weeks at rest. Prefer a confirmed typical week until coverage
+    // matches the athlete's own recent frequency.
+    final covered =
+        (fitness?.sourceIds.toSet().length ?? 0) >=
+        math.max(1, p.recentRunsPerWeek ?? days.length) * 4;
     final base =
-        measured > 0
+        measured > 0 &&
+                (covered || reported == 0 && p.recentRunsPerWeek == null)
             ? measured
             : reported > 0
             ? reported
-            : math.max(10, math.min(p.continuousMinutes, 45)) *
-                60.0 *
-                math.min(
-                  days.length,
-                  math.max(1, p.recentRunsPerWeek ?? days.length),
-                );
+            : math.max(
+              10 * 60.0 * days.length,
+              math.max(10, math.min(p.continuousMinutes, 45)) *
+                  60.0 *
+                  math.min(
+                    days.length,
+                    math.max(1, p.recentRunsPerWeek ?? days.length),
+                  ),
+            );
     final insufficient =
         !novice && base / 60 < (config['minimumMinutes'] as num);
     final baseWeeks =
@@ -92,14 +117,18 @@ class AdaptiveRunningPlanEngine {
     final requestedWeeks =
         request.targetDate == null
             ? 0
-            : (request.targetDate!.difference(start).inDays / 7).ceil();
+            : (calendarDays(request.targetDate!, monday) / 7).ceil();
     if (requestedWeeks > 104) {
       throw const FormatException('Goal must be within two years');
     }
     final block = config['weeks'] as int;
     // Insufficient foundations receive a base block, not a disguised race plan.
     final weeks =
-        novice || insufficient ? baseWeeks : math.max(block, requestedWeeks);
+        novice || insufficient
+            ? baseWeeks
+            : requestedWeeks > 0
+            ? requestedWeeks
+            : block;
     final warnings = <String>[
       if (novice || insufficient) 'basePhase',
       if (days.length == 1 || (request.targetMeters > 42000 && days.length < 4))
@@ -110,7 +139,7 @@ class AdaptiveRunningPlanEngine {
       if (restricted) 'restrictedTraining',
     ];
     final recentLong =
-        (fitness?.longestSeconds ?? 0) > 0
+        (fitness?.longestSeconds ?? 0) > 0 && (covered || reported == 0)
             ? fitness!.longestSeconds
             : !strenuousLong &&
                 planning.longestMinutes != null &&
@@ -136,7 +165,6 @@ class AdaptiveRunningPlanEngine {
     final initialLong = math.max(600.0, recentLong);
     final rotation = rules.rotation(beginner);
     final occurrences = <ScheduledCardioWorkout>[];
-    final hard = {...planning.hardTrainingDays, ...request.hardTrainingDays};
     bool separated(int a, int b) =>
         math.min((a - b).abs(), 7 - (a - b).abs()) >= 2;
     double budget(int day) => ((request.dayMinutes[day] ??
@@ -146,20 +174,75 @@ class AdaptiveRunningPlanEngine {
                 60.0 -
             360)
         .clamp(240, 17640);
-    final schedule = RunningWeekSchedule.assign(days, hard, budget: budget);
-    if (!novice && !restricted && schedule.qualityIndex < 0) {
-      warnings.add('qualityScheduleConflict');
+    final blocked = {
+      for (final o in fixed) dateKey(o.date),
+      for (final origin in origins.values) dateKey(origin),
+    };
+    final byWeek = <int, List<ScheduledCardioWorkout>>{};
+    for (final o in fixed) {
+      final offset = calendarDays(o.date, monday);
+      if (offset >= 0) byWeek.putIfAbsent(offset ~/ 7, () => []).add(o);
     }
     for (var week = 0; week < weeks; week++) {
-      final recovery = (week + 1) % 4 == 0;
+      DateTime dateFor(int day) =>
+          DateTime(monday.year, monday.month, monday.day + week * 7 + day - 1);
+      if (endDate != null && calendarDays(dateFor(1), endDate) > 0) break;
+      final thisWeek = byWeek[week] ?? const <ScheduledCardioWorkout>[];
+      final available =
+          days.where((day) {
+            final date = dateFor(day);
+            return !date.isBefore(start) &&
+                !blocked.contains(dateKey(date)) &&
+                (endDate == null || calendarDays(date, endDate) <= 0) &&
+                (request.targetDate == null ||
+                    calendarDays(date, request.targetDate!) < 0);
+          }).toList();
+      // An extra manual run or a run moved into this week consumes a slot.
+      // Keep the remaining dates as far from fixed commitments as possible.
+      final capacity = math.max(0, days.length - thisWeek.length);
+      while (available.length > capacity) {
+        int closest(int d) =>
+            thisWeek.map((o) => (o.date.weekday - d).abs()).reduce(math.min);
+        available.remove(
+          available.reduce((a, b) => closest(a) <= closest(b) ? a : b),
+        );
+      }
+      if (available.isEmpty) continue;
+      final weeklyHard =
+          heavyDates == null
+              ? hard
+              : {
+                ...planning.hardTrainingDays,
+                for (var d = 0; d <= 8; d++)
+                  if (heavyDates.contains(dateFor(d))) dateFor(d).weekday,
+              };
+      final schedule = RunningWeekSchedule.assign(
+        available,
+        weeklyHard,
+        budget: budget,
+      );
+      if (!novice && !restricted && schedule.qualityIndex < 0) {
+        warnings.add('qualityScheduleConflict');
+      }
+      final alreadyHard = thisWeek.any(
+        (o) => o.workout.steps.any(
+          (s) =>
+              s.intensity != CardioIntensity.easy &&
+              s.intensity != CardioIntensity.recovery,
+        ),
+      );
       final taper =
           !novice && !insufficient && week >= weeks - (config['taper'] as int);
+      final recovery = !taper && (week + 1) % 4 == 0;
       final loadFactor =
           recovery
               ? rules.number('recoveryFactor')
               : taper
               ? math
-                  .pow(.8, week - weeks + (config['taper'] as int) + 1)
+                  .pow(
+                    rules.number('recoveryFactor'),
+                    week - weeks + (config['taper'] as int) + 1,
+                  )
                   .toDouble()
               : 1.0;
       // If pace was just updated, this generation does not also increase volume.
@@ -174,28 +257,60 @@ class AdaptiveRunningPlanEngine {
                   returningBase
               ? 1.0
               : math
-                  .pow(1 + rules.number('loadIncrease'), week ~/ 2)
+                  .pow(
+                    1 + rules.number('loadIncrease'),
+                    math.min(week, block - 1) ~/ 2,
+                  )
                   .toDouble();
       final total =
           base *
           growth *
           loadFactor *
-          (restricted ? rules.number('recoveryFactor') : 1);
+          (restricted || returningEasyOnly
+              ? rules.number('recoveryFactor')
+              : 1);
+      final spent = thisWeek.fold<double>(
+        0,
+        (sum, o) => sum + _seconds(o.workout, budget(o.date.weekday)),
+      );
+      // Do not redistribute a missed Monday's minutes over the rest of the
+      // week. All fixed appointments and routines count toward the budget.
+      final remaining = math.min(
+        total - spent,
+        total * available.length / days.length,
+      );
+      final active = remaining - 360 * available.length;
+      if (active < 120 * available.length) {
+        warnings.add('infeasible');
+        continue;
+      }
       final longIndex = schedule.longIndex;
-      final longDay = days[longIndex];
-      final qualityIndex = schedule.qualityIndex;
-      for (var index = 0; index < days.length; index++) {
-        final date = DateTime(
-          monday.year,
-          monday.month,
-          monday.day + week * 7 + days[index] - 1,
-        );
-        if (date.isBefore(DateTime(start.year, start.month, start.day))) {
-          continue;
-        }
-        final cap = budget(days[index]);
+      final longDay = available[longIndex];
+      final qualityIndex = alreadyHard ? -1 : schedule.qualityIndex;
+      final longLimit = math.min(
+        initialLong * growth * loadFactor,
+        (config['longCapMinutes'] as num) * 60.0,
+      );
+      final reserveLong =
+          !novice &&
+          available.length > 2 &&
+          !thisWeek.any((o) => o.workout.templateCode == 'longRun');
+      final longSeconds = math.min(
+        math.min(budget(longDay), longLimit),
+        math.min(active * .5, active - 120 * (available.length - 1)),
+      );
+      final regular =
+          reserveLong
+              ? (active - longSeconds) / (available.length - 1)
+              : active / available.length;
+      for (var index = 0; index < available.length; index++) {
+        final day = available[index];
+        final date = dateFor(day);
+        final cap = budget(day);
         final qualityWeek =
-            goal == 'runFaster' || goal == 'speed' || week.isEven;
+            goal == 'runFaster' ||
+            goal == 'speed' ||
+            (goal == 'firstDistance' ? week >= 2 && week.isEven : week.isEven);
         final quality =
             !novice &&
             !restricted &&
@@ -203,49 +318,36 @@ class AdaptiveRunningPlanEngine {
             !recovery &&
             !taper &&
             qualityWeek &&
-            (days.length > 1 || week % 3 == 1) &&
+            (available.length > 1 || days.length == 1 && week % 3 == 1) &&
             index == qualityIndex &&
-            hard.every((d) => separated(days[index], d));
+            weeklyHard.every((d) => separated(day, d));
         final secondQuality =
             !quality &&
             !returningBase &&
             !restricted &&
             level == RunningLevel.experienced &&
             planning.highLoadTolerated == true &&
-            days.length >= 5 &&
+            available.length >= 5 &&
             index == 0 &&
             qualityIndex > 0 &&
-            separated(days.first, days[qualityIndex]) &&
-            separated(days.first, longDay) &&
-            hard.every((d) => separated(days.first, d)) &&
+            separated(available.first, available[qualityIndex]) &&
+            separated(available.first, longDay) &&
+            weeklyHard.every((d) => separated(available.first, d)) &&
             !recovery &&
             !taper;
         final isLong =
             !quality &&
             index == longIndex &&
-            (days.length > 1 || week % 3 == 2);
-        final longSeconds = math.min(
-          initialLong * growth * loadFactor,
-          (config['longCapMinutes'] as num) * 60.0,
+            !thisWeek.any((o) => o.workout.templateCode == 'longRun') &&
+            (available.length > 1 || days.length == 1 && week % 3 == 2);
+        final duration = math.min(
+          cap,
+          reserveLong && isLong
+              ? longSeconds
+              : novice
+              ? regular
+              : math.min(regular, longLimit),
         );
-        final regular =
-            days.length > 2
-                ? math.max(
-                  240.0,
-                  (total - math.min(budget(longDay), longSeconds)) /
-                      (days.length - 1),
-                )
-                : total / days.length;
-        final duration =
-            math
-                .min(
-                  cap,
-                  math.max(
-                    240,
-                    isLong ? longSeconds : math.min(regular, longSeconds),
-                  ),
-                )
-                .toDouble();
         CardioWorkout workout;
         if (novice) {
           final stage = planning.runWalkStage.clamp(
@@ -260,7 +362,7 @@ class AdaptiveRunningPlanEngine {
             1,
             math.min(
               template['repeat'] as int,
-              ((cap - 60 + rest) / (work + rest)).floor(),
+              ((duration - 60 + rest) / (work + rest)).floor(),
             ),
           );
           workout = CardioWorkout(
@@ -269,22 +371,23 @@ class AdaptiveRunningPlanEngine {
             ruleVersion: rules.version,
             runWalkStage: stage,
             targetsUpdatedAt: start,
-            trainingPhase: 'base',
+            trainingPhase: recovery ? 'recovery' : 'base',
             steps:
                 walking
                     ? [
                       CardioStep(
                         amount: math.min(
-                          cap,
+                          duration,
                           (planning.walkMinutes ?? 15) * 60.0,
                         ),
                         movement: 'walk',
                         primaryTarget: 'effort',
+                        targetSource: 'effort',
                       ),
                     ]
                     : [
                       CardioStep(
-                        amount: math.min(work, cap - 60),
+                        amount: math.min(work, duration - 60),
                         repeat: count,
                         recoverySeconds: rest,
                         primaryTarget: 'effort',
@@ -426,7 +529,7 @@ class AdaptiveRunningPlanEngine {
                 rules.number('routeTimeReserveFactor');
             route = RunningRoutes.select(
               preferences,
-              weekday: days[index],
+              weekday: day,
               maximumMeters: maximum,
               minimumMeters:
                   (quality || secondQuality)
@@ -490,29 +593,20 @@ class AdaptiveRunningPlanEngine {
     );
   }
 
-  List<int> _days(List<int> available, int desired, List<int> hard) {
-    final sorted = [...available]..sort();
-    if (desired >= sorted.length) return sorted;
-    List<int> best = sorted.take(desired).toList();
-    var bestScore = double.negativeInfinity;
-    for (var mask = 1; mask < (1 << sorted.length); mask++) {
-      final choice = [
-        for (var i = 0; i < sorted.length; i++)
-          if (mask & (1 << i) != 0) sorted[i],
-      ];
-      if (choice.length != desired) continue;
-      final gaps = [
-        for (var i = 0; i < choice.length; i++)
-          (choice[(i + 1) % choice.length] - choice[i] + 7) % 7,
-      ];
-      final score =
-          gaps.fold<double>(0, (n, g) => n + math.min(g, 2)) -
-          choice.where(hard.contains).length * .5;
-      if (score > bestScore) {
-        best = choice;
-        bestScore = score;
+  static double _seconds(CardioWorkout workout, double fallback) {
+    var seconds = [
+      ...workout.warmup,
+      ...workout.cooldown,
+    ].fold<double>(0, (s, e) => s + e.seconds);
+    for (final step in workout.expandedSteps()) {
+      if (step.goal == StepGoal.distance && step.maxSpeed == null) {
+        return workout.estimatedSeconds ?? fallback + 360;
       }
+      seconds +=
+          step.goal == StepGoal.time
+              ? step.amount
+              : step.amount / step.maxSpeed!;
     }
-    return best;
+    return seconds;
   }
 }

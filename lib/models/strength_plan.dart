@@ -161,11 +161,13 @@ class StrengthWorkoutDraft {
   );
   bool get ready => variants.isNotEmpty && variants.every((v) => v.ready);
   StrengthWorkoutDraft copyWith({
+    String? id,
+    String? slotId,
     String? name,
     List<StrengthVariantDraft>? variants,
   }) => StrengthWorkoutDraft(
-    id: id,
-    slotId: slotId,
+    id: id ?? this.id,
+    slotId: slotId ?? this.slotId,
     name: name ?? this.name,
     variants: variants ?? this.variants,
     reviewedFingerprint: reviewedFingerprint,

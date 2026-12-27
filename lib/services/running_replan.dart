@@ -4,8 +4,11 @@ import 'package:sqflite/sqflite.dart';
 import '../models/cardio.dart';
 import '../models/training_program.dart';
 import '../repositories/cardio_repository.dart';
+import '../repositories/training_program_repository.dart';
 import 'cardio_training.dart';
+import 'running_plan_engine.dart';
 import 'running_rules.dart';
+import 'running_week_schedule.dart';
 
 class RunningReplanPreview {
   const RunningReplanPreview(
@@ -39,6 +42,22 @@ class RunningReplan {
                   whereArgs: [plan],
                   orderBy: 'id',
                 ),
+                await db.rawQuery(
+                  '''SELECT o.* FROM cardio_occurrence_origins o
+                   JOIN cardio_occurrences c ON c.id=o.occurrence_id
+                   WHERE c.plan_id=? ORDER BY o.occurrence_id''',
+                  [plan],
+                ),
+                for (final table in [
+                  'plan_slot_overrides',
+                  'strength_occurrence_parts',
+                ])
+                  await db.query(
+                    table,
+                    where: 'plan_id=?',
+                    whereArgs: [plan],
+                    orderBy: 'slot_id,original_date,local_date',
+                  ),
                 await db.rawQuery('''SELECT s.id, s.status, d.snapshot_json,
                   CASE WHEN s.status='completed' THEN d.runtime_json ELSE NULL END AS runtime_json
                   FROM activity_sessions s JOIN cardio_session_details d ON s.id=d.session_id
@@ -58,22 +77,148 @@ class RunningReplan {
             ),
           )
           .toString();
+
+  static bool isProtected(ScheduledCardioWorkout o) =>
+      o.status != 'planned' ||
+      o.sessionId != null ||
+      o.locked ||
+      o.workout.steps.any((s) => s.targetSource == 'manual');
+
+  /// Common calendar inputs for both the plan editor and stand-alone replan.
+  /// Earlier sessions in the same week consume budget without becoming editable.
+  Future<
+    ({
+      List<ScheduledCardioWorkout> fixed,
+      Map<String, DateTime> origins,
+      Set<DateTime>? heavyDates,
+    })
+  >
+  constraints(
+    TrainingProgram plan, {
+    DateTime? now,
+    DateTime? effectiveFrom,
+    List<ScheduledCardioWorkout>? occurrences,
+  }) async {
+    final start = RunningWeekSchedule.startDate(
+      plan.start,
+      now: now,
+      effectiveFrom: effectiveFrom,
+    );
+    final monday = DateTime(
+      start.year,
+      start.month,
+      start.day - start.weekday + 1,
+    );
+    final rows = occurrences ?? await repository.occurrences();
+    final fixed =
+        rows
+            .where(
+              (o) =>
+                  o.planId == plan.id &&
+                  !o.date.isBefore(monday) &&
+                  (isProtected(o) || o.date.isBefore(start)),
+            )
+            .toList();
+    final origins = <String, DateTime>{
+      for (final row in await repository.db.rawQuery(
+        '''SELECT o.* FROM cardio_occurrence_origins o
+        JOIN cardio_occurrences c ON c.id=o.occurrence_id
+        WHERE c.plan_id=? AND o.original_date>=? AND
+        (c.locked=1 OR c.status!='planned' OR c.session_id IS NOT NULL OR c.local_date<>o.original_date)''',
+        [plan.id, dateKey(monday)],
+      ))
+        row['occurrence_id'] as String: DateTime.parse(
+          row['original_date'] as String,
+        ),
+    };
+    final heavySlots =
+        plan.slots
+            .where((s) => s.kind == 'strength' && s.legHeavy)
+            .map((s) => s.id)
+            .toSet();
+    Set<DateTime>? heavyDates;
+    // For ordinary repeating slots the request weekdays are sufficient.
+    // Only calendar exceptions and alternating slots require dated expansion.
+    if (heavySlots.isNotEmpty &&
+        (plan.slots.any(
+              (s) =>
+                  s.legHeavy &&
+                  (s.from != null || s.until != null || s.cycleWeek != 0),
+            ) ||
+            (await repository.db.rawQuery(
+              '''SELECT 1 FROM plan_slot_overrides WHERE plan_id=?
+         UNION ALL SELECT 1 FROM strength_occurrence_parts WHERE plan_id=? LIMIT 1''',
+              [plan.id, plan.id],
+            )).isNotEmpty)) {
+      final until = DateTime(
+        monday.year,
+        monday.month,
+        monday.day + 104 * 7 + 1,
+      );
+      final calendar = await TrainingProgramRepository(
+        database: repository.db,
+      ).entries(
+        plan,
+        DateTime(monday.year, monday.month, monday.day - 1),
+        plan.endDate != null && plan.endDate!.isBefore(until)
+            ? DateTime(
+              plan.endDate!.year,
+              plan.endDate!.month,
+              plan.endDate!.day + 1,
+            )
+            : until,
+      );
+      heavyDates = {
+        for (final e in calendar)
+          if (heavySlots.contains(e.slotId)) e.date,
+      };
+    }
+    return (fixed: fixed, origins: origins, heavyDates: heavyDates);
+  }
+
   Future<RunningReplanPreview> preview(
     TrainingProgram plan,
     CardioTranslate translate, {
     DateTime? now,
+    DateTime? effectiveFrom,
   }) async {
     final fingerprint = await repository.db.transaction(
       (db) => _fingerprint(db, plan.id),
     );
-    final profile = await repository.profile();
     final date = now ?? DateTime.now();
-    final today = DateTime(date.year, date.month, date.day);
+    final start = RunningWeekSchedule.startDate(
+      plan.start,
+      now: date,
+      effectiveFrom: effectiveFrom,
+    );
+    if (plan.endDate != null && calendarDays(plan.endDate!, start) < 0) {
+      throw StateError('plan_expired');
+    }
+    final stored = await repository.profile();
+    final profile =
+        plan.runningDays.isEmpty
+            ? stored
+            : AthleteRunningProfile.fromJson({
+              ...stored.toJson(),
+              'weekdays': plan.runningDays,
+              'planning': {
+                ...stored.planning.toJson(),
+                'desiredDays': plan.runningDays.length,
+                if (plan.strengthSettings['runMinutes'] is int)
+                  'minutesPerSession': plan.strengthSettings['runMinutes'],
+                'dayMinutes': {
+                  for (final day in plan.runningDays)
+                    if (plan.runningBudget(stored, day) case final int minutes)
+                      '$day': minutes,
+                },
+                if (plan.runningGoal.isNotEmpty) 'goal': plan.runningGoal,
+              },
+            });
     final request = RunningPlanRequest(
-      startDate: today,
+      startDate: start,
       targetMeters: plan.targetMeters,
       targetDate:
-          plan.targetDate != null && plan.targetDate!.isAfter(today)
+          plan.targetDate != null && calendarDays(plan.targetDate!, start) > 0
               ? plan.targetDate
               : null,
       targetSeconds: plan.targetSeconds,
@@ -85,29 +230,41 @@ class RunningReplan {
               .toList(),
       fitness: await repository.fitness(now: date),
     );
-    final generated = RunningPlanGenerator().generate(
+    final rows = await repository.occurrences();
+    final calendar = await constraints(
+      plan,
+      now: date,
+      effectiveFrom: start,
+      occurrences: rows,
+    );
+    final generated = AdaptiveRunningPlanEngine().generate(
       profile,
       request,
       translate,
+      endDate: plan.endDate,
+      fixed: calendar.fixed,
+      origins: calendar.origins,
+      heavyDates: calendar.heavyDates,
     );
     final before =
-        (await repository.occurrences())
-            .where((o) => o.planId == plan.id && !o.date.isBefore(today))
+        rows
+            .where(
+              (o) =>
+                  o.planId == plan.id &&
+                  !o.date.isBefore(start) &&
+                  (plan.endDate == null ||
+                      calendarDays(o.date, plan.endDate!) <= 0),
+            )
             .toList();
-    bool protected(ScheduledCardioWorkout o) =>
-        o.status != 'planned' ||
-        o.sessionId != null ||
-        o.locked ||
-        o.workout.steps.any((s) => s.targetSource == 'manual');
-    final protectedRows = before.where(protected).toList();
-    final unused = before.where((o) => !protected(o)).toList();
+    final protectedRows = before.where(isProtected).toList();
+    final unused = before.where((o) => !isProtected(o)).toList();
+    if (generated.occurrences.isEmpty &&
+        (unused.isNotEmpty || protectedRows.isEmpty)) {
+      throw StateError('no_week');
+    }
     final after = [...protectedRows];
     for (final next in generated.occurrences) {
-      if (protectedRows.any((o) => o.date == next.date)) continue;
-      final old =
-          unused.where((o) => o.date == next.date).firstOrNull ??
-          unused.firstOrNull;
-      if (old != null) unused.remove(old);
+      final old = unused.where((o) => o.date == next.date).firstOrNull;
       after.add(
         ScheduledCardioWorkout(
           id: old?.id ?? next.id,
@@ -155,6 +312,11 @@ class RunningReplan {
         for (final old in preview.before) {
           if (!ids.contains(old.id)) {
             await db.delete(
+              'cardio_occurrence_origins',
+              where: 'occurrence_id=?',
+              whereArgs: [old.id],
+            );
+            await db.delete(
               'cardio_occurrences',
               where: 'id=?',
               whereArgs: [old.id],
@@ -184,6 +346,10 @@ class RunningReplan {
           );
           if (changed == 0) {
             await db.insert('cardio_occurrences', {'id': next.id, ...values});
+            await db.insert('cardio_occurrence_origins', {
+              'occurrence_id': next.id,
+              'original_date': values['local_date'],
+            });
           }
         }
         await db.update(
@@ -202,15 +368,14 @@ class RunningReplan {
             jsonDecode(programRows.single['program_json'] as String)
                 as Map<String, dynamic>,
           );
-          final days =
-              preview.after.map((o) => o.date.weekday).toSet().toList()..sort();
           await db.update(
             'training_programs',
             {
               'program_json': jsonEncode(
                 program
                     .copyWith(
-                      runningDays: days,
+                      // Locked exceptions must not become a new weekly rule.
+                      runningDays: preview.profile.weekdays,
                       runningGoal: preview.profile.planning.goal,
                       targetMeters: preview.request.targetMeters,
                       targetDate: preview.request.targetDate,

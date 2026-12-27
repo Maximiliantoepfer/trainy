@@ -1,6 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
-import '../services/cardio_speech.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter/foundation.dart';
 import '../models/cardio.dart';
 import '../repositories/cardio_repository.dart';
@@ -49,17 +49,22 @@ class CardioProvider extends ChangeNotifier {
   bool loaded = false;
   int revision = 0;
   RunningAdaptationProposal? recommendation;
+  Map<String, dynamic>? automaticAdjustment;
   Object? recommendationError;
   int _recommendationEpoch = 0;
   int _loadEpoch = 0;
   bool _disposed = false, _polling = false;
   bool _starting = false;
+  bool _saving = false, _saveFailed = false;
+  bool get saving => _saving;
+  bool get saveFailed => _saveFailed;
   bool _suspended = false;
   Completer<void>? _pollDone;
   final _reads = <Completer<void>>{};
   Timer? _timer;
   int _lastSequence = -1;
   String? _lastSessionId;
+  String? _pendingAck;
   bool get active => runtime != null && runtime!['status'] != 'completed';
 
   Future<void> load() => _read(_load);
@@ -88,11 +93,43 @@ class CardioProvider extends ChangeNotifier {
       final nextWorkouts = await repository.workouts();
       final nextOccurrences = await repository.occurrences();
       final nextHistory = await repository.history();
+      final automatic =
+          nextProfile.planning.adaptationHistory
+              .where(
+                (e) => e['automaticTrigger'] != null && e['undoneAt'] == null,
+              )
+              .toList();
+      final plan =
+          automatic.isEmpty ? null : await repository.activeProgramId();
       if (epoch != _loadEpoch || _disposed) return;
       profile = nextProfile;
       workouts = nextWorkouts;
       occurrences = nextOccurrences;
       history = nextHistory;
+      automaticAdjustment =
+          automatic.reversed
+              .where(
+                (e) =>
+                    e['planId'] == plan &&
+                    nextOccurrences.any(
+                      (o) =>
+                          o.planId == plan &&
+                          o.status == 'planned' &&
+                          o.sessionId == null &&
+                          !o.locked &&
+                          CardioRepository.dateKey(o.date).compareTo(
+                                CardioRepository.dateKey(DateTime.now()),
+                              ) >=
+                              0 &&
+                          (e['dates'] as Map? ?? const {})[o.id] ==
+                              CardioRepository.dateKey(o.date) &&
+                          jsonEncode(
+                                (e['changes'] as Map? ?? const {})[o.id],
+                              ) ==
+                              jsonEncode(o.workout.toJson()),
+                    ),
+              )
+              .firstOrNull;
       error = null;
       loaded = true;
       revision++;
@@ -174,6 +211,7 @@ class CardioProvider extends ChangeNotifier {
     try {
       final raw = await api.state();
       if (raw == null) {
+        _pendingAck = null;
         if (_starting) return;
         for (final row in await repository.recoverable()) {
           if (row['runtime_json'] == null) {
@@ -192,8 +230,24 @@ class CardioProvider extends ChangeNotifier {
         _lastSessionId = id;
         _lastSequence = -1;
       }
-      runtime = state;
-      await repository.saveRuntime(state);
+      final completed = state['status'] == 'completed';
+      if (completed && _pendingAck == id) {
+        await _acknowledge(id);
+        error = null;
+        _notify();
+        return;
+      }
+      if (completed) {
+        _saving = true;
+        _saveFailed = false;
+        // The summary is only available after the final samples and the
+        // completion transaction succeed. Keep the last checkpoint usable.
+        runtime ??= {...state, 'status': 'paused'};
+        _notify();
+      } else {
+        runtime = state;
+        await repository.saveRuntime(state);
+      }
       var more = true;
       while (more) {
         final values =
@@ -204,24 +258,41 @@ class CardioProvider extends ChangeNotifier {
           await repository.saveSamples(id, values);
           _lastSequence = (values.last['sequence'] as num).toInt();
         }
-        more = state['status'] == 'completed' && values.length == 1000;
+        more = completed && values.length == 1000;
       }
-      if (state['status'] == 'completed') {
-        await api.acknowledge(id);
+      if (completed) {
+        await repository.saveRuntime(state);
+        _saving = false;
+        _saveFailed = false;
+        _pendingAck = id;
+        runtime = state;
+        _notify();
+        // Lost acknowledgement is retried by the next poll. The local
+        // record is already durable and must not be rewritten on replay.
         await load();
-        _lastSessionId = null;
-        _lastSequence = -1;
-        unawaited(syncHealth());
+        await _acknowledge(id);
       }
       error = null;
       _notify();
     } catch (e) {
+      if (_saving) {
+        _saving = false;
+        _saveFailed = true;
+      }
       error = e;
       _notify();
     } finally {
       _polling = false;
       done.complete();
     }
+  }
+
+  Future<void> _acknowledge(String id) async {
+    await api.acknowledge(id);
+    _pendingAck = null;
+    _lastSessionId = null;
+    _lastSequence = -1;
+    unawaited(syncHealth());
   }
 
   Future<void> _suspendPolling() async {
@@ -246,34 +317,128 @@ class CardioProvider extends ChangeNotifier {
   }
 
   Future<void> discard() async {
+    await _discard();
+  }
+
+  /// A delayed tap on "cancel start" must not discard a run that has begun
+  /// since the last visible countdown tick, or a different session.
+  Future<bool> cancelCountdown() async {
+    final id = runtime?['sessionId'] as String?;
+    if (id == null || _saving || _suspended || _disposed) return false;
+    final cancelled = await _discard(countdownId: id);
+    if (!cancelled) await poll();
+    return cancelled;
+  }
+
+  Future<bool> _discard({String? countdownId}) async {
+    final wasPolling = _timer != null;
     await _suspendPolling();
     try {
+      if (countdownId != null) {
+        final raw = await api.state();
+        if (raw == null) return false;
+        final state = jsonDecode(raw) as Map<String, dynamic>;
+        if (state['sessionId'] != countdownId ||
+            state['status'] == 'completed' ||
+            (state['countdown'] as num? ?? 0) <= 0 ||
+            (state['activeSeconds'] as num? ?? 0) > 0) {
+          return false;
+        }
+      }
       await api.discard();
-      if (_lastSessionId != null) await repository.cancelStart(_lastSessionId!);
+      final id = countdownId ?? _lastSessionId;
+      if (id != null) await repository.cancelStart(id);
       runtime = null;
       _lastSessionId = null;
       _lastSequence = -1;
       await _load();
+      return true;
     } finally {
-      _resumePolling();
+      if (wasPolling) {
+        _resumePolling();
+      } else {
+        _suspended = false;
+      }
     }
   }
 
-  Future<String> prepare(CardioWorkout workout, String locale) =>
-      api.prepare(!workout.indoor, locale);
+  Future<String> prepare(CardioWorkout workout, String locale) => api.prepare(
+    !workout.indoor,
+    profile.planning.audio == false ? '' : locale,
+  );
+
+  static const _preview = MethodChannel('trainy/cardio_preview');
+
+  Future<bool> previewSpeech(String text, String locale) async {
+    if (active || profile.planning.audio == false) return false;
+    try {
+      return await _preview.invokeMethod<bool>('speak', {
+            'text': text,
+            'locale': locale,
+          }) ??
+          false;
+    } on PlatformException {
+      return false;
+    } on MissingPluginException {
+      return false;
+    }
+  }
+
+  Future<void> stopPreview() async {
+    try {
+      await _preview.invokeMethod<bool>('stop');
+    } on PlatformException {
+      // A failed preview must never prevent recording.
+    } on MissingPluginException {
+      // Unsupported platform.
+    }
+  }
+
   Future<void> start(
     CardioWorkout workout,
     CardioTranslate t,
     String locale, {
     String? occurrenceId,
+    bool waitForGps = false,
+    bool? audioEnabled,
   }) async {
     if (active || _starting) throw StateError('active_session');
     if (workout.indoor &&
         workout.steps.any((s) => s.goal == StepGoal.distance)) {
       throw StateError('indoor_distance');
     }
+    final steps = CardioTraining.recordingSteps(
+      workout,
+      profile.units,
+      t,
+      locale,
+    );
+    final messages = {
+      for (final key in [
+        'half',
+        'nearEnd',
+        'slower',
+        'faster',
+        'gpsLost',
+        'paused',
+        'continueEasy',
+      ])
+        key: t(key),
+      'resume': locale.startsWith('de') ? 'Weiter geht’s.' : 'Resuming.',
+      'goalReached': [
+        t('goalReached'),
+        if (workout.cooldown.isNotEmpty)
+          locale.startsWith('de')
+              ? 'Beende die Aufzeichnung, wenn du zum Cool-down wechseln möchtest.'
+              : 'Finish the recording when you are ready for your cool-down.',
+      ].join(' '),
+      'completed':
+          locale.startsWith('de')
+              ? 'Aufzeichnung beendet.'
+              : 'Recording stopped.',
+    };
     await poll();
-    if (active) throw StateError('active_session');
+    if (active || _starting) throw StateError('active_session');
     _starting = true;
     late final String id;
     try {
@@ -281,43 +446,6 @@ class CardioProvider extends ChangeNotifier {
     } catch (_) {
       _starting = false;
       rethrow;
-    }
-    String amount(CardioStep s, double fraction) =>
-        s.goal == StepGoal.time
-            ? CardioSpeech.duration(s.amount * fraction, locale)
-            : CardioUnits.distance(s.amount * fraction, profile.units);
-    final steps =
-        workout.expandedSteps().map((s) {
-          final name = s.name.isNotEmpty ? s.name : t(s.intensity.name);
-          var target = CardioTraining.targetDescription(
-            s,
-            profile.units,
-            t,
-            cycling: workout.sport == CardioSport.cycling,
-          );
-          if (workout.sport == CardioSport.running &&
-              s.primaryTarget == 'pace') {
-            if (s.maxSpeed != null && s.minSpeed == null) {
-              target =
-                  '${t('notFaster')} ${CardioSpeech.pace(s.maxSpeed!, profile.units, locale)}';
-            } else if (s.minSpeed != null && s.maxSpeed != null) {
-              target =
-                  '${CardioSpeech.pace(s.maxSpeed!, profile.units, locale)} – ${CardioSpeech.pace(s.minSpeed!, profile.units, locale)}';
-            }
-          }
-          return {
-            ...s.toJson(),
-            'displayName': name,
-            'startCue': '$name. ${amount(s, 1)}. ${t('target')}: $target.',
-            'halfCue': '${t('half')}. ${t('remaining')}: ${amount(s, .5)}.',
-            'nearCue':
-                '${t('remaining')}: ${s.goal == StepGoal.distance ? CardioUnits.distance(100, profile.units) : '15 ${t('seconds')}'}.',
-            'endCue': '${t('completed')}. $name. ${t('target')}: $target.',
-          };
-        }).toList();
-    for (var i = 0; i + 1 < steps.length; i++) {
-      steps[i]['nearCue'] =
-          '${steps[i]['nearCue']} ${t('next')}: ${steps[i + 1]['startCue']}';
     }
     try {
       await api.start(
@@ -341,26 +469,12 @@ class CardioProvider extends ChangeNotifier {
           'sport': workout.sport.name,
           'indoor': workout.indoor,
           'autoPause': workout.autoPause,
-          'audioEnabled': profile.planning.audio ?? true,
+          'waitForGps': !workout.indoor && waitForGps,
+          'audioEnabled': audioEnabled ?? profile.planning.audio ?? true,
           'locale': locale,
           'steps': steps,
           'startedAt': DateTime.now().toUtc().millisecondsSinceEpoch,
-          'messages': {
-            for (final key in [
-              'half',
-              'nearEnd',
-              'slower',
-              'faster',
-              'gpsLost',
-              'paused',
-              'resume',
-              'completed',
-              'average',
-              'goalReached',
-              'continueEasy',
-            ])
-              key: t(key),
-          },
+          'messages': messages,
           'unitMeters': CardioUnits.distanceUnit(profile.units),
           'cooldown': workout.cooldown.map((s) => s.toJson()).toList(),
         }),
@@ -391,7 +505,10 @@ class CardioProvider extends ChangeNotifier {
   }
 
   Future<void> finish() async {
-    await api.finish();
+    if (_saving) return;
+    await _pollDone?.future;
+    if (_disposed || _suspended || _saving) return;
+    if (!_saveFailed) await api.finish();
     await poll();
   }
 

@@ -13,6 +13,22 @@ import '../services/account_deletion.dart';
 import '../services/local_backup_service.dart';
 import '../services/settings_database.dart';
 
+/// Immutable metadata for the exact archive presented to the user.
+class CloudBackup {
+  const CloudBackup({
+    required this.uid,
+    this.email,
+    this.generation,
+    this.updated,
+  });
+  final String uid;
+  final String? email, generation;
+  final DateTime? updated;
+
+  bool matches(String? account, String? version, DateTime? changedAt) =>
+      uid == account && generation == version && updated == changedAt;
+}
+
 class CloudSyncProvider extends ChangeNotifier {
   CloudSyncProvider() {
     DataOperation.instance.addListener(_operationChanged);
@@ -26,7 +42,6 @@ class CloudSyncProvider extends ChangeNotifier {
   bool _isBusy = false;
   bool _disposed = false;
   bool pendingLocalDeletion = false;
-  String? _optionalCloudErrorCode;
   Timer? _periodicCheck;
   Timer? _immediateDebounce;
   StreamSubscription<User?>? _authSubscription;
@@ -38,7 +53,6 @@ class CloudSyncProvider extends ChangeNotifier {
   int get lastSyncMillis => _lastSyncMillis;
   User? get user => FirebaseAuth.instance.currentUser;
   bool get isSignedIn => user != null;
-  String? get optionalCloudErrorCode => _optionalCloudErrorCode;
 
   void _operationChanged() {
     if (!_disposed) notifyListeners();
@@ -55,8 +69,10 @@ class CloudSyncProvider extends ChangeNotifier {
     pendingLocalDeletion =
         await DataLifecycleCoordinator.instance.hasConfirmedLocalDeletion();
     final enabled = await _settings.getSyncEnabled();
+    if (_disposed) return;
     _syncEnabled = !DataOperation.instance.isBusy && enabled;
     _lastSyncMillis = await _settings.getLastSyncMillis();
+    if (_disposed) return;
     _authSubscription = FirebaseAuth.instance.authStateChanges().listen((_) {
       _attachAutoChecks();
       if (!_disposed) notifyListeners();
@@ -128,52 +144,74 @@ class CloudSyncProvider extends ChangeNotifier {
     }, blocking: false);
   }
 
-  Future<void> restoreNow() async {
-    if (!isSignedIn) throw StateError('Not signed in.');
-    await _withBusy(() async {
-      final uid = user!.uid;
-      final reference = FirebaseStorage.instance.ref(
-        'users/$uid/backups/v2/latest.zip',
+  Future<CloudBackup?> latestBackup() async {
+    final account = user;
+    if (account == null) throw StateError('Not signed in.');
+    try {
+      final metadata =
+          await FirebaseStorage.instance
+              .ref('users/${account.uid}/backups/v2/latest.zip')
+              .getMetadata();
+      if (user?.uid != account.uid) throw StateError('Account changed');
+      return CloudBackup(
+        uid: account.uid,
+        email: account.email,
+        generation: metadata.generation,
+        updated: metadata.updated,
       );
+    } on FirebaseException catch (error) {
+      if (error.code == 'object-not-found' && user?.uid == account.uid) {
+        return null;
+      }
+      rethrow;
+    }
+  }
+
+  Future<void> restoreNow(CloudBackup confirmed) => _withBusy(() async {
+    if (user?.uid != confirmed.uid) throw StateError('Account changed');
+    final reference = FirebaseStorage.instance.ref(
+      'users/${confirmed.uid}/backups/v2/latest.zip',
+    );
+    Future<void> verify() async {
       final metadata = await reference.getMetadata();
+      if (!confirmed.matches(
+        user?.uid,
+        metadata.generation,
+        metadata.updated,
+      )) {
+        throw StateError('Backup changed');
+      }
       if ((metadata.size ?? 0) >
           LocalBackupService.maximumStreamingArchiveBytes) {
         throw StateError('Backup exceeds size limit');
       }
-      final directory = await (await getTemporaryDirectory()).createTemp(
-        'trainy-cloud-',
-      );
-      final file = File('${directory.path}/backup.zip');
-      try {
-        await reference.writeToFile(file);
-        await DataOperation.instance.mutateLocal(
-          () => LocalBackupService.instance.restoreZipFile(file),
-        );
-      } finally {
-        await directory.delete(recursive: true);
-      }
-      _syncEnabled = false;
-      await _settings.setSyncEnabled(false);
-    });
-  }
-
-  Future<bool> remoteBackupExists() async {
-    if (!isSignedIn) return false;
-    try {
-      await FirebaseStorage.instance
-          .ref('users/${user!.uid}/backups/v2/latest.zip')
-          .getMetadata();
-      _optionalCloudErrorCode = null;
-      return true;
-    } on FirebaseException catch (error) {
-      if (error.code == 'object-not-found') return false;
-      // Cloud is optional. Missing permissions or connectivity must never
-      // block onboarding or local training data.
-      _optionalCloudErrorCode = error.code;
-      if (!_disposed) notifyListeners();
-      return false;
     }
-  }
+
+    await verify();
+    final directory = await (await getTemporaryDirectory()).createTemp(
+      'trainy-cloud-',
+    );
+    final file = File('${directory.path}/backup.zip');
+    try {
+      await reference.writeToFile(file);
+      // The latest.zip alias might have changed while downloading.
+      await verify();
+      await DataOperation.instance.mutateLocal(
+        () => LocalBackupService.instance.restoreZipFile(file),
+      );
+      try {
+        await _settings.setOnboardingDone(true);
+      } catch (_) {
+        // The import succeeded. The welcome marker is only a startup hint.
+      }
+    } finally {
+      try {
+        await directory.delete(recursive: true);
+      } on FileSystemException {
+        // Cleanup does not change whether the database was replaced.
+      }
+    }
+  });
 
   /// Deletes all objects below users/{uid}. Local data and Auth remain intact.
   Future<void> deleteCloudData() async {

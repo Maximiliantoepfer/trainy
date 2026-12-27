@@ -2,6 +2,7 @@ import '../models/training_program.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import '../l10n/planning_l10n.dart';
+import '../l10n/running_pace_l10n.dart';
 import '../l10n/cardio_l10n.dart';
 import '../models/cardio.dart';
 import '../providers/cardio_provider.dart';
@@ -20,11 +21,21 @@ class CardioProfileScreen extends StatefulWidget {
     this.setupRepository,
     this.initialQuestion,
     this.offerReplan = true,
+    this.planDays,
+    this.planCount,
+    this.planMinutes,
+    this.dailyLimit,
+    this.reassess = false,
+    this.planGoal,
   });
   final CardioProvider provider;
   final TrainingProgramRepository? setupRepository;
   final String? initialQuestion;
   final bool offerReplan;
+  final List<int>? planDays;
+  final int? planCount, planMinutes, dailyLimit;
+  final bool reassess;
+  final String? planGoal;
   @override
   State<CardioProfileScreen> createState() => _CardioProfileScreenState();
 }
@@ -64,6 +75,11 @@ class _CardioProfileScreenState extends State<CardioProfileScreen> {
       widget.setupRepository ??
       TrainingProgramRepository(database: widget.provider.repository.db);
   late AthleteRunningProfile _original;
+  // A complete profile can edit the reference without revisiting other pages.
+  late final bool _referenceOnly =
+      widget.initialQuestion == 'reference' &&
+      ProfileReadiness.running(_original).isEmpty;
+  late double? _originalSeconds;
   AthleteRunningProfile? _history;
   String _loadSource = 'unknown';
   RunningLevel? _level;
@@ -75,47 +91,94 @@ class _CardioProfileScreenState extends State<CardioProfileScreen> {
       _otherDistance = false,
       _ready = false,
       _busy = false;
-  int _step = 0;
+  String _current = 'goal';
+  final _trail = <String>[];
+  bool _showDetails = false;
+  bool _failedWrite = false;
+  static const _details = {
+    'reference',
+    'referenceKind',
+    'testDate',
+    'restPulse',
+    'maxPulse',
+    'pulseSource',
+    'zoneMethod',
+    'routes',
+    'hardTrainingDays',
+    'customDayBudgets',
+    'longest',
+    'week',
+  };
+  bool get _sharedWeek =>
+      widget.planDays != null &&
+      widget.planCount != null &&
+      widget.planMinutes != null;
+  bool get _advanced =>
+      !_returning &&
+      (_level == RunningLevel.intermediate ||
+          _level == RunningLevel.experienced);
+  bool get _walk =>
+      _fields.containsKey('continuous') && (_number('continuous') ?? 30) < 30;
+  bool get _hasLong =>
+      _planning['longestMinutes'] != null ||
+      (_fields.containsKey('longest') && _meters('longest') > 0);
+  String get _draftKey =>
+      widget.initialQuestion != null
+          ? 'running-profile:${widget.initialQuestion}'
+          : widget.reassess
+          ? 'running-profile:restart'
+          : 'running-profile';
   Future<void> _writes = Future.value();
   List<String> get _steps => [
     'goal',
     'complaints',
     'level',
-    if (_level != RunningLevel.starting || _returning) 'experience',
+    if (_advanced) 'experience',
     if (_returning) 'breakWeeks',
     'continuous',
-    if (_level == RunningLevel.starting ||
-        (_fields['continuous'] != null &&
-            (_number('continuous') ?? 0) < 30)) ...[
-      'walkMinutes',
-      'walkPreparation',
-    ],
+    if (_walk) 'walkMinutes',
     'frequency',
-    'volume',
-    'longest',
-    if (_planning['longestMinutes'] != null ||
-        (_fields['longest'] != null && _meters('longest') > 0)) ...[
-      'longestDate',
-      'longestEffort',
-    ],
-    'desiredDays',
-    'availableDays',
-    'minutesPerSession',
-    'customDayBudgets',
-    'hardTrainingDays',
-    if (_level == RunningLevel.experienced) 'highLoadTolerated',
-    'reference',
-    if (_kind != 'none') 'referenceKind',
-    if (_kind == 'maximal') 'testDate',
-    'restPulse',
-    'maxPulse',
-    'pulseSource',
-    'zoneMethod',
-    if (_planning['zoneMethod'] == 'manual')
-      ...List.generate(6, (i) => 'zone$i'),
-    'routes',
+    if (_advanced) 'longest',
+    if (_hasLong) ...['longestDate', 'longestEffort'],
+    if (!_sharedWeek) 'week',
+    if (_advanced && _level == RunningLevel.experienced) 'highLoadTolerated',
     'review',
   ];
+
+  String _page(String key) => switch (key) {
+    'availableDays' || 'desiredDays' || 'minutesPerSession' => 'week',
+    'walkPreparation' => 'walkMinutes',
+    'volume' || 'weeklyMinutes' => 'frequency',
+    'referenceKind' when _seconds == null => 'reference',
+    _ => key,
+  };
+
+  void _open(String key) {
+    if (_current == key) return;
+    if (key == 'review' && _trail.contains('review')) {
+      // Finishing a detail opened from the review should not add a loop
+      // back through the same review and the just-confirmed detail.
+      _trail.removeRange(_trail.lastIndexOf('review'), _trail.length);
+    } else {
+      _trail.add(_current);
+    }
+    _current = key;
+  }
+
+  String _nextMissing() {
+    final missing = ProfileReadiness.running(_profile()).map(_page).toSet();
+    if (_advanced && !_confirmed.contains('longest') && !_hasLong) {
+      missing.add('longest');
+    }
+    if (_advanced &&
+        _level == RunningLevel.experienced &&
+        _planning['highLoadTolerated'] == null) {
+      missing.add('highLoadTolerated');
+    }
+    return _steps.where(missing.contains).firstOrNull ??
+        missing.firstOrNull ??
+        'review';
+  }
 
   @override
   void initState() {
@@ -129,9 +192,21 @@ class _CardioProfileScreenState extends State<CardioProfileScreen> {
     try {
       final p = widget.provider.profile;
       _original = p;
+      final best =
+          _referenceOnly &&
+          p.bestSeconds != null &&
+          (p.referenceSeconds == null ||
+              p.isMaximal ||
+              p.referenceKind != 'runWalk' &&
+                  p.hasRecentBenchmark(DateTime.now()));
+      _originalSeconds = best ? p.bestSeconds : p.referenceSeconds;
+      final meters =
+          best
+              ? p.bestMeters
+              : _referenceOnly && _originalSeconds == null
+              ? 5000.0
+              : p.referenceMeters;
       _planning.addAll(p.planning.toJson());
-      _planning['goal'] ??= 'runFaster';
-      _planning['complaints'] ??= 'none';
       _planning['customDayBudgets'] = p.planning.dayMinutes.isNotEmpty;
       _planning['audio'] ??= true;
       _planning['walkBreaks'] ??= true;
@@ -143,11 +218,11 @@ class _CardioProfileScreenState extends State<CardioProfileScreen> {
       String distance(double m) =>
           NumberFormat('0.########', locale).format(m / unit);
       final values = <String, String>{
-        'distance': distance(p.referenceMeters),
+        'distance': distance(meters),
         'time':
-            p.referenceSeconds == null
+            _originalSeconds == null
                 ? ''
-                : CardioUnits.clock(p.referenceSeconds!),
+                : CardioUnits.clock(_originalSeconds!),
         'continuous':
             p.confirmedAnswers.contains('continuous') || p.continuousMinutes > 0
                 ? '${p.continuousMinutes}'
@@ -156,10 +231,7 @@ class _CardioProfileScreenState extends State<CardioProfileScreen> {
         'restPulse': p.restingHeartRate?.toString() ?? '',
         'maxPulse': p.maximumHeartRate?.toString() ?? '',
       };
-      _canonical.addAll({
-        'distance': p.referenceMeters,
-        'longest': p.longestMeters,
-      });
+      _canonical.addAll({'distance': meters, 'longest': p.longestMeters});
       _originalText.addAll(values);
       _level = p.level;
       _months =
@@ -169,11 +241,11 @@ class _CardioProfileScreenState extends State<CardioProfileScreen> {
           p.weeklyMeters == 0 && p.loadSource == 'unknown'
               ? null
               : p.weeklyMeters;
-      _kind = p.referenceKind;
-      _date = p.referenceDate;
+      _kind = best ? 'maximal' : p.referenceKind;
+      _date = best ? p.bestDate : p.referenceDate;
       _returning = p.returningAfterBreak;
       _confirmed.addAll(p.confirmedAnswers);
-      final draft = await _repo.draft('running-profile');
+      final draft = await _repo.draft(_draftKey);
       if (!mounted) return;
       String? restoredStep;
       if (draft != null) {
@@ -230,28 +302,50 @@ class _CardioProfileScreenState extends State<CardioProfileScreen> {
           if (draft['version'] == 2) restoredStep = draft['stepKey'] as String?;
         }
       }
+      // Only external appointments belong in the profile. Strength slots are
+      // accounted for by the plan engine on their actual dates.
       if (!_confirmed.contains('hardTrainingDays')) {
-        final programs = await _repo.plans();
-        final activeId = await _repo.activeId();
-        final program = programs.where((p) => p.id == activeId).firstOrNull;
-        final draft = await _repo.draft('plan:new');
-        final draftProgram =
-            draft?['program'] is Map
-                ? TrainingProgram.fromJson(
-                  Map<String, dynamic>.from(draft!['program'] as Map),
-                )
-                : null;
-        _planning['hardTrainingDays'] =
-            (draftProgram ?? program)?.currentSlots
-                .where((s) => s.kind == 'strength' && s.legHeavy)
-                .map((s) => s.weekday)
-                .toSet()
-                .toList() ??
-            _planning['hardTrainingDays'] ??
-            [];
+        _planning['hardTrainingDays'] = <int>[];
       }
-      _planning['goal'] ??= 'runFaster';
-      _planning['complaints'] ??= 'none';
+      if (!_confirmed.contains('complaints')) _planning['complaints'] = null;
+      if (!_confirmed.contains('goal')) _planning['goal'] = null;
+      if (widget.planGoal?.isNotEmpty == true && draft == null) {
+        _planning['goal'] = widget.planGoal;
+      }
+      if (_sharedWeek) {
+        _availableDays = widget.planDays!.toSet().toList()..sort();
+        _planning['desiredDays'] = widget.planCount;
+        // A shared time limit is a default, not seven permanent overrides.
+        // Otherwise later edits of the session length would have no effect.
+        _planning['minutesPerSession'] = widget.planMinutes!.clamp(
+          10,
+          widget.dailyLimit ?? 300,
+        );
+        _confirmed.addAll([
+          'availableDays',
+          'desiredDays',
+          'minutesPerSession',
+        ]);
+      }
+      if (_kind == null && values['time']!.isEmpty) _kind = 'none';
+      if (widget.reassess && draft == null) {
+        _confirmed.removeAll([
+          'level',
+          'complaints',
+          'breakWeeks',
+          'continuous',
+          'frequency',
+          'volume',
+          'walkPreparation',
+          'walkMinutes',
+        ]);
+        _planning['complaints'] = null;
+        _planning['breakWeeks'] = null;
+        _planning['walkPreparation'] = null;
+        _planning['walkMinutes'] = null;
+        _returning = false;
+        _level = null;
+      }
       _otherDistance = _canonical['distance'] != 5000;
       for (final entry in values.entries) {
         _fields[entry.key] = TextEditingController(text: entry.value)
@@ -259,13 +353,22 @@ class _CardioProfileScreenState extends State<CardioProfileScreen> {
       }
       // Conditional questions depend on restored controller values. Resolve
       // the named step only after all those values have been installed.
-      _step =
-          (widget.initialQuestion ?? restoredStep) == null
-              ? 0
-              : _steps
-                  .indexOf(widget.initialQuestion ?? restoredStep!)
-                  .clamp(0, _steps.length - 1);
+      final restored =
+          _referenceOnly ? 'reference' : restoredStep ?? widget.initialQuestion;
+      final page = restored == null ? null : _page(restored);
+      _current =
+          page != null &&
+                  (_steps.contains(page) ||
+                      _details.contains(page) ||
+                      RegExp(r'^zone[0-5]$').hasMatch(page))
+              ? page
+              : _nextMissing();
+      if (widget.initialQuestion == null && _sharedWeek && _current == 'week') {
+        _current = _nextMissing();
+      }
+      if (page == 'reference' && _kind == 'none') _kind = null;
       setState(() => _ready = true);
+      if (_referenceOnly) return;
       // History is a suggestion, never an implicit answer to a required question.
       try {
         final suggested = await _repo.withRecentLoad(
@@ -285,8 +388,13 @@ class _CardioProfileScreenState extends State<CardioProfileScreen> {
     }
   }
 
-  double? _number(String key) =>
-      double.tryParse(_fields[key]!.text.trim().replaceAll(',', '.'));
+  double? _number(String key) {
+    final value = double.tryParse(
+      _fields[key]!.text.trim().replaceAll(',', '.'),
+    );
+    return value != null && value.isFinite ? value : null;
+  }
+
   double _meters(String key) =>
       _fields[key]!.text == _originalText[key]
           ? _canonical[key]!
@@ -295,17 +403,16 @@ class _CardioProfileScreenState extends State<CardioProfileScreen> {
       _kind == 'none'
           ? null
           : _fields['time']!.text == _originalText['time']
-          ? _original.referenceSeconds
+          ? _originalSeconds
           : CardioUnits.parseDuration(_fields['time']!.text);
 
   void _persist() {
     if (!_ready) return;
     final data = <String, dynamic>{
       'version': 2,
-      'stepKey': _steps[_step],
-      'planning': _planning,
-      'availableDays': _availableDays,
-      'step': _step,
+      'stepKey': _current,
+      'planning': Map<String, dynamic>.from(_planning),
+      'availableDays': [..._availableDays],
       'level': _level?.name,
       'months': _months,
       'frequency': _frequency,
@@ -323,8 +430,12 @@ class _CardioProfileScreenState extends State<CardioProfileScreen> {
       },
     };
     _writes = _writes
-        .then((_) => _repo.saveDraft('running-profile', data))
+        .then((_) async {
+          await _repo.saveDraft(_draftKey, data);
+          _failedWrite = false;
+        })
         .catchError((Object _) {
+          _failedWrite = true;
           if (mounted) setState(() => _error = 'savingError');
         });
   }
@@ -339,20 +450,24 @@ class _CardioProfileScreenState extends State<CardioProfileScreen> {
 
   AthleteRunningProfile _profile() => AthleteRunningProfile.fromJson({
     ..._original.toJson(),
-    'setupVersion': 3,
-    'planning': _planning,
-    'weekdays': _availableDays,
-    'confirmedAnswers': _confirmed.toList(),
-    'level': _level?.name,
-    'experienceMonths': _months ?? 0,
-    'returningAfterBreak': _returning,
+    'confirmedAnswers':
+        _referenceOnly
+            ? {
+              ..._original.confirmedAnswers,
+              'reference',
+              if (_kind != 'none') 'referenceKind',
+            }.toList()
+            : _confirmed.toList(),
     'referenceKind': _kind,
-    'referenceMeters': _meters('distance'),
+    'referenceMeters':
+        _kind == 'none' ? _original.referenceMeters : _meters('distance'),
     'referenceSeconds': _seconds,
     'referenceDate': _kind == 'maximal' ? _date?.toIso8601String() : null,
     'isMaximal': _kind == 'maximal',
-    if (_kind == 'maximal') ...{'bestSeconds': null, 'bestDate': null},
-    'continuousMinutes': _number('continuous')?.toInt() ?? 0,
+    if (_kind == 'maximal' || _referenceOnly) ...{
+      'bestSeconds': null,
+      'bestDate': null,
+    },
     'canRunFiveKm':
         _kind == 'runWalk'
             ? false
@@ -361,24 +476,38 @@ class _CardioProfileScreenState extends State<CardioProfileScreen> {
                     (_number('continuous') ?? 0) * 60 >= _seconds!
                 ? true
                 : null),
-    'recentRunsPerWeek': _frequency,
-    'weeklyMeters': _volume,
-    'loadSource':
-        _volume == null && _planning['weeklyMinutes'] == null
-            ? 'unknown'
-            : _loadSource,
-    'longestMeters': _meters('longest'),
-    'restingHeartRate': _number('restPulse')?.toInt(),
-    'maximumHeartRate': _number('maxPulse')?.toInt(),
+    if (!_referenceOnly) ...{
+      'setupVersion': 4,
+      'planning': _planning,
+      'weekdays': _availableDays,
+      'level': _level?.name,
+      'experienceMonths': _months ?? 0,
+      'returningAfterBreak': _returning,
+      'continuousMinutes': _number('continuous')?.toInt() ?? 0,
+      'recentRunsPerWeek': _frequency,
+      'weeklyMeters': _volume,
+      'loadSource':
+          _volume == null && _planning['weeklyMinutes'] == null
+              ? 'unknown'
+              : _loadSource,
+      'longestMeters': _meters('longest'),
+      'restingHeartRate': _number('restPulse')?.toInt(),
+      'maximumHeartRate': _number('maxPulse')?.toInt(),
+    },
   });
 
   String? _validate(String key, String? raw) {
     final empty = (raw ?? '').trim().isEmpty;
+    if (_kind == 'none' && key == 'distance') return null;
     if (key == 'time') {
       if (_kind == 'none') return null;
-      return _seconds == null || _seconds! <= 0
-          ? context.planning('normalDurationError')
-          : null;
+      final seconds = _seconds;
+      if (seconds == null || !seconds.isFinite || seconds <= 0) {
+        return context.planning('normalDurationError');
+      }
+      final speed = _meters('distance') / seconds;
+      // Catch unit mistakes such as entering a pace instead of a total time.
+      return speed < .1 || speed > 12 ? context.paceCopy('invalidPace') : null;
     }
     if (empty && ['longest', 'restPulse', 'maxPulse'].contains(key)) {
       return null;
@@ -404,13 +533,21 @@ class _CardioProfileScreenState extends State<CardioProfileScreen> {
   }
 
   Future<void> _later() async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    _persist();
     await _writes;
-    if (mounted) Navigator.pop(context, false);
+    if (!mounted) return;
+    if (_failedWrite) {
+      setState(() => _busy = false);
+      if (!await confirmUnsavedProfileExit(context) || !mounted) return;
+    }
+    Navigator.pop(context, false);
   }
 
   Future<void> _next() async {
     if (_busy || !_form.currentState!.validate()) return;
-    final key = _steps[_step];
+    final key = _current;
     if (_adaptive.contains(key) &&
         ![
           'weeklyMinutes',
@@ -423,29 +560,36 @@ class _CardioProfileScreenState extends State<CardioProfileScreen> {
       setState(() => _error = 'answerRequired');
       return;
     }
-    if (key == 'availableDays' &&
-        (_availableDays.isEmpty ||
+    if (key == 'week' &&
+        (_planning['desiredDays'] == null ||
+            (_planning['minutesPerSession'] as int? ?? 0) < 10 ||
+            (_planning['minutesPerSession'] as int? ?? 0) > 300 ||
+            _availableDays.isEmpty ||
             _availableDays.length < (_planning['desiredDays'] as int? ?? 1))) {
+      setState(() => _error = 'noWeekFits');
+      return;
+    }
+    if (key == 'week') {
+      _confirmed.addAll(['availableDays', 'desiredDays', 'minutesPerSession']);
+    }
+    if (key == 'walkMinutes' && _planning['walkPreparation'] == null) {
       setState(() => _error = 'answerRequired');
       return;
     }
     if ((key == 'level' && _level == null) ||
         (key == 'experience' && _months == null) ||
         (key == 'frequency' && !_confirmed.contains(key)) ||
-        (key == 'referenceKind' && _kind == null)) {
+        ((key == 'referenceKind' || _referenceOnly) && _kind == null)) {
       setState(() => _error = 'answerRequired');
       return;
     }
-    if (key == 'testDate' && _date == null) {
+    if ((key == 'testDate' || _referenceOnly && _kind == 'maximal') &&
+        (_date == null || _date!.isAfter(DateTime.now()))) {
       setState(() => _error = 'dateRequired');
       return;
     }
     _confirmed.add(key);
-    if (key == 'level' && _level == RunningLevel.starting && !_returning) {
-      _months = 0;
-      _confirmed.add('experience');
-    }
-    if (key == 'volume') _confirmed.add('weeklyMinutes');
+    if (key == 'frequency') _confirmed.add('volume');
     if (key == 'customDayBudgets' && _planning[key] != true) {
       _planning['dayMinutes'] = <String, int>{};
     }
@@ -453,11 +597,9 @@ class _CardioProfileScreenState extends State<CardioProfileScreen> {
       _planning['routePreference'] = 'distance';
       _confirmed.add('routes');
     }
-    if (key != 'review') {
+    if (key != 'review' && !_referenceOnly) {
       final followUp = switch (key) {
-        'level' => _steps.contains('experience') ? 'experience' : null,
-        'experience' => _returning ? 'breakWeeks' : null,
-        'longest' => _steps.contains('longestDate') ? 'longestDate' : null,
+        'longest' => _hasLong ? 'longestDate' : null,
         'longestDate' => 'longestEffort',
         'reference' => _kind != 'none' ? 'referenceKind' : null,
         'referenceKind' => _kind == 'maximal' ? 'testDate' : null,
@@ -469,14 +611,11 @@ class _CardioProfileScreenState extends State<CardioProfileScreen> {
         'zone4' => 'zone5',
         _ => null,
       };
-      _change(
-        () =>
-            _step =
-                widget.initialQuestion == null
-                    ? _step + 1
-                    : _steps.indexOf(followUp ?? 'review'),
-      );
-      return;
+      final target = followUp ?? _nextMissing();
+      if (target != 'review' || widget.initialQuestion == null) {
+        _change(() => _open(target));
+        return;
+      }
     }
     // Validate all screens again, including imported or restored drafts.
     for (final e
@@ -488,8 +627,10 @@ class _CardioProfileScreenState extends State<CardioProfileScreen> {
           'restPulse': 'restPulse',
           'maxPulse': 'maxPulse',
         }.entries) {
+      if (_referenceOnly && e.value != 'reference') continue;
+      if (_kind == 'none' && e.value == 'reference') continue;
       if (_validate(e.key, _fields[e.key]!.text) != null) {
-        _change(() => _step = _steps.indexOf(e.value));
+        _change(() => _open(e.value));
         return;
       }
     }
@@ -499,9 +640,8 @@ class _CardioProfileScreenState extends State<CardioProfileScreen> {
           p,
         ).where((k) => k != 'confirmProfile').toList();
     if (missing.isNotEmpty) {
-      final index = _steps.indexOf(missing.first);
       _change(() {
-        _step = index < 0 ? 0 : index;
+        _open(_page(missing.first));
         _error = 'answerRequired';
       });
       return;
@@ -512,25 +652,26 @@ class _CardioProfileScreenState extends State<CardioProfileScreen> {
       setState(() => _error = 'numberError');
       return;
     }
-    if (_level!.index > RunningAssessment.level(p).index && !_returning) {
-      setState(() => _error = 'levelMismatch');
-      return;
-    }
+    // The generator already uses the assessed level. A disagreement with
+    // self-rating is explained on review instead of blocking the user.
     setState(() => _busy = true);
     try {
       await _writes;
       ProfileReadiness.requireRunning(p);
       await widget.provider.repository.saveProfile(p);
-      final user = await _repo.userProfile();
-      await _repo.saveUserProfile(
-        UserTrainingProfile.fromJson({
-          ...user.toJson(),
-          'interests': {...user.interests, 'running'}.toList(),
-          'interestsVersion': 1,
-        }),
-      );
-      await _repo.clearDraft('running-profile');
+      if (!_referenceOnly) {
+        final user = await _repo.userProfile();
+        await _repo.saveUserProfile(
+          UserTrainingProfile.fromJson({
+            ...user.toJson(),
+            'interests': {...user.interests, 'running'}.toList(),
+            'interestsVersion': 1,
+          }),
+        );
+      }
       await widget.provider.load();
+      if (widget.provider.error != null) throw StateError('profile_reload');
+      await _repo.clearDraft(_draftKey);
       if (widget.offerReplan && widget.setupRepository == null) {
         final activeId = await _repo.activeId();
         final active =
@@ -554,6 +695,20 @@ class _CardioProfileScreenState extends State<CardioProfileScreen> {
       if (mounted) setState(() => _busy = false);
     }
   }
+
+  Widget _reviewLink(String key, {String? value, String? label}) => ListTile(
+    contentPadding: EdgeInsets.zero,
+    title: Text(label ?? context.planning('input$key')),
+    subtitle: value == null ? null : Text(value),
+    trailing: const Icon(Icons.chevron_right),
+    onTap:
+        _busy
+            ? null
+            : () => _change(() {
+              if (key == 'reference' && _kind == 'none') _kind = null;
+              _open(_page(key));
+            }),
+  );
 
   Widget _field(String key, {String? suffix, String? label}) => Padding(
     padding: const EdgeInsets.only(bottom: 16),
@@ -589,7 +744,12 @@ class _CardioProfileScreenState extends State<CardioProfileScreen> {
   Future<void> _pickDate() async {
     final d = await showDatePicker(
       context: context,
-      initialDate: _date ?? DateTime.now(),
+      initialDate:
+          _date != null &&
+                  !_date!.isAfter(DateTime.now()) &&
+                  _date!.year >= 2000
+              ? _date
+              : DateTime.now(),
       firstDate: DateTime(2000),
       lastDate: DateTime.now(),
     );
@@ -612,14 +772,15 @@ class _CardioProfileScreenState extends State<CardioProfileScreen> {
             ChoiceChip(
               label: Text(context.recording(value)),
               selected: mode == value,
-              onSelected:
-                  (_) => _change(() {
-                    _planning['volumeUnit'] = value;
-                    _volume = null;
-                    _planning['weeklyMinutes'] = null;
-                    _loadSource =
-                        value == 'unknown' ? 'unknown' : 'selfReported';
-                  }),
+              onSelected: (selected) {
+                if (!selected) return;
+                _change(() {
+                  _planning['volumeUnit'] = value;
+                  _volume = null;
+                  _planning['weeklyMinutes'] = null;
+                  _loadSource = value == 'unknown' ? 'unknown' : 'selfReported';
+                });
+              },
             ),
         ],
       ),
@@ -702,7 +863,9 @@ class _CardioProfileScreenState extends State<CardioProfileScreen> {
           ),
         if (key == 'desiredDays' && _planning[key] == 1)
           Text(label('singleDayHint')),
-        if (key == 'complaints' && _planning[key] != 'none')
+        if (key == 'complaints' &&
+            _planning[key] != null &&
+            _planning[key] != 'none')
           Text(label('restrictedTraining')),
         if (key == 'customDayBudgets' && _planning[key] == true)
           for (final day in _availableDays)
@@ -735,7 +898,12 @@ class _CardioProfileScreenState extends State<CardioProfileScreen> {
                         final values = Map<String, dynamic>.from(
                           _planning['dayMinutes'] as Map? ?? {},
                         );
-                        values['$day'] = int.tryParse(raw);
+                        final minutes = int.tryParse(raw);
+                        if (minutes == null) {
+                          values.remove('$day');
+                        } else {
+                          values['$day'] = minutes;
+                        }
                         _planning['dayMinutes'] = values;
                         _persist();
                       },
@@ -855,7 +1023,7 @@ class _CardioProfileScreenState extends State<CardioProfileScreen> {
               v <
                   (zone
                       ? 25
-                      : key == 'walkMinutes' || key == 'weeklyMinutes'
+                      : key == 'weeklyMinutes'
                       ? 0
                       : 1) ||
               v >
@@ -910,16 +1078,24 @@ class _CardioProfileScreenState extends State<CardioProfileScreen> {
     if (!_ready) {
       return Scaffold(
         body: Center(
-          child: TextButton(
-            onPressed: _load,
-            child: Text(context.planning(_error ?? 'retry')),
-          ),
+          child:
+              _error == null
+                  ? const CircularProgressIndicator()
+                  : TextButton(
+                    onPressed: _load,
+                    child: Text(context.planning(_error ?? 'retry')),
+                  ),
         ),
       );
     }
-    final key = _steps[_step],
+    final key = _current,
         unit = _original.units == DistanceSystem.metric ? 'km' : 'mi';
+    final german = Localizations.localeOf(context).languageCode == 'de';
+    final steps = _steps;
+    final step = steps.indexOf(key);
+    final detail = step < 0;
     final title = switch (key) {
+      'week' => 'currentWeekPlan',
       'experience' => 'experienceQuestion',
       'continuous' => 'continuousQuestion',
       'frequency' => 'frequencyQuestion',
@@ -938,7 +1114,60 @@ class _CardioProfileScreenState extends State<CardioProfileScreen> {
           key.startsWith('budget') ||
           RegExp(r'^zone[0-5]$').hasMatch(key))
         ..._planningQuestion(key),
+      if (key == 'walkMinutes') ...[
+        Text(
+          german
+              ? 'Bitte gib mindestens eine Minute an. Wenn du noch nicht beschwerdefrei gehen kannst, verschiebe die Planung.'
+              : 'Enter at least one minute. If walking is uncomfortable, plan your runs later.',
+        ),
+        const SizedBox(height: 16),
+        Text(context.running('walkPreparation')),
+        ..._planningQuestion('walkPreparation'),
+      ],
+      if (key == 'week') ...[
+        Text(context.planning('sessionsWeekly')),
+        Wrap(
+          spacing: 8,
+          children: [
+            for (int i = 1; i <= 6; i++)
+              ChoiceChip(
+                label: Text('$i×'),
+                selected: _planning['desiredDays'] == i,
+                onSelected: (_) => _change(() => _planning['desiredDays'] = i),
+              ),
+          ],
+        ),
+        const SizedBox(height: 16),
+        Text(context.planning('inputminutesPerSession')),
+        ..._planningQuestion('minutesPerSession'),
+        const SizedBox(height: 16),
+        Text(context.planning('inputavailableDays')),
+        Wrap(
+          spacing: 8,
+          children: [
+            for (int day = 1; day <= 7; day++)
+              FilterChip(
+                label: Text(
+                  DateFormat.E(
+                    Localizations.localeOf(context).toString(),
+                  ).format(DateTime(2024, 1, day)),
+                ),
+                selected: _availableDays.contains(day),
+                onSelected:
+                    (v) => _change(() {
+                      if (v) {
+                        _availableDays.add(day);
+                        _availableDays.sort();
+                      } else {
+                        _availableDays.remove(day);
+                      }
+                    }),
+              ),
+          ],
+        ),
+      ],
       if (key == 'level') ...[
+        if (widget.reassess) Text(context.planning('reviewPause')),
         _choice(
           'new',
           _returning
@@ -959,6 +1188,19 @@ class _CardioProfileScreenState extends State<CardioProfileScreen> {
           (_) {
             _returning = true;
             _level ??= RunningLevel.beginner;
+            if (widget.reassess) {
+              _planning['easySpeed'] = null;
+              _planning['paceUpdatedAt'] = null;
+              _planning['longestMinutes'] = null;
+              _planning['longestDate'] = null;
+              _planning['longestEffort'] = null;
+              _kind = 'none';
+              _fields['time']!.clear();
+              _fields['longest']!.clear();
+              _planning['weeklyMinutes'] = null;
+              _planning['volumeUnit'] = 'unknown';
+              _volume = null;
+            }
           },
         ),
         for (final l in RunningLevel.values.skip(1))
@@ -1006,26 +1248,32 @@ class _CardioProfileScreenState extends State<CardioProfileScreen> {
       ],
       if (key == 'frequency') ...[
         Text(context.recording('frequencyHint')),
-        _choice(
-          -1,
-          _frequency == null && _confirmed.contains(key) ? -1 : null,
-          context.planning('unknown'),
-          (_) {
-            _frequency = null;
-            _confirmed.add(key);
-          },
-        ),
         if (_history?.recentRunsPerWeek != null)
           Text(
             '${context.planning('historySuggestion')}: ${_history!.recentRunsPerWeek}',
           ),
-        for (var i = 0; i <= 7; i++)
-          _choice(i, _frequency, '$i', (v) {
-            _frequency = v;
-            _confirmed.add(key);
-          }),
-      ],
-      if (key == 'volume') ...[
+        Wrap(
+          spacing: 8,
+          children: [
+            for (int i = 0; i <= 8; i++)
+              ChoiceChip(
+                label: Text(i == 8 ? context.planning('unknown') : '$i'),
+                selected:
+                    _confirmed.contains(key) &&
+                    (i == 8 ? _frequency == null : _frequency == i),
+                onSelected:
+                    (_) => _change(() {
+                      _frequency = i == 8 ? null : i;
+                      _confirmed.add(key);
+                    }),
+              ),
+          ],
+        ),
+        const SizedBox(height: 20),
+        Text(
+          context.planning('volumeQuestion'),
+          style: Theme.of(context).textTheme.titleMedium,
+        ),
         if ((_history?.weeklyMeters ?? 0) > 0)
           OutlinedButton(
             onPressed:
@@ -1034,7 +1282,7 @@ class _CardioProfileScreenState extends State<CardioProfileScreen> {
                   _planning['weeklyMinutes'] = null;
                   _planning['volumeUnit'] = 'distance';
                   _loadSource = 'historyConfirmed';
-                  _confirmed.add(key);
+                  _confirmed.add('volume');
                 }),
             child: Text(
               '${context.planning('historySuggestion')}: ${CardioUnits.distance(_history!.weeklyMeters, _original.units)}',
@@ -1043,33 +1291,57 @@ class _CardioProfileScreenState extends State<CardioProfileScreen> {
         ..._volumeQuestion(),
       ],
       if (key == 'reference') ...[
-        TextButton(
-          onPressed:
-              () => _change(() {
-                _kind = 'none';
-                _fields['time']!.clear();
-                _confirmed.add('reference');
-                _step++;
-              }),
-          child: Text(context.running('skipReference')),
-        ),
+        if (!_referenceOnly)
+          TextButton(
+            onPressed:
+                () => _change(() {
+                  _kind = 'none';
+                  _fields['time']!.clear();
+                  _confirmed.add('reference');
+                  _open(_nextMissing());
+                }),
+            child: Text(context.running('skipReference')),
+          ),
         if (_otherDistance)
           _field('distance', suffix: unit, label: context.planning('distance')),
         Text(context.planning('referenceHelp')),
         const SizedBox(height: 16),
-        _field('time', suffix: 'min'),
+        _field(
+          'time',
+          suffix: 'min',
+          label: _referenceOnly ? context.paceCopy('duration') : null,
+        ),
         if (_kind == 'none')
           TextButton(
             onPressed: () => _change(() => _kind = null),
             child: Text(context.planning('referenceQuestion')),
           ),
-        if (!_otherDistance)
+        if (_otherDistance)
+          TextButton(
+            onPressed:
+                () => _change(() {
+                  _otherDistance = false;
+                  _canonical['distance'] = 5000;
+                  _originalText['distance'] = NumberFormat(
+                    '0.########',
+                    Localizations.localeOf(context).toString(),
+                  ).format(5000 / CardioUnits.distanceUnit(_original.units));
+                  _fields['distance']!.text = _originalText['distance']!;
+                }),
+            child: Text(context.paceCopy('fiveKm')),
+          )
+        else
           TextButton(
             onPressed: () => _change(() => _otherDistance = true),
             child: Text(context.planning('otherDistance')),
           ),
       ],
-      if (key == 'referenceKind') ...[
+      if (key == 'referenceKind' || _referenceOnly) ...[
+        if (_referenceOnly)
+          Text(
+            context.planning('referenceKindQuestion'),
+            style: Theme.of(context).textTheme.titleMedium,
+          ),
         for (final e
             in {
               'normal': 'normalReference',
@@ -1082,7 +1354,7 @@ class _CardioProfileScreenState extends State<CardioProfileScreen> {
           style: Theme.of(context).textTheme.bodySmall,
         ),
       ],
-      if (key == 'testDate')
+      if (key == 'testDate' || _referenceOnly && _kind == 'maximal')
         ListTile(
           title: Text(
             _date == null
@@ -1093,6 +1365,18 @@ class _CardioProfileScreenState extends State<CardioProfileScreen> {
           ),
           trailing: const Icon(Icons.calendar_today_outlined),
           onTap: _pickDate,
+        ),
+      if (_referenceOnly && _originalSeconds != null)
+        TextButton.icon(
+          onPressed: () {
+            _change(() {
+              _kind = 'none';
+              _fields['time']!.clear();
+            });
+            _next();
+          },
+          icon: const Icon(Icons.delete_outline_rounded),
+          label: Text(context.paceCopy('remove')),
         ),
       if (key == 'longest') ...[
         ..._planningQuestion('longestMinutes'),
@@ -1109,7 +1393,7 @@ class _CardioProfileScreenState extends State<CardioProfileScreen> {
                 _planning['longestDate'] = null;
                 _planning['longestEffort'] = null;
                 _confirmed.add('longest');
-                _step++;
+                _open(_nextMissing());
               }),
           child: Text(context.recording('unknown')),
         ),
@@ -1133,11 +1417,102 @@ class _CardioProfileScreenState extends State<CardioProfileScreen> {
           }),
         ),
         const SizedBox(height: 16),
-        if (_kind != 'none')
-          Text(
-            '${CardioUnits.distance(_meters('distance'), _original.units, locale: Localizations.localeOf(context).toString())} · ${CardioUnits.clock(_seconds ?? 0)}',
+        _reviewLink(
+          'goal',
+          value:
+              _planning['goal'] == null
+                  ? null
+                  : context.running(_planning['goal'] as String),
+        ),
+        _reviewLink(
+          'complaints',
+          value:
+              _planning['complaints'] == null
+                  ? null
+                  : context.running(_planning['complaints'] as String),
+        ),
+        _reviewLink(
+          'level',
+          value:
+              _returning
+                  ? context.recording('returning')
+                  : _level == null
+                  ? null
+                  : context.planning(_level!.name),
+        ),
+        if (_advanced)
+          _reviewLink(
+            'experience',
+            value: '${_months ?? 0} ${context.planning('months')}',
           ),
-        if (_kind == 'none') Text(context.running('noReference')),
+        if (_returning)
+          _reviewLink(
+            'breakWeeks',
+            label: context.recording('breakWeeks'),
+            value: '${_planning['breakWeeks']} ${context.recording('weeks')}',
+          ),
+        _reviewLink('continuous', value: '${_fields['continuous']!.text} min'),
+        if (_walk)
+          _reviewLink(
+            'walkMinutes',
+            label: context.running('walkMinutes'),
+            value: '${_planning['walkMinutes']} min',
+          ),
+        _reviewLink(
+          'frequency',
+          value: [
+            if (_frequency != null) '$_frequency×',
+            if (_planning['weeklyMinutes'] != null)
+              '${_planning['weeklyMinutes']} min'
+            else if (_volume != null)
+              CardioUnits.distance(_volume!, _original.units)
+            else
+              context.recording('unknown'),
+          ].join(' · '),
+        ),
+        if (!_sharedWeek)
+          _reviewLink(
+            'week',
+            label: context.planning('currentWeekPlan'),
+            value:
+                '${_planning['desiredDays']}× · ${_planning['minutesPerSession']} min',
+          ),
+        if (!_sharedWeek)
+          _reviewLink(
+            'reference',
+            value:
+                _seconds == null
+                    ? context.recording('unknown')
+                    : '${CardioUnits.distance(_meters('distance'), _original.units, locale: Localizations.localeOf(context).toString())} · ${CardioUnits.clock(_seconds!)}',
+          ),
+        _reviewLink(
+          'longest',
+          value:
+              _planning['longestMinutes'] != null
+                  ? '${_planning['longestMinutes']} min'
+                  : _meters('longest') > 0
+                  ? CardioUnits.distance(_meters('longest'), _original.units)
+                  : context.recording('unknown'),
+        ),
+        TextButton.icon(
+          onPressed: () => setState(() => _showDetails = !_showDetails),
+          icon: Icon(_showDetails ? Icons.expand_less : Icons.expand_more),
+          label: Text(
+            german ? 'Weitere Angaben (optional)' : 'More details (optional)',
+          ),
+        ),
+        if (_showDetails) ...[
+          for (final detail in [
+            'hardTrainingDays',
+            if (!_sharedWeek) 'customDayBudgets',
+            'routes',
+            'restPulse',
+            'maxPulse',
+            'zoneMethod',
+          ])
+            _reviewLink(detail),
+          _reviewLink('pulseSource', label: context.running('pulseSource')),
+        ],
         if (_profile().zones.isNotEmpty)
           Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1197,6 +1572,7 @@ class _CardioProfileScreenState extends State<CardioProfileScreen> {
         ),
     ];
     return ProfileQuestion(
+      key: ValueKey('running-page-$key'),
       title: context.planning('runningProfile'),
       question:
           [
@@ -1221,15 +1597,40 @@ class _CardioProfileScreenState extends State<CardioProfileScreen> {
               : RegExp(r'^zone[0-5]$').hasMatch(key)
               ? '${context.running('zoneBoundary')} ${int.parse(key.substring(4)) + 1} / 6'
               : context.planning(title),
-      step: _step,
-      count: _steps.length,
+      step:
+          _referenceOnly
+              ? 0
+              : detail
+              ? 1
+              : _trail.isNotEmpty && step == 0
+              ? 1
+              : step,
+      count:
+          _referenceOnly
+              ? 1
+              : detail
+              ? 3
+              : steps.length,
       formKey: _form,
+      nextLabel:
+          _referenceOnly
+              ? context.paceCopy('save')
+              : _sharedWeek || key != 'review'
+              ? context.planning('next')
+              : null,
       onNext: _next,
       onBack: () {
-        if (_step == 0) {
+        if (_trail.isEmpty) {
           _later();
         } else {
-          _change(() => _step--);
+          _change(() {
+            if (_current == 'reference' &&
+                _kind == null &&
+                _fields['time']!.text.isEmpty) {
+              _kind = 'none';
+            }
+            _current = _trail.removeLast();
+          });
         }
       },
       onLater: _later,

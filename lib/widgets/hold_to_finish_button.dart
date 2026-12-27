@@ -107,10 +107,13 @@ class _HoldState extends State<HoldToFinishButton>
             }
           },
           child: Container(
-            padding: const EdgeInsets.all(16),
+            constraints: const BoxConstraints(minHeight: 48),
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
             decoration: BoxDecoration(
-              color: Theme.of(context).colorScheme.errorContainer,
-              borderRadius: BorderRadius.circular(20),
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(
+                color: Theme.of(context).colorScheme.outlineVariant,
+              ),
             ),
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -119,7 +122,7 @@ class _HoldState extends State<HoldToFinishButton>
                   context.cardio('holdFinish'),
                   textAlign: TextAlign.center,
                   style: TextStyle(
-                    color: Theme.of(context).colorScheme.onErrorContainer,
+                    color: Theme.of(context).colorScheme.onSurface,
                     fontWeight: FontWeight.w600,
                   ),
                 ),
@@ -129,8 +132,11 @@ class _HoldState extends State<HoldToFinishButton>
                   builder:
                       (_, _) => LinearProgressIndicator(
                         value: _progress.value,
-                        color: Colors.white,
-                        backgroundColor: Colors.white24,
+                        color: Theme.of(context).colorScheme.error,
+                        backgroundColor:
+                            Theme.of(
+                              context,
+                            ).colorScheme.surfaceContainerHighest,
                       ),
                 ),
               ],

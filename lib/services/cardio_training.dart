@@ -1,13 +1,87 @@
 import 'dart:math' as math;
+import 'cardio_speech.dart';
 import 'running_plan_engine.dart';
 import 'running_fitness.dart';
 import 'running_rules.dart';
 
 import '../models/cardio.dart';
+import '../models/training_program.dart' show dateKey;
 
 typedef CardioTranslate = String Function(String key);
 
 abstract final class CardioTraining {
+  /// Route length is known up front. The final step's actual remaining
+  /// distance is computed from the phone's measurements at the transition.
+  static List<Map<String, dynamic>> recordingSteps(
+    CardioWorkout workout,
+    DistanceSystem units,
+    CardioTranslate t,
+    String locale,
+  ) {
+    final german = locale.startsWith('de');
+    String distance(double meters) =>
+        CardioSpeech.distance(meters, units, locale);
+    String amount(CardioStep s, double fraction) =>
+        s.goal == StepGoal.time
+            ? CardioSpeech.duration(s.amount * fraction, locale)
+            : distance(s.amount * fraction);
+    final expanded = workout.expandedSteps();
+    final names = CardioSpeech.phaseNames(workout, expanded, t, locale);
+    final steps = List<Map<String, dynamic>>.generate(expanded.length, (index) {
+      final s = expanded[index];
+      final name = names[index];
+      final route = s.routeTotalMeters;
+      final duration =
+          route == null
+              ? amount(s, 1)
+              : '${german ? 'bis' : 'until'} ${CardioUnits.distance(route, units, locale: locale)}';
+      var target = targetDescription(
+        s,
+        units,
+        t,
+        cycling: workout.sport == CardioSport.cycling,
+      );
+      if (workout.sport == CardioSport.running && s.primaryTarget == 'pace') {
+        String pace(double speed) => CardioSpeech.pace(speed, units, locale);
+        if (s.maxSpeed != null && s.minSpeed == null) {
+          target = '${t('notFaster')} ${pace(s.maxSpeed!)}';
+        } else if (s.maxSpeed == null && s.minSpeed != null) {
+          target = '${t('notSlower')} ${pace(s.minSpeed!)}';
+        } else if (s.minSpeed != null && s.maxSpeed != null) {
+          target =
+              '${pace(s.maxSpeed!)} ${german ? 'bis' : 'to'} ${pace(s.minSpeed!)}';
+        }
+      }
+      final includeTarget =
+          !name.contains(target) &&
+          s.movement != 'rest' &&
+          (s.movement != 'walk' ||
+              s.targetSource == 'manual' &&
+                  (s.minSpeed != null || s.maxSpeed != null)) &&
+          s.intensity != CardioIntensity.recovery;
+      final instruction = "${name.replaceAll(' · ', '. ')}. $duration.";
+      return {
+        ...s.toJson(),
+        if (workout.sport == CardioSport.running &&
+            s.movement == 'walk' &&
+            s.targetSource != 'manual')
+          'primaryTarget': 'effort',
+        'displayName': name,
+        'startCue': includeTarget ? '$instruction $target.' : instruction,
+        if (route != null && includeTarget) 'routeTargetCue': target,
+        'halfCue': '${t('half')}. ${t('remaining')} ${amount(s, .5)}.',
+        'nearCue':
+            '${t('remaining')} ${s.goal == StepGoal.distance ? distance(100) : '15 ${t('seconds')}'}.',
+      };
+    });
+    for (var i = 0; i + 1 < steps.length; i++) {
+      // Preview only the next action. Its full target is announced at the switch.
+      steps[i]['nearCue'] =
+          "${steps[i]['nearCue']} ${t('next')} ${names[i + 1].replaceAll(' · ', '. ')}.";
+    }
+    return steps;
+  }
+
   static String targetDescription(
     CardioStep s,
     DistanceSystem units,
@@ -514,6 +588,53 @@ class RunningPlanProposal {
   final List<ScheduledCardioWorkout> occurrences;
   final int baseWeeks;
   final List<String> warnings;
+
+  // Older drafts stored the plan ID only on the enclosing program.
+  factory RunningPlanProposal.fromJson(
+    Map<String, dynamic> r, {
+    required String planId,
+  }) {
+    return RunningPlanProposal(
+      id: r['id'] as String,
+      request: RunningPlanRequest.fromJson(
+        Map<String, dynamic>.from(r['request'] as Map),
+      ),
+      baseWeeks: r['baseWeeks'] as int,
+      warnings: List<String>.from(r['warnings'] as List),
+      occurrences: [
+        for (final e in r['occurrences'] as List)
+          ScheduledCardioWorkout(
+            id: e['id'] as String,
+            planId: e['planId'] as String? ?? planId,
+            date: DateTime.parse(e['date'] as String),
+            workout: CardioWorkout.fromJson(
+              Map<String, dynamic>.from(e['workout'] as Map),
+            ),
+            locked: e['locked'] == true,
+            status: e['status'] as String? ?? 'planned',
+            sessionId: e['sessionId'] as String?,
+          ),
+      ],
+    );
+  }
+  Map<String, dynamic> toJson() => {
+    'id': id,
+    'request': request.toJson(),
+    'baseWeeks': baseWeeks,
+    'warnings': warnings,
+    'occurrences': [
+      for (final o in occurrences)
+        {
+          'id': o.id,
+          'planId': o.planId,
+          'date': dateKey(o.date),
+          'workout': o.workout.toJson(),
+          'locked': o.locked,
+          'status': o.status,
+          'sessionId': o.sessionId,
+        },
+    ],
+  };
 }
 
 class RunningPlanGenerator {

@@ -101,17 +101,10 @@ class _DataProviders extends StatelessWidget {
           create: (_) => WorkoutProvider()..loadWorkouts(),
         ),
         ChangeNotifierProvider(create: (_) => ProgressProvider()),
-        ChangeNotifierProvider(
-          create: (_) => TrainingProgramProvider()..load(),
-        ),
-        ChangeNotifierProvider(
-          create: (_) => CardioProvider()..initialize(),
-          lazy: false,
-        ),
+        ChangeNotifierProvider(create: (_) => TrainingProgramProvider()),
+        ChangeNotifierProvider(create: (_) => CardioProvider(), lazy: false),
         ChangeNotifierProvider(create: (_) => CloudSyncProvider()),
-        ChangeNotifierProvider(
-          create: (_) => ActiveWorkoutProvider()..restorePersistedWorkout(),
-        ),
+        ChangeNotifierProvider(create: (_) => ActiveWorkoutProvider()),
       ],
       child: const _ThemedApp(),
     );
@@ -159,8 +152,11 @@ class _ThemedApp extends StatelessWidget {
       localeResolutionCallback: resolveAppLocale,
       home:
           home ??
-          const OnboardingGate(
-            child: _AppLifecycleReactor(child: MainNavigation()),
+          OnboardingGate(
+            builder:
+                (startInTraining) => _AppLifecycleReactor(
+                  child: MainNavigation(startInTraining: startInTraining),
+                ),
           ),
     );
   }
@@ -182,7 +178,9 @@ class _AppLifecycleReactorState extends State<_AppLifecycleReactor>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      context.read<CloudSyncProvider>().maybeAutoBackup(reason: 'app_start');
+      if (mounted) {
+        context.read<CloudSyncProvider>().maybeAutoBackup(reason: 'app_start');
+      }
     });
   }
 

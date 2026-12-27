@@ -16,8 +16,14 @@ class RunFeedback {
     this.runType,
     this.continuous,
   });
-  final int effort;
-  final bool discomfort;
+  final int? effort;
+  final bool? discomfort;
+  bool get tolerated =>
+      discomfort == false &&
+      effort != null &&
+      effort! >= 1 &&
+      effort! <= 5 &&
+      recovery == 'ready';
   final bool? talkComfort;
   final bool? continuous;
   final String? recovery, runType;
@@ -33,8 +39,8 @@ class RunFeedback {
     'continuous': continuous,
   };
   factory RunFeedback.fromJson(Map<String, dynamic> j) => RunFeedback(
-    effort: (j['rpe'] as num?)?.toInt() ?? 0,
-    discomfort: j['discomfort'] == true,
+    effort: (j['rpe'] as num?)?.toInt(),
+    discomfort: j['discomfort'] as bool?,
     talkComfort: j['talkComfort'] as bool?,
     recovery: j['recovery'] as String?,
     environment: j['environment'] as String? ?? 'unknown',
@@ -48,9 +54,12 @@ class RunningFitnessSnapshot {
     required this.asOf,
     this.sourceIds = const [],
     this.easySourceIds = const [],
+    this.measuredEasySourceIds = const [],
+    this.toleratedSourceIds = const [],
     this.concernSourceIds = const [],
     this.excluded = const {},
     this.weeklySeconds = 0,
+    this.actualWeeklySeconds = 0,
     this.longestSeconds = 0,
     this.easySpeed,
     this.difficult = false,
@@ -60,8 +69,13 @@ class RunningFitnessSnapshot {
   });
   final DateTime asOf;
   final List<String> sourceIds, easySourceIds, concernSourceIds;
+  final List<String> measuredEasySourceIds, toleratedSourceIds;
   final Map<String, String> excluded;
   final double weeklySeconds, longestSeconds;
+
+  /// Recorded load also includes partial sessions. Only weeklySeconds may
+  /// be used as evidence for progression.
+  final double actualWeeklySeconds;
   final double? easySpeed;
   final bool difficult;
   final int successfulRunWalk, toleratedRuns;
@@ -71,11 +85,21 @@ class RunningFitnessSnapshot {
         asOf: DateTime.parse(j['asOf'] as String),
         sourceIds: List<String>.from(j['sourceIds'] as List? ?? []),
         easySourceIds: List<String>.from(j['easySourceIds'] as List? ?? []),
+        measuredEasySourceIds: List<String>.from(
+          j['measuredEasySourceIds'] as List? ?? [],
+        ),
+        toleratedSourceIds: List<String>.from(
+          j['toleratedSourceIds'] as List? ?? [],
+        ),
         concernSourceIds: List<String>.from(
           j['concernSourceIds'] as List? ?? [],
         ),
         excluded: Map<String, String>.from(j['excluded'] as Map? ?? {}),
         weeklySeconds: (j['weeklySeconds'] as num?)?.toDouble() ?? 0,
+        actualWeeklySeconds:
+            (j['actualWeeklySeconds'] as num?)?.toDouble() ??
+            (j['weeklySeconds'] as num?)?.toDouble() ??
+            0,
         longestSeconds: (j['longestSeconds'] as num?)?.toDouble() ?? 0,
         easySpeed: (j['easySpeed'] as num?)?.toDouble(),
         difficult: j['difficult'] == true,
@@ -87,9 +111,12 @@ class RunningFitnessSnapshot {
     'asOf': asOf.toIso8601String(),
     'sourceIds': sourceIds,
     'easySourceIds': easySourceIds,
+    'measuredEasySourceIds': measuredEasySourceIds,
+    'toleratedSourceIds': toleratedSourceIds,
     'concernSourceIds': concernSourceIds,
     'excluded': excluded,
     'weeklySeconds': weeklySeconds,
+    'actualWeeklySeconds': actualWeeklySeconds,
     'longestSeconds': longestSeconds,
     'easySpeed': easySpeed,
     'difficult': difficult,
@@ -171,9 +198,10 @@ class RunningFitness {
         seen = <String>{};
     final groups = <String, List<({String id, double speed, DateTime date})>>{};
     final intervals = <({String id, int start, int end})>[];
-    double total = 0, longest = 0;
+    double total = 0, actual = 0, longest = 0;
     var difficult = false, successes = 0, tolerated = 0;
     final concerns = <String>[];
+    final measured = <String>[], toleratedIds = <String>[];
     final sorted = [...history]..sort(
       (a, b) => ((b['started_at_utc'] as num?) ?? 0).compareTo(
         (a['started_at_utc'] as num?) ?? 0,
@@ -187,6 +215,24 @@ class RunningFitness {
         final snapshot =
             jsonDecode(row['snapshot_json'] as String) as Map<String, dynamic>;
         var recording = CardioRecording.preferred(snapshot, originalRuntime);
+        // A linked watch cannot supply section boundaries, pause state or
+        // completion for a planned phone recording.
+        if (snapshot['workout'] is Map &&
+            originalRuntime['source'] == null &&
+            (originalRuntime.containsKey('goalReached') ||
+                originalRuntime['finishedEarly'] == true ||
+                originalRuntime['recovered'] == true ||
+                (originalRuntime['results'] as List? ?? []).isNotEmpty)) {
+          recording =
+              CardioRecording.all(
+                snapshot,
+                originalRuntime,
+              ).where((r) => r.phone).firstOrNull;
+          if (recording == null) {
+            excluded[id] = 'missingPlannedRecording';
+            continue;
+          }
+        }
         // A watch may have no usable time/distance. Keep one source per run,
         // but do not discard a valid phone measurement in that case.
         if (recording != null &&
@@ -253,10 +299,25 @@ class RunningFitness {
             feedbackJson == null
                 ? null
                 : RunFeedback.fromJson(Map<String, dynamic>.from(feedbackJson));
+        final workout = snapshot['workout'] as Map? ?? snapshot;
+        final template = workout['templateCode'] as String?;
+        final steps = workout['steps'] as List? ?? [];
+        final plannedHard =
+            [
+              'intervalSession',
+              'threshold',
+              'hills',
+              'tempo',
+              'fartlek',
+            ].contains(template) ||
+            steps.any(
+              (s) =>
+                  s['intensity'] == 'interval' || s['intensity'] == 'threshold',
+            );
         final bad =
             feedback != null &&
-            (feedback.discomfort ||
-                feedback.effort >= 8 ||
+            (feedback.discomfort == true ||
+                (!plannedHard && (feedback.effort ?? 0) >= 8) ||
                 feedback.recovery == 'poor');
         if (age <= 14 && bad) {
           difficult = true;
@@ -284,29 +345,29 @@ class RunningFitness {
             runtime['hadPause'] != true;
         final knownDuration =
             runtime['durationBasis'] != 'elapsed' || healthContinuous;
+        if (age <= rules.number('historyDays') && knownDuration) {
+          actual += seconds;
+        }
+        final planned =
+            (runtime['results'] as List? ?? [])
+                .cast<Map>()
+                .where((r) => r['continuation'] != true)
+                .toList();
         // A stopped/partially recorded session may still report symptoms, but
         // cannot prove a tolerated long run or justify a load/pace increase.
         if (runtime['finishedEarly'] == true ||
+            runtime['goalReached'] == false ||
             runtime['recovered'] == true ||
-            (runtime['results'] as List? ?? []).any(
-              (r) => (r as Map)['partial'] == true,
-            )) {
+            planned.any((r) => r['partial'] == true)) {
           excluded[id] = 'incomplete';
           continue;
         }
         if (age <= 14 &&
-            feedback != null &&
+            feedback?.tolerated == true &&
             !bad &&
-            feedback.effort > 0 &&
-            feedback.effort <= 5 &&
-            feedback.recovery == 'ready' &&
-            runtime['finishedEarly'] != true &&
-            ((runtime['results'] as List? ?? []).isNotEmpty ||
-                healthContinuous) &&
-            (runtime['results'] as List? ?? []).every(
-              (r) => (r as Map)['partial'] != true,
-            )) {
+            (planned.isNotEmpty || healthContinuous)) {
           tolerated++;
+          toleratedIds.add(id);
         }
         if (!bad && knownDuration) {
           longest = math.max(longest, seconds);
@@ -315,26 +376,16 @@ class RunningFitness {
           total += seconds;
           included.add(id);
         }
-        final workout = snapshot['workout'] as Map? ?? snapshot;
-        final template = workout['templateCode'] as String?;
         if (['runWalk', 'walkPreparation'].contains(template) &&
             age <= rules.number('historyDays') &&
             (stageSince == null || date.isAfter(stageSince)) &&
             workout['runWalkStage'] == runWalkStage &&
             feedback != null &&
-            feedback.effort > 0 &&
-            feedback.effort <= 5 &&
-            !feedback.discomfort &&
+            feedback.tolerated &&
             feedback.talkComfort == true &&
-            feedback.recovery == 'ready' &&
-            runtime['finishedEarly'] != true &&
-            (runtime['results'] as List? ?? []).isNotEmpty &&
-            (runtime['results'] as List? ?? []).every(
-              (r) => (r as Map)['partial'] != true,
-            )) {
+            planned.isNotEmpty) {
           successes++;
         }
-        final steps = workout['steps'] as List? ?? [];
         final easy =
             ['easy5k', 'easySession', 'longRun'].contains(template) ||
             (steps.isNotEmpty &&
@@ -345,7 +396,31 @@ class RunningFitness {
                       ((s['repeat'] as num?) ?? 1) == 1,
                 )) ||
             (health != null && feedback?.runType == 'easy');
-        final coverage = (runtime['gpsCoveredSeconds'] as num?)?.toDouble();
+        final plannedOnly =
+            runtime['goalReached'] == true && planned.isNotEmpty;
+        final paceSeconds =
+            plannedOnly
+                ? planned.fold<double>(
+                  0,
+                  (n, r) => n + (r['seconds'] as num? ?? 0),
+                )
+                : seconds;
+        final paceMeters =
+            plannedOnly
+                ? planned.fold<double>(
+                  0,
+                  (n, r) => n + (r['meters'] as num? ?? 0),
+                )
+                : meters;
+        // Old measurements have only total coverage. In the worst case the
+        // entire continuation was covered, so subtract it before qualifying.
+        final totalCoverage =
+            (runtime['gpsCoveredSeconds'] as num?)?.toDouble() ?? 0;
+        final coverage =
+            plannedOnly
+                ? (runtime['plannedGpsCoveredSeconds'] as num?)?.toDouble() ??
+                    totalCoverage - math.max(0, seconds - paceSeconds)
+                : totalCoverage;
         final quality =
             healthContinuous &&
                     runtime['distanceMeasured'] == true &&
@@ -354,58 +429,34 @@ class RunningFitness {
                 : runtime['indoor'] == true
                 ? runtime['distanceMeasured'] == true
                 : (runtime['measurementVersion'] as num? ?? 0) >= 2 &&
-                    coverage != null &&
-                    coverage / seconds >= rules.number('minimumGpsCoverage');
+                    coverage / paceSeconds >=
+                        rules.number('minimumGpsCoverage');
         if (age > rules.number('historyDays') ||
             !easy ||
             !quality ||
             runtime['distanceMeasured'] == false ||
-            seconds < rules.number('minimumEasySeconds') ||
-            meters <= 0 ||
-            meters / seconds > 8 ||
+            paceSeconds < rules.number('minimumEasySeconds') ||
+            paceMeters <= 0 ||
+            paceMeters / paceSeconds > 8 ||
             (runtime['goalReached'] == true
                 ? runtime['plannedHadPause'] == true
                 : runtime['hadPause'] == true) ||
-            runtime['finishedEarly'] == true ||
-            (runtime['results'] as List? ?? []).any(
-              (r) => (r as Map)['partial'] == true,
-            ) ||
             !knownDuration ||
-            runtime['recovered'] == true ||
-            feedback?.talkComfort != true ||
             feedback == null ||
-            feedback.discomfort ||
-            feedback.effort < 1 ||
-            feedback.effort > 5 ||
-            feedback.recovery != 'ready') {
+            feedback.talkComfort != true ||
+            !feedback.tolerated) {
           excluded[id] = 'notComparableEasy';
           continue;
         }
         final environment =
             '${runtime['indoor'] == true ? 'indoor' : 'outdoor'}:${feedback.environment}'
             '${source != 'manual' && health != null ? ':health:${health['sourceId']}' : ''}';
-        // The extra section contributes to load above, but is not pace evidence.
-        final planned =
-            (runtime['results'] as List? ?? [])
-                .cast<Map>()
-                .where((r) => r['continuation'] != true)
-                .toList();
-        final paceSeconds =
-            runtime['goalReached'] == true && planned.isNotEmpty
-                ? planned.fold<double>(
-                  0,
-                  (n, r) => n + (r['seconds'] as num? ?? 0),
-                )
-                : seconds;
-        final paceMeters =
-            runtime['goalReached'] == true && planned.isNotEmpty
-                ? planned.fold<double>(
-                  0,
-                  (n, r) => n + (r['meters'] as num? ?? 0),
-                )
-                : meters;
-        if (paceSeconds < rules.number('minimumEasySeconds') || paceMeters <= 0) {
-          continue;
+        // Confirmed watch runs can inform a suggestion. Automatic changes
+        // also require verifiable coverage of the planned section.
+        if (runtime['indoor'] == true ||
+            (runtime['measurementVersion'] as num? ?? 0) >= 2 &&
+                coverage / paceSeconds >= rules.number('minimumGpsCoverage')) {
+          measured.add(id);
         }
         groups.putIfAbsent(environment, () => []).add((
           id: id,
@@ -460,9 +511,12 @@ class RunningFitness {
       asOf: now,
       sourceIds: included,
       easySourceIds: easyIds,
+      measuredEasySourceIds: measured,
+      toleratedSourceIds: toleratedIds,
       concernSourceIds: concerns,
       excluded: excluded,
       weeklySeconds: total / 4,
+      actualWeeklySeconds: actual / 4,
       longestSeconds: longest,
       easySpeed: estimate,
       difficult: difficult,

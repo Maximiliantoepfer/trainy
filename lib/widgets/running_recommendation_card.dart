@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../l10n/cardio_l10n.dart';
+import '../models/cardio.dart';
 import '../providers/cardio_provider.dart';
 import '../screens/cardio_screen.dart';
 import '../screens/cardio_session_screen.dart';
@@ -12,6 +13,20 @@ class RunningRecommendationCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = context.watch<CardioProvider>();
+    final applied = p.automaticAdjustment;
+    if (applied != null) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          _AutomaticAdjustmentCard(change: applied),
+          _suggestion(context, p),
+        ],
+      );
+    }
+    return _suggestion(context, p);
+  }
+
+  Widget _suggestion(BuildContext context, CardioProvider p) {
     final recommendation = p.recommendation;
     Map<String, Object?>? feedbackRun;
     if (showFeedback && recommendation == null) {
@@ -128,6 +143,87 @@ class RunningRecommendationCard extends StatelessWidget {
                       child: Text(context.forecast('later')),
                     ),
                 ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _AutomaticAdjustmentCard extends StatelessWidget {
+  const _AutomaticAdjustmentCard({required this.change});
+  final Map<String, dynamic> change;
+
+  @override
+  Widget build(BuildContext context) {
+    final provider = context.read<CardioProvider>();
+    final de = Localizations.localeOf(context).languageCode == 'de';
+    final updates = change['changes'] as Map;
+    final id = updates.keys.first;
+    final date = DateTime.parse(change['dates'][id] as String);
+    final before = CardioWorkout.fromJson(
+      jsonDecode(change['originals'][id] as String) as Map<String, dynamic>,
+    );
+    final after = CardioWorkout.fromJson(
+      Map<String, dynamic>.from(updates[id] as Map),
+    );
+    final reason = change['reason'] as String;
+    String value(CardioWorkout workout) =>
+        reason == 'easyPaceEvidence'
+            ? CardioUnits.pace(
+              workout.steps.single.maxSpeed,
+              provider.profile.units,
+            )
+            : '${CardioUnits.clock(workout.steps.single.amount)} min';
+    return Padding(
+      padding: const EdgeInsets.only(top: 16),
+      child: Card(
+        margin: EdgeInsets.zero,
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                de ? 'Automatisch angepasst' : 'Automatically adjusted',
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
+              const SizedBox(height: 8),
+              Text(
+                '${MaterialLocalizations.of(context).formatMediumDate(date)} · '
+                '${value(before)} → ${value(after)}',
+              ),
+              Text(
+                reason == 'reduceLoad'
+                    ? (de
+                        ? 'Kürzer, weil du dich noch nicht erholt hast.'
+                        : 'Shorter because you reported poor recovery.')
+                    : context.running(reason),
+              ),
+              TextButton.icon(
+                icon: const Icon(Icons.undo),
+                label: Text(de ? 'Rückgängig' : 'Undo'),
+                onPressed: () async {
+                  try {
+                    await provider.repository.undoAutomaticAdaptation(
+                      change['evidenceKey'] as String,
+                    );
+                    await provider.load();
+                  } catch (_) {
+                    if (!context.mounted) return;
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text(
+                          de
+                              ? 'Rücknahme nicht möglich. Prüfe, ob das Training schon geändert oder gestartet wurde.'
+                              : 'Cannot undo. Check whether the session was changed or started.',
+                        ),
+                      ),
+                    );
+                  }
+                },
               ),
             ],
           ),

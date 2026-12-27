@@ -20,6 +20,15 @@ val dartDefines = (project.findProperty("dart-defines") as? String).orEmpty().sp
 val integrationTarget = targetPath.startsWith("integration_test/") || targetPath.contains("/integration_test/") ||
     dartDefines.any { it.startsWith("INTEGRATION_TEST_SHOULD_REPORT_RESULTS_TO_NATIVE=") }
 val acceptanceTarget = dartDefines.contains("TRAINY_ISOLATED_ACCEPTANCE=true")
+val isolatedTarget = integrationTarget || acceptanceTarget
+
+// Keep upload credentials outside the checkout. Only a normal release needs them.
+val uploadStore = providers.environmentVariable("TRAINY_UPLOAD_STORE_FILE").orNull
+val uploadStorePassword = providers.environmentVariable("TRAINY_UPLOAD_STORE_PASSWORD").orNull
+val uploadAlias = providers.environmentVariable("TRAINY_UPLOAD_KEY_ALIAS").orNull
+val uploadKeyPassword = providers.environmentVariable("TRAINY_UPLOAD_KEY_PASSWORD").orNull
+val uploadConfigured = listOf(uploadStore, uploadStorePassword, uploadAlias, uploadKeyPassword)
+    .all { !it.isNullOrBlank() }
 
 android {
     namespace = "com.example.trainy"
@@ -41,8 +50,28 @@ android {
         versionName = flutter.versionName
     }
 
+    val releaseSigning = when {
+        isolatedTarget -> signingConfigs.getByName("debug")
+        uploadConfigured -> signingConfigs.create("trainyUpload") {
+            storeFile = rootProject.file(requireNotNull(uploadStore))
+            storePassword = uploadStorePassword
+            keyAlias = uploadAlias
+            keyPassword = uploadKeyPassword
+        }
+        else -> null
+    }
+
     buildTypes {
-        release { signingConfig = signingConfigs.getByName("debug") }
+        release { signingConfig = releaseSigning }
+    }
+}
+
+// Do not accidentally produce an unsigned distribution artifact.
+if (!isolatedTarget && !uploadConfigured) {
+    tasks.matching { it.name == "preReleaseBuild" }.configureEach {
+        doFirst {
+            throw GradleException("Trainy release signing is missing. See docs/trainy-release.md.")
+        }
     }
 }
 
@@ -52,7 +81,7 @@ flutter {
 
 // Local integration tests do not initialize Firebase or use production accounts.
 tasks.matching { it.name.endsWith("GoogleServices") }.configureEach {
-    enabled = !integrationTarget && !acceptanceTarget
+    enabled = !isolatedTarget
 }
 
 dependencies {

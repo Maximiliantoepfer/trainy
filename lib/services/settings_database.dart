@@ -147,21 +147,14 @@ class SettingsDatabase {
   // ----- Onboarding Flag -----
   Future<bool> getOnboardingDone() async {
     final db = await _db;
-    try {
-      final r = await db.query(
-        'user_settings',
-        columns: ['onboarding_done'],
-        limit: 1,
-      );
-      if (r.isNotEmpty) {
-        final v = (r.first['onboarding_done'] ?? 0) as int;
-        return v == 1;
-      }
-      return false;
-    } catch (_) {
-      // column might not exist yet
-      return false;
-    }
+    final rows = await db.query(
+      'user_settings',
+      columns: ['onboarding_done'],
+      where: 'id=?',
+      whereArgs: [0],
+      limit: 1,
+    );
+    return rows.firstOrNull?['onboarding_done'] == 1;
   }
 
   Future<void> setOnboardingDone(bool done) async {

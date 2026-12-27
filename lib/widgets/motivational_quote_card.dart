@@ -19,45 +19,43 @@ class MotivationalQuoteCard extends StatelessWidget {
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
 
-    return TweenAnimationBuilder<double>(
-      tween: Tween(begin: 0.0, end: 1.0),
-      duration:
-          MediaQuery.disableAnimationsOf(context)
-              ? Duration.zero
-              : const Duration(milliseconds: 200),
-      curve: Curves.easeOut,
-      builder: (_, opacity, child) => Opacity(opacity: opacity, child: child),
-      child: Card(
-        child: Padding(
-          padding: const EdgeInsets.all(16),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
+    return Card(
+      color: Color.alphaBlend(
+        scheme.primary.withValues(alpha: .055),
+        scheme.surfaceContainerLow,
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            RotatedBox(
+              quarterTurns: 2,
+              child: Icon(
+                Icons.format_quote_rounded,
+                color: scheme.onPrimaryContainer,
+              ),
+            ),
+            const SizedBox(width: 16),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Icon(
-                    Icons.format_quote_rounded,
-                    size: 20,
-                    color: scheme.onSurfaceVariant,
-                  ),
-                  const SizedBox(width: 8),
                   Text(
                     context.l10n.quoteOfTheDay,
-                    style: textTheme.labelLarge?.copyWith(
+                    style: textTheme.labelMedium?.copyWith(
                       color: scheme.onSurfaceVariant,
                     ),
                   ),
+                  const SizedBox(height: 4),
+                  Text(
+                    quote,
+                    style: textTheme.bodyLarge?.copyWith(height: 1.4),
+                  ),
                 ],
               ),
-              const SizedBox(height: 8),
-              Text(
-                '„$quote"',
-                style: textTheme.bodyMedium?.copyWith(
-                  fontStyle: FontStyle.italic,
-                ),
-              ),
-            ],
-          ),
+            ),
+          ],
         ),
       ),
     );

@@ -33,7 +33,8 @@ abstract final class CardioUnits {
   }) =>
       '${NumberFormat('0.##', locale).format(meters / distanceUnit(system))} ${system == DistanceSystem.metric ? 'km' : 'mi'}';
   static double? parseDuration(String text) {
-    if (text.trim().isEmpty) return null;
+    // Pasted values can overflow int.parse or wrap the clock calculation.
+    if (text.trim().isEmpty || text.trim().length > 16) return null;
     final parts = text.trim().split(':');
     if (parts.length == 1) {
       if (!RegExp(r'^\d+(?:[.,]\d+)?$').hasMatch(parts.single)) return null;

@@ -7,6 +7,9 @@ import 'package:provider/provider.dart';
 import 'package:trainy/l10n/generated/app_localizations.dart';
 import 'package:trainy/models/cardio.dart';
 import 'package:trainy/providers/cardio_provider.dart';
+import 'package:trainy/repositories/cardio_repository.dart';
+import 'package:trainy/services/cardio_training.dart';
+import 'package:trainy/widgets/hold_to_finish_button.dart';
 import 'package:trainy/screens/cardio_screen.dart';
 import 'package:trainy/screens/cardio_editor_screen.dart';
 import 'package:trainy/screens/cardio_session_screen.dart';
@@ -17,10 +20,11 @@ Future<void> mount(
   Widget child, {
   String locale = 'de',
   double scale = 1,
+  Size size = const Size(390, 844),
   CardioProvider? provider,
 }) async {
   tester.view.devicePixelRatio = 1;
-  tester.view.physicalSize = const Size(390, 844);
+  tester.view.physicalSize = size;
   addTearDown(tester.view.resetPhysicalSize);
   addTearDown(tester.view.resetDevicePixelRatio);
   final p = provider ?? (CardioProvider()..loaded = true);
@@ -80,6 +84,73 @@ Future<void> mount(
     ),
   );
   await tester.pumpAndSettle();
+}
+
+class _Recordings extends CardioRepository {
+  final answers = <(String, int?, bool?, String?)>[];
+  @override
+  Future<List<Map<String, dynamic>>> route(
+    String id, {
+    String? recordingId,
+  }) async => [];
+  @override
+  Future<void> feedback(
+    String id,
+    int? effort,
+    bool? discomfort, {
+    bool? talkComfort,
+    String? recovery,
+    String environment = 'unknown',
+    String? runType,
+    bool? continuous,
+  }) async {
+    answers.add((id, effort, discomfort, recovery));
+  }
+}
+
+class _SessionProvider extends CardioProvider {
+  _SessionProvider() : super(repository: _Recordings()) {
+    loaded = true;
+  }
+  bool failed = false;
+  bool? wait, sound;
+  int attempts = 0, samples = 0, previewsStopped = 0;
+  String permission = 'ready';
+  @override
+  bool get saveFailed => failed;
+  @override
+  Future<void> finish() async {
+    attempts++;
+  }
+
+  @override
+  Future<void> load() async {}
+  @override
+  Future<String> prepare(CardioWorkout workout, String locale) async =>
+      permission;
+  @override
+  Future<bool> previewSpeech(String text, String locale) async {
+    samples++;
+    return true;
+  }
+
+  @override
+  Future<void> stopPreview() async {
+    previewsStopped++;
+  }
+
+  @override
+  Future<void> start(
+    CardioWorkout workout,
+    CardioTranslate t,
+    String locale, {
+    String? occurrenceId,
+    bool waitForGps = false,
+    bool? audioEnabled,
+  }) async {
+    wait = waitForGps;
+    sound = audioEnabled;
+  }
 }
 
 void main() {
@@ -190,6 +261,228 @@ void main() {
       expect(find.text('0:30'), findsOneWidget);
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox());
+    },
+  );
+  test('route cue describes the full target before the handover', () {
+    final workout = CardioWorkout(
+      name: 'Test',
+      steps: [
+        CardioStep(name: 'Warm', amount: 120),
+        CardioStep(
+          name: 'Locker',
+          goal: StepGoal.distance,
+          amount: 2000,
+          routeTotalMeters: 4000,
+        ),
+      ],
+    );
+    final steps = CardioTraining.recordingSteps(
+      workout,
+      DistanceSystem.metric,
+      (s) => s,
+      'de-DE',
+    );
+    expect(steps.last['startCue'], contains('bis 4 km'));
+    expect(steps.last['startCue'], isNot(contains('2 km')));
+    expect(steps.first['nearCue'], isNot(contains('2 km')));
+  });
+  testWidgets(
+    'outdoor start offers a voice sample and waits for GPS only on request',
+    (tester) async {
+      final provider = _SessionProvider();
+      await mount(
+        tester,
+        Scaffold(
+          body: Builder(
+            builder:
+                (ctx) => FilledButton(
+                  onPressed:
+                      () => startCardioWorkout(
+                        ctx,
+                        CardioWorkout(name: 'Lauf', steps: [CardioStep()]),
+                      ),
+                  child: const Text('Los'),
+                ),
+          ),
+        ),
+        provider: provider,
+        scale: 1.6,
+      );
+      await tester.tap(find.text('Los'));
+      await tester.pumpAndSettle();
+      expect(find.text('Sofort nach Zeit starten'), findsOneWidget);
+      await tester.ensureVisible(find.text('Hörprobe'));
+      await tester.tap(find.text('Hörprobe'));
+      await tester.pumpAndSettle();
+      expect(provider.samples, 1);
+      await tester.tap(find.text('Auf GPS warten'));
+      await tester.pumpAndSettle();
+      expect(provider.previewsStopped, 1);
+      expect(provider.wait, true);
+      expect(provider.sound, true);
+      expect(tester.takeException(), isNull);
+    },
+  );
+  testWidgets('muted sessions do not ask for a missing voice', (tester) async {
+    final provider =
+        _SessionProvider()
+          ..permission = 'ready_silent'
+          ..profile = AthleteRunningProfile.fromJson({
+            ...const AthleteRunningProfile().toJson(),
+            'planning': {'audio': false},
+          });
+    await mount(
+      tester,
+      Scaffold(
+        body: Builder(
+          builder:
+              (ctx) => FilledButton(
+                onPressed:
+                    () => startCardioWorkout(
+                      ctx,
+                      CardioWorkout(name: 'Lauf', steps: [CardioStep()]),
+                    ),
+                child: const Text('Los'),
+              ),
+        ),
+      ),
+      provider: provider,
+    );
+    await tester.tap(find.text('Los'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Offline-Stimme'), findsNothing);
+    expect(find.text('Hörprobe'), findsNothing);
+    await tester.tap(find.text('Sofort nach Zeit starten'));
+    await tester.pumpAndSettle();
+    expect(provider.wait, false);
+    expect(provider.sound, false);
+    expect(tester.takeException(), isNull);
+  });
+  testWidgets(
+    'resume and accessible finish stay visible at double text scale',
+    (tester) async {
+      final p =
+          _SessionProvider()
+            ..runtime = {
+              'sessionId': 'one',
+              'status': 'paused',
+              'autoPaused': true,
+              'sport': 'running',
+              'steps': [
+                CardioStep(goal: StepGoal.distance, amount: 2000).toJson(),
+              ],
+              'stepTargetAmount': 1400,
+              'stepMeters': 0,
+              'gps': 'gpsLost',
+              'audioEnabled': false,
+              'audioUnavailable': true,
+            };
+      await mount(
+        tester,
+        const CardioSessionScreen(),
+        provider: p,
+        scale: 2,
+        size: const Size(320, 568),
+      );
+      expect(find.text('Automatisch pausiert'), findsOneWidget);
+      expect(find.textContaining('Offline-Stimme'), findsNothing);
+      await tester.scrollUntilVisible(find.textContaining('Verbleibend'), 120);
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining('1,4 km'),
+        findsOneWidget,
+        reason: tester
+            .widgetList<Text>(find.byType(Text))
+            .map((t) => t.data)
+            .join(' / '),
+      );
+      final resume = find.text('Fortsetzen');
+      final before = tester.getCenter(resume);
+      expect(before.dy, lessThan(568));
+      await tester.drag(find.byType(ListView), const Offset(0, -600));
+      await tester.pumpAndSettle();
+      expect(tester.getCenter(resume), before);
+      tester
+          .widget<HoldToFinishButton>(find.byType(HoldToFinishButton))
+          .onAccessibleFinish();
+      await tester.pumpAndSettle();
+      expect(find.text('Beenden und speichern'), findsOneWidget);
+      expect(find.textContaining('2 Sekunden'), findsNothing);
+      expect(tester.takeException(), isNull);
+    },
+  );
+  testWidgets('failed saves show retry instead of a completed summary', (
+    tester,
+  ) async {
+    final p = _SessionProvider()..failed = true;
+    await mount(tester, const CardioSessionScreen(), provider: p);
+    expect(find.byType(CardioSummaryScreen), findsNothing);
+    await tester.tap(find.text('Erneut versuchen'));
+    await tester.pumpAndSettle();
+    expect(p.attempts, 1);
+  });
+  testWidgets(
+    'retrieving watch data keeps partial phone status and feedback starts empty',
+    (tester) async {
+      final provider = _SessionProvider();
+      final phone = {
+        'sessionId': 'local',
+        'status': 'completed',
+        'sport': 'running',
+        'finishedEarly': true,
+        'activeSeconds': 100,
+        'results': [
+          {'name': 'Locker', 'seconds': 100, 'meters': 220},
+        ],
+      };
+      final watch = {
+        'sessionId': 'local',
+        'name': 'Watch',
+        'sport': 'running',
+        'activeSeconds': 120,
+        'source': 'watch',
+      };
+      final snapshot = {
+        'preferredRecordingId': 'watch',
+        'recordings': [
+          {'id': 'watch', 'source': 'Uhr', 'runtime': watch},
+        ],
+      };
+      provider.history = [
+        {
+          'id': 'local',
+          'runtime_json': jsonEncode(phone),
+          'snapshot_json': jsonEncode(snapshot),
+        },
+      ];
+      await mount(
+        tester,
+        CardioSummaryScreen(runtime: watch, snapshot: snapshot),
+        provider: provider,
+      );
+      expect(find.text('Vorzeitig beendet'), findsOneWidget);
+      expect(find.text('Locker'), findsOneWidget);
+      expect(find.text('Lokal gespeichert'), findsOneWidget);
+      expect(find.byType(Slider), findsNothing);
+      await tester.scrollUntilVisible(find.text('Gut erholt'), 240);
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widgetList<ChoiceChip>(find.byType(ChoiceChip))
+            .where((c) => c.selected && c.avatar == null),
+        isEmpty,
+      );
+      await tester.tap(find.text('Gut erholt'));
+      await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(find.text('Rückmeldung speichern'), 180);
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('Rückmeldung speichern'));
+      await tester.tap(find.text('Rückmeldung speichern'));
+      await tester.pumpAndSettle();
+      expect((provider.repository as _Recordings).answers, [
+        ('local', null, null, 'ready'),
+      ]);
+      expect(tester.takeException(), isNull);
     },
   );
   testWidgets(

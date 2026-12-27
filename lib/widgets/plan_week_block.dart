@@ -20,9 +20,11 @@ class PlanWeekBlock extends StatelessWidget {
     this.onAdd,
     this.onMove,
     this.onAccessibleMove,
+    this.canMove,
   });
   final void Function(ProgramEntry, DateTime)? onMove;
   final ValueChanged<ProgramEntry>? onAccessibleMove;
+  final bool Function(ProgramEntry)? canMove;
   final DateTime monday;
   final DateTime? planStart;
   final DateTime? planEnd;
@@ -166,9 +168,12 @@ class PlanWeekBlock extends StatelessWidget {
                                       padding: const EdgeInsets.only(bottom: 8),
                                       child: PlanDraggable(
                                         entry: e,
-                                        enabled: onMove != null,
+                                        enabled:
+                                            onMove != null &&
+                                            (canMove?.call(e) ?? true),
                                         onAccessibleMove:
-                                            onAccessibleMove == null
+                                            onAccessibleMove == null ||
+                                                    canMove?.call(e) == false
                                                 ? null
                                                 : () => onAccessibleMove!(e),
                                         child: entryBuilder(e),
@@ -254,6 +259,8 @@ class PlanWorkoutTile extends StatelessWidget {
           (s) => s.targetSource != 'manual' && s.maxSpeed != null,
         );
     final info = [
+      if (e.sessionId != null && e.cardio?.status == 'skipped')
+        context.planning('partialRun'),
       if (detail != null) detail!,
       if (e.needsWorkout && !e.completed) context.plan('assignWorkout'),
       if ((e.cardio?.workout.routeMeters ?? meters) > 0)
@@ -311,7 +318,13 @@ class PlanWorkoutTile extends StatelessWidget {
                   ),
                 ),
               ),
-              if (e.completed)
+              if (onActions != null && !e.completed)
+                IconButton(
+                  icon: const Icon(Icons.more_vert),
+                  tooltip: context.planning('planActions'),
+                  onPressed: onActions,
+                )
+              else if (e.completed)
                 Padding(
                   padding: const EdgeInsets.all(12),
                   child: Icon(

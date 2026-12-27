@@ -7,6 +7,7 @@ import '../models/workout_plan.dart';
 import '../repositories/activity_repository.dart';
 import '../utils/uuid_v4.dart';
 import '../services/exercise_database.dart';
+import '../services/strength_progression.dart';
 import '../services/workout_database.dart';
 
 /// Hält eine aktuell laufende Workout-Session unabhängig vom Screen am Leben.
@@ -43,6 +44,7 @@ class ActiveWorkoutProvider extends ChangeNotifier {
   final Map<int, List<String>> _effortIdsByExercise = {};
   final List<Future<void> Function()> _pendingWrites = [];
   bool _drainingWrites = false;
+  bool _disposed = false;
   Completer<void>? _drainCompleter;
   Object? _persistenceError;
   final Map<int, int> _groupVariantSelections = {};
@@ -52,6 +54,57 @@ class ActiveWorkoutProvider extends ChangeNotifier {
   Set<int> _enabledOptionalSlotIds = <int>{};
 
   final Map<int, List<Map<String, String>>> _setsByExercise = {};
+  final Set<int> _closedExercises = {};
+  final Set<int> _controlledExercises = {};
+  final Map<int, int> _lastSetSecond = {};
+  bool closed(int id) => _closedExercises.contains(id);
+  bool controlled(int id) => _controlledExercises.contains(id);
+  int? lastSetSecond(int id) => _lastSetSecond[id];
+
+  Future<List<StrengthAttempt>> recentStrengthAttempts(Exercise exercise) {
+    final workout = _workout;
+    if (workout == null || _activitySessionId == null) {
+      return Future.value(const []);
+    }
+    return _activityRepository.recentStrengthAttempts(
+      workoutId: workout.id,
+      exerciseId: exercise.id,
+      catalogId: exercise.catalogId,
+      profileId: canonicalProfileId,
+      setupId: canonicalSetupId,
+      legacyVariantId: _workoutVariantId,
+    );
+  }
+
+  void closeExercise(int id, bool closed) {
+    if (_setsByExercise[id]?.isNotEmpty != true) return;
+    if (closed) {
+      _closedExercises.add(id);
+      _controlledExercises.remove(id);
+    } else {
+      _closedExercises.remove(id);
+    }
+    persistPlan();
+    notifyListeners();
+  }
+
+  void confirmControlled(int id, bool confirmed) {
+    if (_setsByExercise[id]?.isNotEmpty != true || closed(id)) return;
+    if (confirmed) {
+      _controlledExercises.add(id);
+    } else {
+      _controlledExercises.remove(id);
+    }
+    persistPlan();
+    notifyListeners();
+  }
+
+  // An early finish or feedback only applies to the exact sets reviewed.
+  void _invalidateSetReview(int id) {
+    _lastSetSecond.remove(id);
+    final wasClosed = _closedExercises.remove(id);
+    if (_controlledExercises.remove(id) || wasClosed) persistPlan();
+  }
 
   Timer? _ticker;
   final ValueNotifier<int> elapsedSeconds = ValueNotifier<int>(0);
@@ -131,6 +184,7 @@ class ActiveWorkoutProvider extends ChangeNotifier {
       canonicalProfileId: snapshot.profileId,
       canonicalSetupId: snapshot.setupId,
       sessionPlanGroups: snapshot.groups,
+      workoutVariantId: snapshot.selection['legacyVariantId'] as int?,
       groupSelections: decodeSelections('groups'),
       slotSelections: decodeSelections('slots'),
       enabledOptionalSlotIds: Set<int>.from(
@@ -174,6 +228,13 @@ class ActiveWorkoutProvider extends ChangeNotifier {
           .add(valuesByEffort[effortId] ?? <String, String>{});
       _effortIdsByExercise.putIfAbsent(exerciseId, () => []).add(effortId);
     }
+    _closedExercises.addAll(
+      (snapshot.selection['closedExercises'] as List? ?? []).whereType<int>(),
+    );
+    _controlledExercises.addAll(
+      (snapshot.selection['controlledExercises'] as List? ?? [])
+          .whereType<int>(),
+    );
     notifyListeners();
   }
 
@@ -202,6 +263,11 @@ class ActiveWorkoutProvider extends ChangeNotifier {
     _exercises = List<Exercise>.from(exercises);
     _startedAt = startedAt ?? DateTime.now();
     _extraElapsed = 0;
+    _isPaused = false;
+    _pausedAt = null;
+    _closedExercises.clear();
+    _controlledExercises.clear();
+    _lastSetSecond.clear();
     _setsByExercise.clear();
     _sessionId = sessionId;
     _profileId = profileId;
@@ -254,6 +320,7 @@ class ActiveWorkoutProvider extends ChangeNotifier {
       sourceLocalId: '${exercise.id}',
       sortOrder: _activityItemIds.length,
     );
+    if (_disposed || _activitySessionId != sessionId) return;
     _activityItemIds[exercise.id] = itemId;
     persistPlan();
   }
@@ -277,6 +344,8 @@ class ActiveWorkoutProvider extends ChangeNotifier {
   }
 
   void addSet(int exerciseId, Map<String, String> entry) {
+    _invalidateSetReview(exerciseId);
+    _lastSetSecond[exerciseId] = elapsedTotalSeconds;
     _setsByExercise.putIfAbsent(exerciseId, () => []);
     _setsByExercise[exerciseId]!.add(Map<String, String>.from(entry));
     final effortId = UuidV4.generate();
@@ -286,6 +355,11 @@ class ActiveWorkoutProvider extends ChangeNotifier {
   }
 
   Map<String, Object?> get selectionSnapshot => {
+    if (_workoutVariantId != null) 'legacyVariantId': _workoutVariantId,
+    if (_closedExercises.isNotEmpty)
+      'closedExercises': _closedExercises.toList(),
+    if (_controlledExercises.isNotEmpty)
+      'controlledExercises': _controlledExercises.toList(),
     'exercises': _exercises.map((e) => e.id).toList(),
     'groups': {
       for (final e in _groupVariantSelections.entries) '${e.key}': e.value,
@@ -316,6 +390,7 @@ class ActiveWorkoutProvider extends ChangeNotifier {
   void updateLastSet(int exerciseId, Map<String, String> entry) {
     final list = _setsByExercise[exerciseId];
     if (list != null && list.isNotEmpty) {
+      _invalidateSetReview(exerciseId);
       list[list.length - 1] = Map<String, String>.from(entry);
       final effortIds = _effortIdsByExercise.putIfAbsent(exerciseId, () => []);
       final effortId =
@@ -332,6 +407,7 @@ class ActiveWorkoutProvider extends ChangeNotifier {
   void removeLastSet(int exerciseId) {
     final list = _setsByExercise[exerciseId];
     if (list != null && list.isNotEmpty) {
+      _invalidateSetReview(exerciseId);
       list.removeLast();
       final ids = _effortIdsByExercise[exerciseId];
       if (ids != null && ids.isNotEmpty) {
@@ -344,6 +420,7 @@ class ActiveWorkoutProvider extends ChangeNotifier {
   void removeSetAt(int exerciseId, int index) {
     final list = _setsByExercise[exerciseId];
     if (list != null && index >= 0 && index < list.length) {
+      _invalidateSetReview(exerciseId);
       list.removeAt(index);
       final ids = _effortIdsByExercise[exerciseId];
       if (ids != null && index < ids.length) {
@@ -362,12 +439,13 @@ class ActiveWorkoutProvider extends ChangeNotifier {
     final itemId = _activityItemIds[exerciseId];
     if (sessionId == null || itemId == null) return;
     final snapshot = Map<String, String>.from(values);
+    final order = _effortIdsByExercise[exerciseId]?.indexOf(effortId) ?? 0;
     _pendingWrites.add(
       () => _activityRepository.putEffort(
         effortId: effortId,
         sessionId: sessionId,
         activityItemId: itemId,
-        sortOrder: _effortIdsByExercise[exerciseId]?.indexOf(effortId) ?? 0,
+        sortOrder: order,
         metrics: _metricsFromEntry(snapshot),
       ),
     );
@@ -413,10 +491,16 @@ class ActiveWorkoutProvider extends ChangeNotifier {
 
   Future<void> _drainWrites() async {
     while (_pendingWrites.isNotEmpty) {
+      // Discarding a session can replace the queue while SQLite is busy.
+      // Only acknowledge the exact write that finished.
+      final write = _pendingWrites.first;
+      bool stillPending() =>
+          _pendingWrites.isNotEmpty && identical(write, _pendingWrites.first);
       try {
-        await _pendingWrites.first();
-        _pendingWrites.removeAt(0);
+        await write();
+        if (stillPending()) _pendingWrites.removeAt(0);
       } catch (error) {
+        if (!stillPending()) continue;
         _persistenceError = error;
         break;
       }
@@ -424,7 +508,7 @@ class ActiveWorkoutProvider extends ChangeNotifier {
     _drainingWrites = false;
     _drainCompleter?.complete();
     _drainCompleter = null;
-    notifyListeners();
+    if (!_disposed) notifyListeners();
   }
 
   Future<void> retryPendingWrites() async {
@@ -443,7 +527,12 @@ class ActiveWorkoutProvider extends ChangeNotifier {
   Future<void> completePersistedSession() async {
     final sessionId = _activitySessionId;
     if (sessionId == null) return;
-    await flushPendingWrites();
+    if (_persistenceError != null) {
+      await retryPendingWrites();
+    } else {
+      await flushPendingWrites();
+    }
+    if (sessionId != _activitySessionId) throw StateError('session_changed');
     await _activityRepository.completeSession(sessionId);
   }
 
@@ -508,6 +597,9 @@ class ActiveWorkoutProvider extends ChangeNotifier {
     _extraElapsed = 0;
     _isPaused = false;
     _pausedAt = null;
+    _closedExercises.clear();
+    _controlledExercises.clear();
+    _lastSetSecond.clear();
     _setsByExercise.clear();
     _sessionId = null;
     _profileId = null;
@@ -530,6 +622,7 @@ class ActiveWorkoutProvider extends ChangeNotifier {
 
   @override
   void dispose() {
+    _disposed = true;
     _ticker?.cancel();
     elapsedSeconds.dispose();
     super.dispose();

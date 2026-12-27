@@ -32,22 +32,26 @@ abstract final class ProfileReadiness {
       'trainingPlace',
   ];
   static List<String> running(AthleteRunningProfile p, {DateTime? now}) {
+    final advanced =
+        !p.returningAfterBreak &&
+        (p.level == RunningLevel.intermediate ||
+            p.level == RunningLevel.experienced);
     final missing = <String>[
       for (final answer in [
+        'goal',
+        'complaints',
         'level',
-        'experience',
+        if (p.setupVersion < 4 || advanced) 'experience',
         'continuous',
         'frequency',
         'volume',
-        'reference',
+        if (p.setupVersion < 4 || p.referenceKind != 'none') 'reference',
         if (p.referenceKind != 'none') 'referenceKind',
-        'goal',
-        'complaints',
         if (p.setupVersion < 3) 'weeklyMinutes',
         'desiredDays',
         'availableDays',
         'minutesPerSession',
-        'hardTrainingDays',
+        if (p.setupVersion < 4) 'hardTrainingDays',
         if (p.setupVersion < 3) ...['routePreference', 'walkBreaks', 'audio'],
       ])
         if (!p.confirmedAnswers.contains(answer)) answer,
@@ -90,8 +94,11 @@ abstract final class ProfileReadiness {
         'goal',
       if (!['none', 'pain', 'medical'].contains(p.planning.complaints))
         'complaints',
-      if (p.planning.minutesPerSession == null) 'minutesPerSession',
-      if (p.planning.desiredDays == null) 'desiredDays',
+      if ((p.planning.minutesPerSession ?? 0) < 10 ||
+          p.planning.minutesPerSession! > 300)
+        'minutesPerSession',
+      if ((p.planning.desiredDays ?? 0) < 1 || p.planning.desiredDays! > 6)
+        'desiredDays',
       if (p.planning.desiredDays != null &&
           p.weekdays.toSet().length < p.planning.desiredDays!)
         'availableDays',
@@ -116,7 +123,7 @@ abstract final class ProfileReadiness {
       ],
       if (p.continuousMinutes < 30 && p.planning.walkPreparation == null)
         'walkPreparation',
-      if (p.continuousMinutes < 30 && p.planning.walkMinutes == null)
+      if (p.continuousMinutes < 30 && (p.planning.walkMinutes ?? 0) <= 0)
         'walkMinutes',
     ];
     return missing.toSet().toList();

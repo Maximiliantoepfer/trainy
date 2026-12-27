@@ -10,7 +10,9 @@ import '../models/cardio.dart';
 import 'package:intl/intl.dart';
 import '../services/profile_readiness.dart';
 import '../services/running_replan.dart';
+import '../services/running_week_schedule.dart';
 import '../widgets/plan_week_block.dart';
+import '../widgets/plan_week_setup.dart';
 import 'cardio_profile_screen.dart';
 import 'training_plan_screen.dart';
 
@@ -24,9 +26,10 @@ class RunningReplanScreen extends StatefulWidget {
 class _ReplanState extends State<RunningReplanScreen> {
   late TrainingProgram _plan = widget.plan;
   RunningReplanPreview? _preview;
-  bool _busy = false, _after = true;
+  bool _busy = false, _after = true, _saved = false;
   String? _error;
   Future<void> _calculate() async {
+    if (_busy) return;
     setState(() {
       _busy = true;
       _error = null;
@@ -47,36 +50,127 @@ class _ReplanState extends State<RunningReplanScreen> {
       final preview = await RunningReplan(
         p.repository,
       ).preview(_plan, context.cardio);
-      if (mounted) setState(() => _preview = preview);
-    } catch (_) {
-      if (mounted) setState(() => _error = 'planChanged');
+      if (mounted) {
+        setState(() {
+          _preview = preview;
+          _after = true;
+        });
+      }
+    } catch (error) {
+      if (mounted) {
+        setState(
+          () =>
+              _error = switch (error) {
+                StateError(message: 'plan_expired') => 'plan_expired',
+                StateError(message: 'no_week') => 'noWeekFits',
+                _ => 'planChanged',
+              },
+        );
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
   }
 
   Future<void> _apply() async {
+    if (_busy) return;
     setState(() {
       _busy = true;
       _error = null;
     });
     final p = context.read<CardioProvider>();
     try {
-      await RunningReplan(p.repository).apply(_preview!);
+      if (!_saved) {
+        await RunningReplan(p.repository).apply(_preview!);
+        _saved = true;
+      }
       await p.load();
       if (!mounted) return;
-      await context.read<TrainingProgramProvider>().load();
+      final programs = context.read<TrainingProgramProvider>();
+      await programs.load();
+      if (programs.error != null || p.error != null) throw StateError('reload');
       if (mounted) Navigator.pop(context, true);
     } catch (_) {
       if (mounted) {
         setState(() {
-          _preview = null;
+          if (!_saved) _preview = null;
           _error = 'planChanged';
         });
       }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
+  }
+
+  Future<void> _edit(String key) async {
+    final provider = context.read<CardioProvider>();
+    final week = key == 'availableDays';
+    final changed = await Navigator.push<bool>(
+      context,
+      MaterialPageRoute(
+        builder:
+            (_) => CardioProfileScreen(
+              provider: provider,
+              initialQuestion: key,
+              offerReplan: false,
+              planGoal: key == 'goal' ? _plan.runningGoal : null,
+              planDays: week ? _plan.runningDays : null,
+              planCount: week ? _plan.runningDays.length : null,
+              planMinutes:
+                  week ? provider.profile.planning.minutesPerSession : null,
+            ),
+      ),
+    );
+    if (!mounted || changed != true) return;
+    final profile = provider.profile;
+    WeekOption? choice;
+    if (week) {
+      final lifts =
+          _plan.currentSlots
+              .where((s) => s.kind == 'strength')
+              .map((s) => s.weekday)
+              .toSet();
+      final requested = profile.planning.desiredDays!;
+      final options = RunningWeekSchedule.options(
+        available: {...profile.weekdays, ...lifts},
+        allowedRunDays: profile.weekdays.toSet(),
+        strengthDays: lifts.toList(),
+        fixedStrength: lifts,
+        heavyDays: {
+          ...profile.planning.hardTrainingDays,
+          for (final slot in _plan.currentSlots)
+            if (slot.kind == 'strength' && slot.legHeavy) slot.weekday,
+        },
+        strengthMinutes: _plan.strengthSettings['minutes'] as int? ?? 45,
+        runningMinutes: profile.planning.minutesPerSession!,
+        dayMinutes: {
+          for (final d in _plan.availableDays)
+            d: _plan.strengthSettings['dailyLimit'] as int? ?? 60,
+        },
+        preferredRuns: _plan.runningDays,
+        runningCount: requested,
+      );
+      if (options.isEmpty) {
+        setState(() => _error = 'noWeekFits');
+        return;
+      }
+      choice =
+          options.first.combinedDays.isEmpty &&
+                  options.first.runningDays.length == requested
+              ? options.first
+              : await chooseWeek(context, options);
+      if (!mounted || choice == null) return;
+    }
+    setState(() {
+      _error = null;
+      _preview = null;
+      if (key == 'goal') {
+        _plan = _plan.copyWith(runningGoal: profile.planning.goal);
+      }
+      if (choice != null) {
+        _plan = _plan.copyWith(runningDays: choice.runningDays);
+      }
+    });
   }
 
   @override
@@ -112,14 +206,22 @@ class _ReplanState extends State<RunningReplanScreen> {
             .toList()
           ..sort();
     final values = <String, String>{
-      'goal': context.running(p.profile.planning.goal ?? 'runFaster'),
-      'complaints': context.running(p.profile.planning.complaints ?? 'none'),
+      'goal':
+          _plan.runningGoal.isNotEmpty
+              ? context.running(_plan.runningGoal)
+              : p.profile.planning.goal == null
+              ? '—'
+              : context.running(p.profile.planning.goal!),
+      'complaints':
+          p.profile.planning.complaints == null
+              ? '—'
+              : context.running(p.profile.planning.complaints!),
       'experience':
           '${p.profile.experienceMonths} ${context.planning('months')}',
       'frequency':
           p.profile.recentRunsPerWeek?.toString() ??
           context.recording('unknown'),
-      'availableDays': p.profile.weekdays
+      'availableDays': _plan.runningDays
           .map(
             (d) => DateFormat.E(
               Localizations.localeOf(context).toString(),
@@ -181,11 +283,20 @@ class _ReplanState extends State<RunningReplanScreen> {
                   )
                   : context.recording('unknown')
               : '${p.profile.planning.longestMinutes} min',
-      'desiredDays':
-          '${p.profile.planning.desiredDays ?? p.profile.weekdays.length}',
       'minutesPerSession': '${p.profile.planning.minutesPerSession ?? 45} min',
       'routes': '${p.profile.planning.favoriteRoutes.length}',
     };
+    Widget answer(String key) => ListTile(
+      contentPadding: EdgeInsets.zero,
+      title: Text(context.planning('input$key')),
+      subtitle: Text(switch (key) {
+        'availableDays' => "${values[key]} · ${values['minutesPerSession']}",
+        'frequency' => "${values[key]} · ${values['volume']}",
+        _ => values[key] ?? '—',
+      }),
+      trailing: const Icon(Icons.chevron_right),
+      onTap: _busy ? null : () => _edit(key),
+    );
     return Scaffold(
       appBar: AppBar(title: Text(context.recording('replan'))),
       bottomNavigationBar: SafeArea(
@@ -198,7 +309,11 @@ class _ReplanState extends State<RunningReplanScreen> {
                   ? _calculate
                   : _apply,
           child: Text(
-            context.recording(_preview == null ? 'recalculate' : 'applyPlan'),
+            _saved
+                ? context.plan('retry')
+                : context.recording(
+                  _preview == null ? 'recalculate' : 'applyPlan',
+                ),
           ),
         ),
       ),
@@ -212,7 +327,16 @@ class _ReplanState extends State<RunningReplanScreen> {
             Padding(
               padding: const EdgeInsets.symmetric(vertical: 16),
               child: Text(
-                context.recording(_error!),
+                _saved
+                    ? context.planning('savedReload')
+                    : switch (_error) {
+                      'noWeekFits' => context.planning('noWeekFits'),
+                      'plan_expired' =>
+                        Localizations.localeOf(context).languageCode == 'de'
+                            ? 'Dieser Plan ist abgelaufen. Erstelle im Kalender einen Plan mit einem neuen Zeitraum.'
+                            : 'This plan has ended. Create a plan with new dates in the calendar.',
+                      _ => context.recording(_error!),
+                    },
                 style: TextStyle(color: Theme.of(context).colorScheme.error),
               ),
             ),
@@ -302,47 +426,34 @@ class _ReplanState extends State<RunningReplanScreen> {
               'goal',
               'complaints',
               'level',
-              if (p.profile.level != RunningLevel.starting ||
-                  p.profile.returningAfterBreak)
+              if (!p.profile.returningAfterBreak &&
+                  [
+                    RunningLevel.intermediate,
+                    RunningLevel.experienced,
+                  ].contains(p.profile.level))
                 'experience',
               'continuous',
               'frequency',
-              'volume',
-              'longest',
-              'desiredDays',
               'availableDays',
-              'minutesPerSession',
-              'customDayBudgets',
-              'hardTrainingDays',
               'reference',
-              'restPulse',
-              'maxPulse',
-              'zoneMethod',
-              'routes',
             ])
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                title: Text(context.planning('input$key')),
-                subtitle: values[key] == null ? null : Text(values[key]!),
-                trailing: const Icon(Icons.chevron_right),
-                onTap:
-                    _busy
-                        ? null
-                        : () async {
-                          await Navigator.push(
-                            context,
-                            MaterialPageRoute(
-                              builder:
-                                  (_) => CardioProfileScreen(
-                                    provider: p,
-                                    initialQuestion: key,
-                                    offerReplan: false,
-                                  ),
-                            ),
-                          );
-                          if (mounted) setState(() => _preview = null);
-                        },
-              ),
+              answer(key),
+            ExpansionTile(
+              tilePadding: EdgeInsets.zero,
+              title: Text(context.plan('optional')),
+              children: [
+                for (final key in [
+                  'longest',
+                  'customDayBudgets',
+                  'hardTrainingDays',
+                  'restPulse',
+                  'maxPulse',
+                  'zoneMethod',
+                  'routes',
+                ])
+                  answer(key),
+              ],
+            ),
           ] else ...[
             for (final warning in _preview!.warnings)
               Padding(

@@ -1,7 +1,10 @@
+import '../widgets/plan_drag_target.dart';
+import '../widgets/page_heading.dart';
+import '../widgets/plan_move_sheet.dart';
+import '../repositories/cardio_repository.dart';
 import '../l10n/strength_l10n.dart';
 import 'package:flutter/material.dart';
 import '../widgets/plan_week_block.dart';
-import '../widgets/motivational_quote_card.dart';
 import '../l10n/planning_l10n.dart';
 import '../services/profile_readiness.dart';
 import '../services/cardio_training.dart';
@@ -11,6 +14,8 @@ import 'cardio_profile_screen.dart';
 import 'dart:convert';
 import '../providers/progress_provider.dart';
 import '../widgets/week_activity_card.dart';
+import '../widgets/trainy_icon.dart';
+import '../services/plan_horizon.dart';
 import 'strength_session_summary_screen.dart';
 import 'strength_split_screen.dart';
 import 'package:intl/intl.dart';
@@ -37,20 +42,76 @@ Future<void> openPlanSetup(
   BuildContext context, {
   TrainingProgram? plan,
   String? section,
+  bool startFresh = false,
+  bool resume = false,
 }) async {
+  final state = context.read<TrainingProgramProvider>();
+  final key = 'plan:${plan?.id ?? 'new'}${section == null ? '' : ':$section'}';
+  if (!startFresh) {
+    final draft = await state.repository.draft(key);
+    if (!context.mounted) return;
+    if (draft != null) {
+      final id = plan?.id ?? (draft['program'] as Map?)?['id'] as String?;
+      final baseline = draft['revision'] as String?;
+      final stale =
+          id != null &&
+          baseline != null &&
+          baseline != await state.repository.revision(id);
+      if (!context.mounted) return;
+      if (!resume || stale) {
+        final fresh = await showDialog<bool>(
+          context: context,
+          builder:
+              (c) => AlertDialog(
+                title: Text(
+                  c.planning(stale ? 'editCurrentPlan' : 'resumeProgram'),
+                ),
+                scrollable: true,
+                content: Text(
+                  stale
+                      ? c.planning('draftOutdated')
+                      : [
+                        for (final sport in draft['sports'] as List? ?? [])
+                          c.planning(sport as String),
+                      ].join(' · '),
+                ),
+                actions: [
+                  TextButton(
+                    onPressed: () => Navigator.pop(c, stale ? null : true),
+                    child: Text(c.planning(stale ? 'cancel' : 'newProgram')),
+                  ),
+                  FilledButton(
+                    onPressed: () => Navigator.pop(c, stale),
+                    child: Text(
+                      c.planning(stale ? 'editCurrentPlan' : 'resumeProgram'),
+                    ),
+                  ),
+                ],
+              ),
+        );
+        if (!context.mounted || fresh == null) return;
+        startFresh = fresh;
+      }
+    }
+  }
   await Navigator.push(
     context,
     MaterialPageRoute(
       builder:
-          (_) =>
-              TrainingPlanSetupScreen(existing: plan, initialSection: section),
+          (_) => TrainingPlanSetupScreen(
+            existing: plan,
+            initialSection: section,
+            startFresh: startFresh,
+          ),
     ),
   );
   if (context.mounted) await context.read<TrainingProgramProvider>().load();
 }
 
 class TrainingPlanCard extends StatelessWidget {
-  const TrainingPlanCard({super.key});
+  const TrainingPlanCard({super.key, this.onOpenCalendar, this.onFreeSession});
+  final VoidCallback? onOpenCalendar;
+  final VoidCallback? onFreeSession;
   @override
   Widget build(BuildContext context) {
     final state = context.watch<TrainingProgramProvider>();
@@ -60,11 +121,12 @@ class TrainingPlanCard extends StatelessWidget {
     if (p == null && state.plans.any((p) => p.status == 'active')) {
       return Card(
         child: ListTile(
-          leading: const Icon(Icons.calendar_month_outlined),
+          leading: const TrainyIcon(TrainySymbol.plan),
           title: Text(context.plan('choosePlan')),
           subtitle: Text(context.plan('choosePlanHint')),
           trailing: const Icon(Icons.chevron_right),
           onTap:
+              onOpenCalendar ??
               () => Navigator.push(
                 context,
                 MaterialPageRoute(builder: (_) => const TrainingPlanScreen()),
@@ -77,20 +139,29 @@ class TrainingPlanCard extends StatelessWidget {
         child: Column(
           children: [
             ListTile(
-              leading: const Icon(Icons.calendar_month_outlined),
-              title: Text(p.name),
+              leading: const TrainyIcon(TrainySymbol.plan),
+              title: Text(
+                p.name,
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
               subtitle: Text(
                 [
                   if (p.currentSlots.any((s) => s.kind == 'strength') &&
                       p.strengthGoal.isNotEmpty)
                     planLabel(context, p.strengthGoal),
-                  if (p.hasRunning && p.runningGoal.isNotEmpty)
+                  if (p.hasRunning &&
+                      p.strengthSettings['manualRunning'] != true &&
+                      p.runningGoal.isNotEmpty)
                     planLabel(context, p.runningGoal),
-                  '${p.days.length} ${context.cardio('days')}',
+                  if (p.strengthSettings['manualRunning'] == true)
+                    context.planning('manualRuns')
+                  else
+                    '${p.days.length} ${context.cardio('days')}',
                 ].where((s) => s.trim().isNotEmpty).join(' · '),
               ),
-              trailing: const Icon(Icons.chevron_right),
+              trailing: const Icon(Icons.chevron_right_rounded),
               onTap:
+                  onOpenCalendar ??
                   () => Navigator.push(
                     context,
                     MaterialPageRoute(
@@ -98,6 +169,18 @@ class TrainingPlanCard extends StatelessWidget {
                     ),
                   ),
             ),
+            if (onFreeSession != null) ...[
+              const Divider(height: 1, indent: 56, endIndent: 16),
+              ListTile(
+                leading: const TrainyIcon(TrainySymbol.training),
+                title: Text(
+                  context.planning('freeSession'),
+                  style: Theme.of(context).textTheme.titleMedium,
+                ),
+                trailing: const Icon(Icons.chevron_right_rounded),
+                onTap: onFreeSession,
+              ),
+            ],
           ],
         ),
       );
@@ -108,10 +191,13 @@ class TrainingPlanCard extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Icon(
-              Icons.calendar_month_outlined,
-              size: 40,
-              color: Theme.of(context).colorScheme.onPrimaryContainer,
+            Center(
+              child: IconTheme.merge(
+                data: IconThemeData(
+                  color: Theme.of(context).colorScheme.onPrimaryContainer,
+                ),
+                child: const TrainyIcon(TrainySymbol.plan, size: 40),
+              ),
             ),
             const SizedBox(height: 20),
             Text(
@@ -122,13 +208,22 @@ class TrainingPlanCard extends StatelessWidget {
             Text(context.plan('planHint')),
             const SizedBox(height: 24),
             FilledButton(
-              onPressed: () => openPlanSetup(context),
+              onPressed:
+                  () => openPlanSetup(
+                    context,
+                    resume: state.pendingDraft != null,
+                  ),
               child: Text(
                 context.plan(
                   state.pendingDraft == null ? 'createPlan' : 'resumePlan',
                 ),
               ),
             ),
+            if (state.pendingDraft != null)
+              TextButton(
+                onPressed: () => openPlanSetup(context, startFresh: true),
+                child: Text(context.planning('newProgram')),
+              ),
           ],
         ),
       ),
@@ -143,13 +238,17 @@ class TrainingPlanScreen extends StatefulWidget {
   State<TrainingPlanScreen> createState() => _TrainingPlanScreenState();
 }
 
-class _TrainingPlanScreenState extends State<TrainingPlanScreen> {
+class _TrainingPlanScreenState extends State<TrainingPlanScreen>
+    with AutomaticKeepAliveClientMixin {
+  @override
+  bool get wantKeepAlive => true;
   final _scroll = ScrollController();
   final _weekKeys = <String, GlobalKey>{};
   GlobalKey? _anchor;
   double? _anchorY;
   final _loadingEarlier = <String>{};
   bool _awayFromTop = false;
+  String _filter = 'allSports';
   int _weeks = 4, _backWeeks = 0;
   late DateTime _date = DateUtils.dateOnly(
     widget.initialDate ?? DateTime.now(),
@@ -193,16 +292,15 @@ class _TrainingPlanScreenState extends State<TrainingPlanScreen> {
     setState(() => _backWeeks += 4);
   }
 
-  Future<void> _jump({bool today = false}) async {
+  Future<void> _jump({DateTime? target}) async {
     final chosen =
-        today
-            ? DateTime.now()
-            : await showDatePicker(
-              context: context,
-              initialDate: _date,
-              firstDate: DateTime(2000),
-              lastDate: DateTime(2100),
-            );
+        target ??
+        await showDatePicker(
+          context: context,
+          initialDate: _date,
+          firstDate: DateTime(2000),
+          lastDate: DateTime(2100),
+        );
     if (chosen == null || !mounted) return;
     setState(() {
       _date = DateUtils.dateOnly(chosen);
@@ -212,6 +310,55 @@ class _TrainingPlanScreenState extends State<TrainingPlanScreen> {
       _loadingEarlier.clear();
     });
     if (_scroll.hasClients) _scroll.jumpTo(0);
+  }
+
+  Future<void> _editProgram(TrainingProgram plan) async {
+    final choice = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      useSafeArea: true,
+      builder:
+          (c) => SafeArea(
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  for (final item in [
+                    ('strength', Icons.fitness_center),
+                    ('running', Icons.directions_run),
+                    ('bothSports', Icons.calendar_month_outlined),
+                    ('newProgram', Icons.refresh),
+                    ('profiles', Icons.person_outline),
+                  ])
+                    ListTile(
+                      leading: Icon(item.$2),
+                      title: Text(c.planning(item.$1)),
+                      onTap: () => Navigator.pop(c, item.$1),
+                    ),
+                ],
+              ),
+            ),
+          ),
+    );
+    if (choice == null || !mounted) return;
+    if (choice == 'profiles') {
+      await Navigator.push(
+        context,
+        MaterialPageRoute(builder: (_) => const UserTrainingProfileScreen()),
+      );
+      return;
+    }
+    await openPlanSetup(
+      context,
+      plan: choice == 'newProgram' ? null : plan,
+      section: choice == 'strength' || choice == 'running' ? choice : null,
+    );
+    if (!mounted) return;
+    final active = context.read<TrainingProgramProvider>().active;
+    if (active != null && active.id != plan.id) {
+      _filter = 'allSports';
+      await _jump(target: active.start);
+    }
   }
 
   @override
@@ -228,31 +375,48 @@ class _TrainingPlanScreenState extends State<TrainingPlanScreen> {
 
   @override
   Widget build(BuildContext context) {
+    super.build(context);
     final state = context.watch<TrainingProgramProvider>();
     final p = state.active;
-    final runningDates =
-        context
-            .watch<CardioProvider>()
-            .occurrences
-            .where((o) => o.planId == p?.id)
-            .map((o) => o.date)
-            .toList()
-          ..sort();
-    final calendarEnd =
-        p?.endDate ??
-        (p != null && p.currentSlots.isEmpty && runningDates.isNotEmpty
-            ? runningDates.last
-            : null);
+    final runs = context.watch<CardioProvider>().occurrences.where(
+      (o) => o.planId == p?.id,
+    );
+    final horizon = p == null ? null : PlanHorizon.of(p, runs);
+    final calendarEnd = horizon?.end;
+    final automaticRuns =
+        p?.hasRunning == true && p!.strengthSettings['manualRunning'] != true;
+    final ended = horizon?.ended ?? false;
+    final renewRuns = automaticRuns && (horizon?.runsEnded ?? false);
+    final compact =
+        MediaQuery.sizeOf(context).width <
+            ((p?.name.length ?? 0) > 14 ? 460 : 395) ||
+        MediaQuery.textScalerOf(context).scale(14) > 16;
+    final locale = Localizations.localeOf(context).toString();
+    final monday = _weekStart(0);
+    final current = calendarDays(DateTime.now(), monday);
+    final canAdvance =
+        !_weekStart(1).isAfter(DateTime(2100)) &&
+        (calendarEnd == null || !_weekStart(1).isAfter(calendarEnd));
     return Scaffold(
       appBar: AppBar(
-        title: Text(p?.name ?? context.plan('myPlan')),
+        title: PageHeading(
+          p?.name ?? context.plan('myPlan'),
+          help: context.planning('calendarHelp'),
+        ),
         actions: [
           if (p != null)
-            IconButton(
-              tooltip: context.plan('edit'),
-              onPressed: () => openPlanSetup(context, plan: p),
-              icon: const Icon(Icons.tune_outlined),
-            ),
+            if (compact)
+              IconButton(
+                tooltip: context.planning('changeProgram'),
+                onPressed: () => _editProgram(p),
+                icon: const Icon(Icons.tune_rounded),
+              )
+            else
+              TextButton.icon(
+                onPressed: () => _editProgram(p),
+                icon: const Icon(Icons.tune_rounded),
+                label: Text(context.planning('changeProgram')),
+              ),
         ],
       ),
       body: ListView(
@@ -262,124 +426,120 @@ class _TrainingPlanScreenState extends State<TrainingPlanScreen> {
           if (p == null && state.plans.isEmpty) const TrainingPlanCard(),
           if (p != null) ...[
             Padding(
-              padding: const EdgeInsets.only(bottom: 12),
+              padding: const EdgeInsets.fromLTRB(4, 0, 4, 12),
               child: Text(
                 [
                   if (p.currentSlots.any((s) => s.kind == 'strength'))
                     planLabel(context, p.strengthGoal),
-                  if (p.hasRunning) planLabel(context, p.runningGoal),
-                  DateFormat.yMMMd(
-                    Localizations.localeOf(context).toString(),
-                  ).format(p.start),
-                  calendarEnd == null
-                      ? context.plan('indefinite')
-                      : DateFormat.yMMMd(
-                        Localizations.localeOf(context).toString(),
-                      ).format(calendarEnd),
+                  if (p.hasRunning)
+                    automaticRuns
+                        ? planLabel(context, p.runningGoal)
+                        : context.planning('manualRuns'),
+                  '${DateFormat.yMMMd(locale).format(p.start)} – ${calendarEnd == null ? context.plan('indefinite') : DateFormat.yMMMd(locale).format(calendarEnd)}',
                 ].where((value) => value.trim().isNotEmpty).join(' · '),
-                style: Theme.of(context).textTheme.bodySmall,
+                style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                ),
               ),
             ),
+            if (ended || renewRuns)
+              Card(
+                margin: const EdgeInsets.only(bottom: 12),
+                child: ListTile(
+                  contentPadding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 6,
+                  ),
+                  leading: const Icon(Icons.event_repeat_rounded),
+                  title: Text(
+                    context.planning(ended ? 'planEnded' : 'runsEnded'),
+                  ),
+                  subtitle: Text(
+                    context.planning('planNext'),
+                    style: TextStyle(
+                      color: Theme.of(context).colorScheme.primary,
+                    ),
+                  ),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: () async {
+                    await openPlanSetup(
+                      context,
+                      plan: p,
+                      section:
+                          p.hasRunning && (!ended || p.currentSlots.isEmpty)
+                              ? 'running'
+                              : null,
+                    );
+                    if (mounted) await _jump(target: DateTime.now());
+                  },
+                ),
+              ),
             Wrap(
               spacing: 8,
-              runSpacing: 8,
+              runSpacing: 4,
               children: [
-                OutlinedButton.icon(
-                  icon: const Icon(Icons.fitness_center_outlined),
-                  label: Text(context.plan('strength')),
-                  onPressed:
-                      () =>
-                          openPlanSetup(context, plan: p, section: 'strength'),
-                ),
-                OutlinedButton.icon(
-                  icon: const Icon(Icons.directions_run),
-                  label: Text(
-                    p.hasRunning
-                        ? context.recording('replan')
-                        : context.plan('running'),
-                  ),
-                  onPressed:
-                      () =>
-                          p.hasRunning
-                              ? Navigator.push(
-                                context,
-                                MaterialPageRoute(
-                                  builder: (_) => RunningReplanScreen(plan: p),
-                                ),
-                              )
-                              : openPlanSetup(
-                                context,
-                                plan: p,
-                                section: 'running',
-                              ),
-                ),
-                OutlinedButton.icon(
-                  icon: const Icon(Icons.person_outline),
-                  label: Text(context.strength('profileShort')),
-                  onPressed:
-                      () => Navigator.push(
-                        context,
-                        MaterialPageRoute(
-                          builder: (_) => const UserTrainingProfileScreen(),
-                        ),
-                      ),
-                ),
+                if (p.hasRunning && p.currentSlots.isNotEmpty)
+                  for (final sport in ['allSports', 'strength', 'running'])
+                    ChoiceChip(
+                      label: Text(context.planning(sport)),
+                      selected: _filter == sport,
+                      onSelected: (_) => setState(() => _filter = sport),
+                    ),
               ],
             ),
-            if (p.hasRunning) ...[
-              const RunningRecommendationCard(showFeedback: true),
-              RunningForecastView(
-                key: ValueKey(dateKey(_date)),
-                occurrences:
-                    context
-                        .watch<CardioProvider>()
-                        .occurrences
-                        .where((o) => o.planId == p.id)
-                        .toList(),
-                onWeek: (date) {
-                  setState(() {
-                    _date = date;
-                    _backWeeks = 0;
-                    _weeks = 4;
-                    _anchor = null;
-                    _loadingEarlier.clear();
-                  });
-                },
-              ),
-            ],
-            const SizedBox(height: 16),
+            if (p.hasRunning && p.currentSlots.isNotEmpty)
+              const SizedBox(height: 8),
             Row(
               children: [
+                IconButton(
+                  tooltip: context.planning('previousWeek'),
+                  icon: const Icon(Icons.chevron_left_rounded),
+                  onPressed:
+                      _weekStart(-1).isBefore(DateTime(2000))
+                          ? null
+                          : () => _jump(target: _weekStart(-1)),
+                ),
                 Expanded(
-                  child: OutlinedButton.icon(
+                  child: TextButton(
                     onPressed: () => _jump(),
-                    icon: const Icon(Icons.calendar_month_outlined),
-                    label: Text(
-                      DateFormat.yMMM(
-                        Localizations.localeOf(context).toString(),
-                      ).format(_date),
+                    child: Text(
+                      DateFormat.yMMMM(locale).format(_date),
+                      textAlign: TextAlign.center,
                     ),
                   ),
                 ),
                 if (_awayFromTop ||
                     _backWeeks > 0 ||
-                    calendarDays(DateTime.now(), _weekStart(0)) < 0 ||
-                    calendarDays(DateTime.now(), _weekStart(0)) >= 7) ...[
-                  const SizedBox(width: 8),
-                  TextButton.icon(
-                    onPressed: () => _jump(today: true),
-                    icon: const Icon(Icons.today_outlined),
-                    label: Text(context.plan('today')),
+                    current < 0 ||
+                    current >= 7)
+                  IconButton(
+                    tooltip: context.planning('showToday'),
+                    onPressed: () => _jump(target: DateTime.now()),
+                    icon: const Icon(Icons.today_rounded),
                   ),
-                ],
+                IconButton(
+                  tooltip: context.planning('nextWeek'),
+                  onPressed:
+                      canAdvance ? () => _jump(target: _weekStart(1)) : null,
+                  icon: const Icon(Icons.chevron_right_rounded),
+                ),
               ],
             ),
-            const SizedBox(height: 8),
-            TextButton.icon(
-              onPressed: _earlier,
-              icon: const Icon(Icons.expand_less),
-              label: Text(context.planning('earlierWeeks')),
-            ),
+            if (p.currentSlots.isEmpty &&
+                p.hasRunning &&
+                _backWeeks == 0 &&
+                DateUtils.isSameDay(_date, DateTime.now()))
+              NextRunLink(
+                runs: runs,
+                start: _date,
+                onOpen: (date) => _jump(target: date),
+              ),
+            if (_weekStart(-_backWeeks).isAfter(p.start))
+              TextButton.icon(
+                onPressed: _earlier,
+                icon: const Icon(Icons.expand_less),
+                label: Text(context.planning('earlierWeeks')),
+              ),
             const SizedBox(height: 8),
             for (var week = -_backWeeks; week < _weeks; week++)
               if (week <= 0 ||
@@ -396,6 +556,10 @@ class _TrainingPlanScreenState extends State<TrainingPlanScreen> {
                       '${p.id}:${dateKey(_date)}:$week:${context.watch<ProgressProvider?>()?.entries.length}:${context.watch<CardioProvider>().revision}',
                     ),
                     program: p,
+                    filter:
+                        p.hasRunning && p.currentSlots.isNotEmpty
+                            ? _filter
+                            : 'allSports',
                     date: _weekStart(week),
                     onDateChanged: (_) {},
                     onLoaded: () => _restoreAnchor(dateKey(_weekStart(week))),
@@ -407,6 +571,30 @@ class _TrainingPlanScreenState extends State<TrainingPlanScreen> {
                 child: Text(context.planning('moreWeeks')),
               ),
             const SizedBox(height: 16),
+            if (p.hasRunning &&
+                p.strengthSettings['manualRunning'] != true) ...[
+              TextButton(
+                onPressed:
+                    () => Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => RunningReplanScreen(plan: p),
+                      ),
+                    ),
+                child: Text(context.recording('replan')),
+              ),
+              const RunningRecommendationCard(showFeedback: true),
+              RunningForecastView(
+                key: ValueKey(dateKey(_date)),
+                occurrences:
+                    context
+                        .watch<CardioProvider>()
+                        .occurrences
+                        .where((o) => o.planId == p.id)
+                        .toList(),
+                onWeek: (date) => _jump(target: date),
+              ),
+            ],
           ],
           if (state.plans.isNotEmpty &&
               (state.plans.length > 1 || p == null)) ...[
@@ -425,7 +613,9 @@ class _TrainingPlanScreenState extends State<TrainingPlanScreen> {
                   try {
                     final cardio = context.read<CardioProvider>();
                     final equipment = context.read<TrainingProfileProvider>();
-                    if (saved.currentSlots.any((s) => s.kind == 'strength') &&
+                    if (saved.currentSlots.any(
+                          (s) => s.kind == 'strength' && s.workoutId == null,
+                        ) &&
                         ProfileReadiness.strength(
                           await state.repository.userProfile(),
                           await equipment.profiles(),
@@ -443,6 +633,7 @@ class _TrainingPlanScreenState extends State<TrainingPlanScreen> {
                       if (done != true || !context.mounted) return;
                     }
                     if (saved.hasRunning &&
+                        saved.strengthSettings['manualRunning'] != true &&
                         ProfileReadiness.running(cardio.profile).isNotEmpty) {
                       if (!context.mounted) return;
                       final done = await Navigator.push<bool>(
@@ -487,17 +678,21 @@ class PlanWeekView extends StatefulWidget {
     required this.date,
     required this.onDateChanged,
     this.todayFirst = false,
+    this.filter = 'allSports',
     this.beforeEntries,
     this.todayOverride,
     this.onLoaded,
+    this.onOpenCalendar,
   });
   final TrainingProgram? program;
   final Widget? beforeEntries;
   final DateTime date;
   final DateTime? todayOverride;
   final VoidCallback? onLoaded;
+  final VoidCallback? onOpenCalendar;
   final ValueChanged<DateTime> onDateChanged;
   final bool todayFirst;
+  final String filter;
   @override
   State<PlanWeekView> createState() => _PlanWeekViewState();
 }
@@ -525,11 +720,27 @@ class _PlanWeekViewState extends State<PlanWeekView> {
     _entries = context.read<TrainingProgramProvider>().repository.weekEntries(
       widget.program,
       _monday,
-      DateTime(_monday.year, _monday.month, _monday.day + 7),
+      DateTime(
+        _monday.year,
+        _monday.month,
+        _monday.day + (widget.todayFirst ? 21 : 7),
+      ),
     );
     _entries.then((_) {
       if (mounted) widget.onLoaded?.call();
     }, onError: (Object _) {});
+  }
+
+  // Loading cardio can replace this keyed week before the action completes.
+  VoidCallback _saveFailure({bool series = false}) {
+    final messenger = ScaffoldMessenger.of(context);
+    final message =
+        series ? context.planning('noSeries') : context.plan('savingError');
+    return () {
+      if (messenger.mounted) {
+        messenger.showSnackBar(SnackBar(content: Text(message)));
+      }
+    };
   }
 
   Future<void> _add(DateTime day) async {
@@ -547,22 +758,9 @@ class _PlanWeekViewState extends State<PlanWeekView> {
     if (sport == null || !mounted) return;
     final store = context.read<TrainingProgramProvider>();
     final cardio = context.read<CardioProvider>();
+    final showFailure = _saveFailure();
     try {
       if (sport == 'running') {
-        if (ProfileReadiness.running(cardio.profile).isNotEmpty) {
-          final yes = await Navigator.push<bool>(
-            context,
-            MaterialPageRoute(
-              builder:
-                  (_) => CardioProfileScreen(
-                    provider: cardio,
-                    setupRepository: store.repository,
-                  ),
-            ),
-          );
-          if (yes != true || !mounted) return;
-        }
-        if (!mounted) return;
         final workout = await Navigator.push<CardioWorkout>(
           context,
           MaterialPageRoute(
@@ -581,26 +779,6 @@ class _PlanWeekViewState extends State<PlanWeekView> {
         await store.repository.addCardioOccurrence(plan, day, workout);
         await cardio.load();
       } else {
-        final places = context.read<TrainingProfileProvider>();
-        if (sport == 'strength' &&
-            ProfileReadiness.strength(
-              await store.repository.userProfile(),
-              await places.profiles(),
-            ).isNotEmpty) {
-          if (!mounted) return;
-          final yes = await Navigator.push<bool>(
-            context,
-            MaterialPageRoute(
-              builder:
-                  (_) => const UserTrainingProfileScreen(
-                    strengthOnly: true,
-                    setup: true,
-                  ),
-            ),
-          );
-          if (yes != true || !mounted) return;
-        }
-        if (!mounted) return;
         final id = await Navigator.push<String>(
           context,
           MaterialPageRoute(
@@ -631,16 +809,13 @@ class _PlanWeekViewState extends State<PlanWeekView> {
       await store.load();
       if (mounted) setState(_reload);
     } catch (_) {
-      if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text(context.plan('savingError'))));
-      }
+      showFailure();
     }
   }
 
   Future<void> _open(ProgramEntry entry) async {
-    if (entry.completed && entry.sessionId != null) {
+    if ((entry.completed || entry.cardio?.status == 'skipped') &&
+        entry.sessionId != null) {
       if (entry.kind == 'running') {
         final rows = await context.read<CardioProvider>().repository.history();
         final row = rows.where((r) => r['id'] == entry.sessionId).firstOrNull;
@@ -687,6 +862,7 @@ class _PlanWeekViewState extends State<PlanWeekView> {
         ),
       );
       if (id != null && mounted) {
+        final showFailure = _saveFailure();
         try {
           final store = context.read<TrainingProgramProvider>();
           await store.repository.save(
@@ -705,11 +881,7 @@ class _PlanWeekViewState extends State<PlanWeekView> {
           );
           await store.load();
         } catch (_) {
-          if (mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(content: Text(context.plan('savingError'))),
-            );
-          }
+          showFailure();
         }
       }
     } else {
@@ -758,81 +930,68 @@ class _PlanWeekViewState extends State<PlanWeekView> {
             ],
           );
 
-  Future<void> _drop(ProgramEntry e, DateTime date) async {
+  Future<void> _commitMove(ProgramEntry e, DateTime date) async {
     final store = context.read<TrainingProgramProvider>(),
         cardio = context.read<CardioProvider>();
-    try {
-      if (e.cardio != null) {
-        await cardio.repository.move(e.cardio!, date, future: false);
-        await cardio.load();
-      } else {
-        await store.repository.moveStrength(
-          widget.program!,
-          e,
-          date,
-          future: false,
-        );
-      }
-      await store.load();
-      if (!mounted) return;
-      setState(_reload);
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(context.strength('moved')),
-          action: SnackBarAction(
-            label: context.strength('undoMove'),
-            onPressed: () async {
-              try {
-                // Read back before undoing: a workout started in the meantime stays protected.
-                final moved =
-                    (await store.repository.entries(
-                      widget.program!,
-                      date,
-                      DateTime(date.year, date.month, date.day + 1),
-                    )).where((x) => x.id == e.id).firstOrNull;
-                if (moved == null ||
-                    moved.completed ||
-                    moved.sessionId != null) {
-                  return;
-                }
-                if (moved.cardio != null) {
-                  await cardio.repository.move(
-                    moved.cardio!,
-                    e.date,
-                    future: false,
-                  );
-                  await cardio.load();
-                } else {
-                  await store.repository.moveStrength(
-                    widget.program!,
-                    moved,
-                    e.date,
-                    future: false,
-                  );
-                }
-                await store.load();
-                if (mounted) setState(_reload);
-              } catch (_) {
-                if (mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(content: Text(context.plan('savingError'))),
-                  );
-                }
-              }
-            },
-          ),
-        ),
-      );
-    } catch (_) {
-      if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text(context.plan('savingError'))));
-      }
+    final plan = widget.program!;
+    final messenger = ScaffoldMessenger.of(context);
+    final message = context.strength('moved');
+    final undo = context.strength('undoMove');
+    final showFailure = _saveFailure();
+    CardioMoveReceipt? receipt;
+    if (e.cardio != null) {
+      receipt = await cardio.repository.move(e.cardio!, date);
+      await cardio.load();
+    } else {
+      await store.repository.moveStrength(plan, e, date, future: false);
     }
+    await store.load();
+    if (mounted) setState(_reload);
+    if (!messenger.mounted) return;
+    messenger.showSnackBar(
+      SnackBar(
+        content: Text(message),
+        action: SnackBarAction(
+          label: undo,
+          onPressed: () async {
+            try {
+              // Read back before undoing: a workout started in the meantime stays protected.
+              final moved =
+                  (await store.repository.entries(
+                    plan,
+                    date,
+                    DateTime(date.year, date.month, date.day + 1),
+                  )).where((x) => x.id == e.id).firstOrNull;
+              if (moved == null ||
+                  !movablePlanEntry(moved) ||
+                  moved.workoutId != e.workoutId ||
+                  moved.splitSourceId != e.splitSourceId) {
+                showFailure();
+                return;
+              }
+              if (moved.cardio != null) {
+                await cardio.repository.undoMove(receipt);
+                await cardio.load();
+              } else {
+                await store.repository.moveStrength(
+                  plan,
+                  moved,
+                  e.date,
+                  future: false,
+                );
+              }
+              await store.load();
+              if (mounted) setState(_reload);
+            } catch (_) {
+              showFailure();
+            }
+          },
+        ),
+      ),
+    );
   }
 
-  Future<void> _move(ProgramEntry entry) async {
+  Future<void> _move(ProgramEntry entry, {bool series = false}) async {
     final date = await showDatePicker(
       context: context,
       initialDate: entry.date,
@@ -840,91 +999,127 @@ class _PlanWeekViewState extends State<PlanWeekView> {
       lastDate: widget.program!.endDate ?? DateTime(2100),
     );
     if (date == null || !mounted) return;
-    List<ProgramEntry> neighbors;
+    await _drop(entry, date, series: series);
+  }
+
+  bool _moving = false;
+  Future<void> _drop(
+    ProgramEntry entry,
+    DateTime date, {
+    bool series = false,
+  }) async {
+    if (_moving || entry.date == date || !movablePlanEntry(entry)) return;
+    _moving = true;
+    final state = context.read<TrainingProgramProvider>();
+    final cardio = context.read<CardioProvider>();
+    final plan = widget.program!;
+    final showFailure = _saveFailure(series: series);
     try {
-      neighbors = await context
-          .read<TrainingProgramProvider>()
-          .repository
-          .entries(
-            widget.program!,
-            DateTime(date.year, date.month, date.day - 1),
-            DateTime(date.year, date.month, date.day + 2),
-          );
-    } catch (_) {
-      if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text(context.plan('error'))));
-      }
-      return;
-    }
-    if (!mounted) return;
-    final warning = planPlacementWarning(
-      widget.program!,
-      entry,
-      date,
-      neighbors,
-    );
-    final future = await showDialog<bool>(
-      context: context,
-      builder:
-          (c) => AlertDialog(
-            title: Text(c.plan('move')),
-            content: warning != null ? Text(c.planning(warning)) : null,
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(c),
-                child: Text(c.plan('cancel')),
-              ),
-              TextButton(
-                onPressed: () => Navigator.pop(c, false),
-                child: Text(c.plan('onlyThis')),
-              ),
-              if (entry.splitSourceId == null)
-                FilledButton(
-                  onPressed: () => Navigator.pop(c, true),
-                  child: Text(c.plan('future')),
-                ),
-            ],
-          ),
-    );
-    if (future == null || !mounted) return;
-    try {
-      final state = context.read<TrainingProgramProvider>();
-      if (entry.cardio != null) {
-        await context.read<CardioProvider>().repository.move(
-          entry.cardio!,
-          date,
-          future: future,
-        );
-        if (mounted) await context.read<CardioProvider>().load();
+      DateTime offset(DateTime d, int n) =>
+          DateTime(d.year, d.month, d.day + n);
+      final from = entry.date.isBefore(date) ? entry.date : date;
+      final to = entry.date.isAfter(date) ? entry.date : date;
+      final neighbors = await state.repository.entries(
+        plan,
+        offset(from, -1),
+        series ? offset(plan.endDate ?? offset(to, 730), 2) : offset(to, 2),
+      );
+      if (!mounted) return;
+      if (series) {
+        if (!await confirmSeriesMove(context, plan, entry, date, neighbors) ||
+            !mounted) {
+          return;
+        }
+        if (entry.cardio != null) {
+          await cardio.repository.move(entry.cardio!, date, future: true);
+        } else {
+          await state.repository.moveStrength(plan, entry, date, future: true);
+        }
       } else {
-        await state.repository.moveStrength(
-          widget.program!,
+        final target = await chooseMoveTarget(
+          context,
+          plan,
           entry,
           date,
-          future: future,
+          neighbors,
         );
+        if (!mounted || target == null) return;
+        if (target.id == entry.id) {
+          await _commitMove(entry, date);
+          return;
+        }
+        await state.repository.swapEntries(entry, target);
       }
+      await cardio.load();
       await state.load();
       if (mounted) setState(_reload);
     } catch (_) {
-      if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text(context.plan('savingError'))));
-      }
+      showFailure();
+    } finally {
+      _moving = false;
+    }
+  }
+
+  Future<void> _entryMenu(ProgramEntry entry) async {
+    final slot =
+        widget.program!.slots.where((s) => s.id == entry.slotId).firstOrNull;
+    final choice = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      useSafeArea: true,
+      builder:
+          (c) => SafeArea(
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  for (final key in [
+                    'moveOne',
+                    if (entry.splitSourceId == null &&
+                        (entry.cardio != null
+                            ? canMoveRunSeries(widget.program!, entry)
+                            : slot != null && slot.until == null))
+                      'seriesFrom',
+                    if (entry.cardio == null) 'replaceWorkout',
+                    if (entry.cardio == null && entry.workoutId != null)
+                      entry.splitSourceId == null
+                          ? 'splitSession'
+                          : 'undoSplit',
+                  ])
+                    ListTile(
+                      title: Text(
+                        key == 'moveOne' || key == 'seriesFrom'
+                            ? c.planning(key)
+                            : c.strength(key),
+                      ),
+                      onTap: () => Navigator.pop(c, key),
+                    ),
+                ],
+              ),
+            ),
+          ),
+    );
+    if (!mounted || choice == null) return;
+    if (choice == 'moveOne' || choice == 'seriesFrom') {
+      await _move(entry, series: choice == 'seriesFrom');
+    } else {
+      await _actions(entry, chosen: choice);
     }
   }
 
   Widget _entry(ProgramEntry e) => PlanWorkoutTile(
     entry: e,
     onTap: () => _open(e),
+    onActions:
+        widget.program != null && movablePlanEntry(e)
+            ? () => _entryMenu(e)
+            : null,
     units: context.read<CardioProvider>().profile.units,
   );
 
   Future<void> _actions(ProgramEntry e, {required String chosen}) async {
     if (e.completed || e.sessionId != null) return;
+    final showFailure = _saveFailure();
     try {
       final store = context.read<TrainingProgramProvider>();
       if (chosen == 'replaceWorkout') {
@@ -956,12 +1151,79 @@ class _PlanWeekViewState extends State<PlanWeekView> {
       if (mounted) await context.read<WorkoutProvider>().loadWorkouts();
       if (mounted) setState(_reload);
     } catch (_) {
-      if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text(context.plan('savingError'))));
-      }
+      showFailure();
     }
+  }
+
+  Widget _restDay(List<ProgramEntry> entries) {
+    final theme = Theme.of(context);
+    final horizon = PlanHorizon.of(
+      widget.program!,
+      context.read<CardioProvider>().occurrences,
+      today: widget.todayOverride,
+    );
+    if (horizon.ended && widget.date.isAfter(horizon.end!)) {
+      return ListTile(
+        contentPadding: EdgeInsets.zero,
+        leading: const TrainyIcon(TrainySymbol.plan),
+        title: Text(
+          context.planning('planEnded'),
+          style: theme.textTheme.titleMedium,
+        ),
+        subtitle: Text(context.planning('planNext')),
+        trailing: const Icon(Icons.chevron_right_rounded),
+        onTap: widget.onOpenCalendar,
+      );
+    }
+    final format = DateFormat.MMMEd(Localizations.localeOf(context).toString());
+    final next =
+        entries
+            .where((e) => e.date.isAfter(widget.date) && movablePlanEntry(e))
+            .firstOrNull;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            Icon(
+              Icons.nights_stay_rounded,
+              color: theme.colorScheme.onPrimaryContainer,
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Wrap(
+                alignment: WrapAlignment.spaceBetween,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: 8,
+                children: [
+                  Text(
+                    context.planning('restDay'),
+                    style: theme.textTheme.titleMedium,
+                  ),
+                  Text(
+                    format.format(widget.date),
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      color: theme.colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+        if (next != null) ...[
+          const SizedBox(height: 16),
+          Text(
+            '${context.planning('seeNext')} · ${format.format(next.date)}',
+            style: theme.textTheme.labelLarge?.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
+            ),
+          ),
+          const SizedBox(height: 6),
+          _entry(next),
+        ],
+      ],
+    );
   }
 
   @override
@@ -983,38 +1245,49 @@ class _PlanWeekViewState extends State<PlanWeekView> {
           planStart: widget.program?.start,
           planEnd: widget.program?.endDate,
           entries: entries,
-          entryBuilder: _entry,
+          entryBuilder:
+              (e) =>
+                  widget.filter == 'allSports' || widget.filter == e.kind
+                      ? _entry(e)
+                      : TextButton(
+                        onPressed: () => _open(e),
+                        child: Text(
+                          '${context.planning('otherSession')} · ${context.planning(e.kind)}',
+                        ),
+                      ),
           onMove: widget.program == null ? null : _drop,
           onAccessibleMove: widget.program == null ? null : _move,
           onAdd: widget.program == null ? null : _add,
         );
       }
-      return Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          WeekActivityCard(
-            date: widget.date,
-            todayOverride: widget.todayOverride,
-            entries: entries,
-            streak: context.watch<ProgressProvider?>()?.currentStreak ?? 0,
-            onDateChanged: widget.onDateChanged,
-          ),
-          const SizedBox(height: 16),
-          if (widget.beforeEntries != null) widget.beforeEntries!,
-          MotivationalQuoteCard(date: widget.todayOverride),
-          if (widget.program != null || selected.isNotEmpty)
-            const SizedBox(height: 16),
-          if (selected.isEmpty && widget.program != null)
-            Padding(
-              padding: const EdgeInsets.all(16),
-              child: Text(context.planning('restDay')),
-            ),
-          for (final e in selected)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 8),
-              child: _entry(e),
-            ),
-        ],
+      return WeekActivityCard(
+        date: widget.date,
+        todayOverride: widget.todayOverride,
+        entries: entries,
+        streak: context.watch<ProgressProvider?>()?.currentStreak ?? 0,
+        onDateChanged: widget.onDateChanged,
+        details:
+            selected.isEmpty && widget.program == null
+                ? widget.beforeEntries
+                : Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (widget.beforeEntries != null) widget.beforeEntries!,
+                    if (selected.isEmpty) _restDay(entries),
+                    for (final e in selected) ...[
+                      if (e != selected.first) const SizedBox(height: 12),
+                      _entry(e),
+                      if (movablePlanEntry(e) && !e.needsWorkout) ...[
+                        const SizedBox(height: 8),
+                        FilledButton.icon(
+                          icon: const Icon(Icons.play_arrow_rounded),
+                          onPressed: () => _open(e),
+                          label: Text(context.plan('start')),
+                        ),
+                      ],
+                    ],
+                  ],
+                ),
       );
     },
   );
@@ -1026,16 +1299,18 @@ class PlannedCardioScreen extends StatefulWidget {
     required this.entry,
     this.onSave,
     this.preview = false,
+    this.readOnly = false,
   });
   final ProgramEntry entry;
   final Future<void> Function(CardioWorkout)? onSave;
-  final bool preview;
+  final bool preview, readOnly;
   @override
   State<PlannedCardioScreen> createState() => _PlannedCardioScreenState();
 }
 
 class _PlannedCardioScreenState extends State<PlannedCardioScreen> {
-  late CardioWorkout _workout = widget.entry.cardio!.workout;
+  late ScheduledCardioWorkout _occurrence = widget.entry.cardio!;
+  CardioWorkout get _workout => _occurrence.workout;
   String? _error;
   bool _saving = false;
   Future<void> _changeWorkout({bool replace = false}) async {
@@ -1060,12 +1335,20 @@ class _PlannedCardioScreenState extends State<PlannedCardioScreen> {
       if (widget.onSave != null) {
         await widget.onSave!(value);
       } else {
-        await p.repository.editOccurrence(widget.entry.cardio!, value);
+        await p.repository.editOccurrence(_occurrence, value);
         await p.load();
       }
       if (mounted) {
         setState(() {
-          _workout = value;
+          _occurrence = ScheduledCardioWorkout(
+            id: _occurrence.id,
+            planId: _occurrence.planId,
+            date: _occurrence.date,
+            status: _occurrence.status,
+            sessionId: _occurrence.sessionId,
+            workout: value,
+            locked: true,
+          );
           _error = null;
         });
       }
@@ -1089,7 +1372,10 @@ class _PlannedCardioScreenState extends State<PlannedCardioScreen> {
           ..._workout.warmup,
           ..._workout.cooldown,
         ].fold<int>(0, (n, s) => n + s.seconds);
-    final editable = !widget.entry.completed && widget.entry.sessionId == null;
+    final editable =
+        !widget.readOnly &&
+        !widget.entry.completed &&
+        widget.entry.sessionId == null;
     Widget routine(
       String title,
       List<RoutineStep> steps,
@@ -1173,7 +1459,7 @@ class _PlannedCardioScreenState extends State<PlannedCardioScreen> {
             const SizedBox(height: 16),
           ],
           if (editable) ...[
-            if (!widget.entry.cardio!.locked &&
+            if (!_occurrence.locked &&
                 _workout.steps.any(
                   (s) => s.targetSource != 'manual' && s.maxSpeed != null,
                 )) ...[

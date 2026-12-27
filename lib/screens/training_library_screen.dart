@@ -1,5 +1,12 @@
 import 'package:flutter/material.dart';
 import '../widgets/pill_tab_bar.dart';
+import '../widgets/page_heading.dart';
+import '../widgets/trainy_icon.dart';
+import '../l10n/planning_l10n.dart';
+import '../providers/exercise_provider.dart';
+import '../services/catalog_repository.dart';
+import '../utils/catalog_localization.dart';
+import '../utils/exercise_localization.dart';
 import '../services/strength_templates.dart';
 import 'strength_template_screen.dart';
 import 'package:provider/provider.dart';
@@ -32,6 +39,14 @@ class TrainingLibraryScreen extends StatefulWidget {
 class _TrainingLibraryScreenState extends State<TrainingLibraryScreen> {
   late String _sport = widget.initialSport;
   String? _error;
+  final _search = TextEditingController();
+
+  @override
+  void dispose() {
+    _search.dispose();
+    super.dispose();
+  }
+
   Future<void> _strength(Workout w) async {
     if (widget.pickWorkout) {
       Navigator.pop(context, w.canonicalId);
@@ -55,7 +70,10 @@ class _TrainingLibraryScreenState extends State<TrainingLibraryScreen> {
               'mobility',
             ], _sport);
     if (sport == null || !mounted) return;
-    setState(() => _sport = sport);
+    setState(() {
+      _sport = sport;
+      _search.clear();
+    });
     if (sport == 'strength' || sport == 'mobility') {
       final w = await Navigator.push<Workout>(
         context,
@@ -82,31 +100,77 @@ class _TrainingLibraryScreenState extends State<TrainingLibraryScreen> {
   }
 
   Widget _workouts() {
-    final strength = context.watch<WorkoutProvider>().workouts.where(
-      (w) => !w.isOccurrencePart,
-    );
     final cardio = context.watch<CardioProvider>();
+    final query = _query(_search.text);
+    final searching = query.isNotEmpty;
+    final exercises = context.watch<ExerciseProvider?>()?.exercises;
+    final names = {
+      if (searching && exercises != null)
+        for (final e in exercises) e.id: displayExerciseName(context, e),
+    };
+    bool matches(String value) => !searching || _query(value).contains(query);
     final mine =
-        strength
+        context
+            .watch<WorkoutProvider>()
+            .workouts
             .where(
               (w) =>
-                  _sport == 'all' ||
-                  w.primaryGoalCode == _sport ||
-                  (_sport == 'cardio' && w.primaryGoalCode == 'endurance'),
+                  !w.isOccurrencePart &&
+                  (_sport == 'all' ||
+                      w.primaryGoalCode == _sport ||
+                      (_sport == 'cardio' &&
+                          w.primaryGoalCode == 'endurance')) &&
+                  (matches(w.name) ||
+                      matches(w.description) ||
+                      w.exerciseIds.any((id) => matches(names[id] ?? ''))),
             )
             .toList();
     final running =
         cardio.workouts
             .where(
               (w) =>
-                  _sport == 'all' ||
-                  (_sport == 'running' && w.sport == CardioSport.running) ||
-                  (_sport == 'cardio' && w.sport != CardioSport.running),
+                  !widget.pickWorkout &&
+                  (_sport == 'all' ||
+                      (_sport == 'running' && w.sport == CardioSport.running) ||
+                      (_sport == 'cardio' && w.sport != CardioSport.running)) &&
+                  (matches(w.name) ||
+                      matches(context.cardio(w.sport.name)) ||
+                      matches(w.routeName ?? '')),
             )
             .toList();
+    final templates = [
+      if (_sport == 'all' || _sport == 'strength')
+        for (final code in StrengthTemplates.codes)
+          if (matches(context.plan(code)) ||
+              StrengthTemplates.exercises(code).any(
+                (e) => e.alternatives.any(
+                  (a) => matches(catalogName(context, a.catalogId)),
+                ),
+              ))
+            code,
+    ];
+    final runTemplates = [
+      if (!widget.pickWorkout && (_sport == 'all' || _sport == 'running'))
+        for (final code in CardioTraining.templateCodes)
+          if (matches(context.cardio(code))) code,
+    ];
+    final sports = [
+      if (!widget.pickWorkout && (_sport == 'all' || _sport == 'cardio'))
+        for (final sport in CardioSport.values)
+          if (sport != CardioSport.running &&
+              matches(context.cardio(sport.name)))
+            sport,
+    ];
+    final hasMine = mine.isNotEmpty || running.isNotEmpty;
+    final hasTemplates =
+        templates.isNotEmpty || runTemplates.isNotEmpty || sports.isNotEmpty;
     return ListView(
-      padding: const EdgeInsets.all(20),
+      key: const PageStorageKey('workout-library'),
+      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+      padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
       children: [
+        _LibrarySearch(controller: _search, onChanged: () => setState(() {})),
+        const SizedBox(height: 8),
         if (widget.pickWorkout)
           Text(
             context.plan(_sport),
@@ -114,8 +178,7 @@ class _TrainingLibraryScreenState extends State<TrainingLibraryScreen> {
           ),
         if (!widget.pickWorkout)
           Wrap(
-            spacing: 8,
-            runSpacing: 8,
+            spacing: 6,
             children: [
               for (final s in [
                 'all',
@@ -125,28 +188,51 @@ class _TrainingLibraryScreenState extends State<TrainingLibraryScreen> {
                 'mobility',
               ])
                 ChoiceChip(
-                  label: Text(context.plan(s)),
+                  showCheckmark: false,
+                  padding: const EdgeInsets.symmetric(
+                    vertical: 4,
+                    horizontal: 6,
+                  ),
+                  labelPadding: const EdgeInsets.symmetric(horizontal: 4),
+                  label: Text(
+                    s == 'cardio'
+                        ? context.planning('shortCardio')
+                        : context.plan(s),
+                  ),
                   selected: _sport == s,
                   onSelected: (_) => setState(() => _sport = s),
                 ),
             ],
           ),
-        const SizedBox(height: 20),
-        FilledButton.icon(
-          onPressed: _create,
-          icon: const Icon(Icons.add),
-          label: Text(context.plan('newWorkout')),
-        ),
-        const SizedBox(height: 24),
-        Text(
-          context.plan('ownWorkouts'),
-          style: Theme.of(context).textTheme.titleLarge,
-        ),
         const SizedBox(height: 12),
-        if (mine.isEmpty && running.isEmpty)
-          Padding(
-            padding: const EdgeInsets.symmetric(vertical: 20),
-            child: Text(context.plan('emptyWorkouts')),
+        if (!searching)
+          FilledButton.icon(
+            onPressed: _create,
+            icon: const Icon(Icons.add),
+            label: Text(context.plan('newWorkout')),
+          ),
+        if (hasMine || !searching) ...[
+          const SizedBox(height: 20),
+          Text(
+            context.plan('ownWorkouts'),
+            style: Theme.of(context).textTheme.titleLarge,
+          ),
+          const SizedBox(height: 10),
+        ],
+        if (!hasMine && !searching)
+          Text(
+            context.plan('emptyWorkouts'),
+            style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+              color: Theme.of(context).colorScheme.onSurfaceVariant,
+            ),
+          ),
+        if (searching && !hasMine && !hasTemplates)
+          _NoMatches(
+            onReset:
+                () => setState(() {
+                  _search.clear();
+                  _sport = widget.initialSport;
+                }),
           ),
         for (final w in mine)
           Padding(
@@ -162,39 +248,56 @@ class _TrainingLibraryScreenState extends State<TrainingLibraryScreen> {
                 subtitle: Text(
                   '${w.exerciseIds.length} ${context.plan('exercises')}',
                 ),
-                trailing: const Icon(Icons.chevron_right),
                 onTap: () => _strength(w),
-                onLongPress:
+                trailing:
                     widget.pickWorkout
-                        ? null
-                        : () async {
-                          final remove = await showDialog<bool>(
-                            context: context,
-                            builder:
-                                (c) => AlertDialog(
-                                  title: Text(c.plan('deleteWorkout')),
-                                  actions: [
-                                    TextButton(
-                                      onPressed: () => Navigator.pop(c, false),
-                                      child: Text(c.plan('cancel')),
-                                    ),
-                                    FilledButton(
-                                      onPressed: () => Navigator.pop(c, true),
-                                      child: Text(c.plan('delete')),
-                                    ),
-                                  ],
+                        ? const Icon(Icons.chevron_right)
+                        : PopupMenuButton<String>(
+                          itemBuilder:
+                              (c) => [
+                                PopupMenuItem(
+                                  value: 'open',
+                                  child: Text(c.plan('edit')),
                                 ),
-                          );
-                          if (remove == true && mounted) {
-                            try {
-                              await context
-                                  .read<WorkoutProvider>()
-                                  .deleteWorkout(w.id);
-                            } catch (_) {
-                              if (mounted) setState(() => _error = 'error');
+                                PopupMenuItem(
+                                  value: 'delete',
+                                  child: Text(c.plan('delete')),
+                                ),
+                              ],
+                          onSelected: (action) async {
+                            if (action == 'open') {
+                              await _strength(w);
+                              return;
                             }
-                          }
-                        },
+                            final remove = await showDialog<bool>(
+                              context: context,
+                              builder:
+                                  (c) => AlertDialog(
+                                    title: Text(c.plan('deleteWorkout')),
+                                    actions: [
+                                      TextButton(
+                                        onPressed:
+                                            () => Navigator.pop(c, false),
+                                        child: Text(c.plan('cancel')),
+                                      ),
+                                      FilledButton(
+                                        onPressed: () => Navigator.pop(c, true),
+                                        child: Text(c.plan('delete')),
+                                      ),
+                                    ],
+                                  ),
+                            );
+                            if (remove == true && mounted) {
+                              try {
+                                await context
+                                    .read<WorkoutProvider>()
+                                    .deleteWorkout(w.id);
+                              } catch (_) {
+                                if (mounted) setState(() => _error = 'error');
+                              }
+                            }
+                          },
+                        ),
               ),
             ),
           ),
@@ -222,79 +325,73 @@ class _TrainingLibraryScreenState extends State<TrainingLibraryScreen> {
                 ),
               ),
             ),
-        if (['all', 'strength'].contains(_sport)) ...[
-          const SizedBox(height: 24),
+        if (hasTemplates) ...[
+          const SizedBox(height: 20),
           Text(
             context.plan('templates'),
             style: Theme.of(context).textTheme.titleLarge,
           ),
-          for (final code in StrengthTemplates.codes)
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              leading: const Icon(Icons.fitness_center),
-              title: Text(context.plan(code)),
-              trailing: const Icon(Icons.chevron_right),
-              onTap: () async {
-                final workout = await Navigator.push<Workout>(
-                  context,
-                  MaterialPageRoute(
-                    builder: (_) => StrengthTemplateScreen(code: code),
+          const SizedBox(height: 10),
+          Card(
+            clipBehavior: Clip.antiAlias,
+            child: Column(
+              children: [
+                for (final code in templates)
+                  ListTile(
+                    leading: const TrainyIcon(TrainySymbol.training, size: 22),
+                    title: Text(context.plan(code)),
+                    trailing: const Icon(Icons.chevron_right_rounded),
+                    onTap: () async {
+                      final workout = await Navigator.push<Workout>(
+                        context,
+                        MaterialPageRoute(
+                          builder: (_) => StrengthTemplateScreen(code: code),
+                        ),
+                      );
+                      if (workout != null && mounted) await _strength(workout);
+                    },
                   ),
-                );
-                if (workout != null && mounted) await _strength(workout);
-              },
+                for (final code in runTemplates)
+                  ListTile(
+                    leading: const Icon(Icons.directions_run_rounded),
+                    title: Text(context.cardio(code)),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap:
+                        () => Navigator.push(
+                          context,
+                          MaterialPageRoute(
+                            builder:
+                                (_) => CardioWorkoutDetail(
+                                  workout: CardioTraining.template(
+                                    code,
+                                    cardio.profile,
+                                    context.cardio,
+                                  ),
+                                  template: true,
+                                ),
+                          ),
+                        ),
+                  ),
+                for (final sport in sports)
+                  ListTile(
+                    title: Text(context.cardio(sport.name)),
+                    leading: const Icon(Icons.directions_bike),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap:
+                        () => Navigator.push(
+                          context,
+                          MaterialPageRoute(
+                            builder:
+                                (_) => CardioTemplatePicker(
+                                  sport: 'cardio',
+                                  activity: sport,
+                                ),
+                          ),
+                        ),
+                  ),
+              ],
             ),
-        ],
-        if (!widget.pickWorkout &&
-            ['all', 'running', 'cardio'].contains(_sport)) ...[
-          const SizedBox(height: 24),
-          Text(
-            context.plan('templates'),
-            style: Theme.of(context).textTheme.titleLarge,
           ),
-          if (_sport != 'cardio')
-            for (final code in CardioTraining.templateCodes)
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                title: Text(context.cardio(code)),
-                trailing: const Icon(Icons.chevron_right),
-                onTap:
-                    () => Navigator.push(
-                      context,
-                      MaterialPageRoute(
-                        builder:
-                            (_) => CardioWorkoutDetail(
-                              workout: CardioTraining.template(
-                                code,
-                                cardio.profile,
-                                context.cardio,
-                              ),
-                              template: true,
-                            ),
-                      ),
-                    ),
-              ),
-          if (_sport != 'running')
-            for (final sport in CardioSport.values.where(
-              (s) => s != CardioSport.running,
-            ))
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                title: Text(context.cardio(sport.name)),
-                leading: const Icon(Icons.directions_bike),
-                trailing: const Icon(Icons.chevron_right),
-                onTap:
-                    () => Navigator.push(
-                      context,
-                      MaterialPageRoute(
-                        builder:
-                            (_) => CardioTemplatePicker(
-                              sport: 'cardio',
-                              activity: sport,
-                            ),
-                      ),
-                    ),
-              ),
         ],
         if (_error != null) PlanError(_error!),
       ],
@@ -306,8 +403,11 @@ class _TrainingLibraryScreenState extends State<TrainingLibraryScreen> {
     length: widget.pickWorkout ? 1 : 2,
     child: Scaffold(
       appBar: AppBar(
-        title: Text(
+        title: PageHeading(
           context.plan(widget.pickWorkout ? 'assignWorkout' : 'training'),
+          help: context.planning(
+            widget.pickWorkout ? 'assignmentHelp' : 'libraryHelp',
+          ),
         ),
         bottom:
             widget.pickWorkout
@@ -327,58 +427,135 @@ class _TrainingLibraryScreenState extends State<TrainingLibraryScreen> {
   );
 }
 
-class CardioTemplatePicker extends StatelessWidget {
+String _query(String value) {
+  final normalized = CatalogRepository.normalizeSearchText(value);
+  return normalized.isEmpty ? value.trim().toLowerCase() : normalized;
+}
+
+class _LibrarySearch extends StatelessWidget {
+  const _LibrarySearch({required this.controller, required this.onChanged});
+  final TextEditingController controller;
+  final VoidCallback onChanged;
+
+  @override
+  Widget build(BuildContext context) => TextField(
+    controller: controller,
+    textInputAction: TextInputAction.search,
+    onChanged: (_) => onChanged(),
+    decoration: InputDecoration(
+      hintText: context.planning('searchWorkouts'),
+      prefixIcon: const Icon(Icons.search_rounded),
+      suffixIcon:
+          controller.text.isEmpty
+              ? null
+              : IconButton(
+                tooltip: context.planning('clearSearch'),
+                icon: const Icon(Icons.close_rounded),
+                onPressed: () {
+                  controller.clear();
+                  onChanged();
+                },
+              ),
+    ),
+  );
+}
+
+class _NoMatches extends StatelessWidget {
+  const _NoMatches({required this.onReset});
+  final VoidCallback onReset;
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.symmetric(vertical: 24),
+    child: Column(
+      children: [
+        Text(context.planning('noResults')),
+        TextButton(
+          onPressed: onReset,
+          child: Text(context.planning('resetSearch')),
+        ),
+      ],
+    ),
+  );
+}
+
+class CardioTemplatePicker extends StatefulWidget {
   const CardioTemplatePicker({super.key, required this.sport, this.activity});
   final String sport;
   final CardioSport? activity;
   @override
+  State<CardioTemplatePicker> createState() => _CardioTemplatePickerState();
+}
+
+class _CardioTemplatePickerState extends State<CardioTemplatePicker> {
+  final _search = TextEditingController();
+  @override
+  void dispose() {
+    _search.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
     final p = context.watch<CardioProvider>();
     final selected =
-        activity ??
-        (sport == 'running' ? CardioSport.running : CardioSport.cycling);
+        widget.activity ??
+        (widget.sport == 'running' ? CardioSport.running : CardioSport.cycling);
+    final query = _query(_search.text);
+    final chooseSport = widget.sport == 'cardio' && widget.activity == null;
+    final sports = CardioSport.values.where(
+      (s) =>
+          s != CardioSport.running &&
+          _query(context.cardio(s.name)).contains(query),
+    );
+    final templates = (selected == CardioSport.running
+            ? CardioTraining.templateCodes
+            : ['easySession', 'intervalSession'])
+        .where((code) => _query(context.cardio(code)).contains(query));
     return Scaffold(
       appBar: AppBar(title: Text(context.plan('templates'))),
       body: ListView(
         padding: const EdgeInsets.all(20),
         children: [
-          ListTile(
-            title: Text(context.plan('emptyWorkout')),
-            trailing: const Icon(Icons.add),
-            onTap: () async {
-              final edited = await Navigator.push<CardioWorkout>(
-                context,
-                MaterialPageRoute(
-                  builder:
-                      (_) => CardioEditorScreen(
-                        workout: CardioWorkout(
-                          name: context.cardio(selected.name),
-                          sport: selected,
-                          steps: [CardioStep(amount: 1800)],
+          _LibrarySearch(controller: _search, onChanged: () => setState(() {})),
+          if (query.isNotEmpty &&
+              (chooseSport ? sports.isEmpty : templates.isEmpty))
+            _NoMatches(onReset: () => setState(_search.clear)),
+          if (query.isEmpty)
+            ListTile(
+              title: Text(context.plan('emptyWorkout')),
+              trailing: const Icon(Icons.add),
+              onTap: () async {
+                final edited = await Navigator.push<CardioWorkout>(
+                  context,
+                  MaterialPageRoute(
+                    builder:
+                        (_) => CardioEditorScreen(
+                          workout: CardioWorkout(
+                            name: context.cardio(selected.name),
+                            sport: selected,
+                            steps: [CardioStep(amount: 1800)],
+                          ),
+                          units: p.profile.units,
                         ),
-                        units: p.profile.units,
-                      ),
-                ),
-              );
-              if (edited != null) {
-                try {
-                  await p.repository.saveWorkout(edited);
-                  await p.load();
-                  if (context.mounted) Navigator.pop(context);
-                } catch (_) {
-                  if (context.mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(content: Text(context.plan('savingError'))),
-                    );
+                  ),
+                );
+                if (edited != null) {
+                  try {
+                    await p.repository.saveWorkout(edited);
+                    await p.load();
+                    if (context.mounted) Navigator.pop(context);
+                  } catch (_) {
+                    if (context.mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(content: Text(context.plan('savingError'))),
+                      );
+                    }
                   }
                 }
-              }
-            },
-          ),
-          if (sport == 'cardio' && activity == null)
-            for (final s in CardioSport.values.where(
-              (s) => s != CardioSport.running,
-            ))
+              },
+            ),
+          if (chooseSport)
+            for (final s in sports)
               ListTile(
                 title: Text(context.cardio(s.name)),
                 trailing: const Icon(Icons.chevron_right),
@@ -395,10 +572,7 @@ class CardioTemplatePicker extends StatelessWidget {
                     ),
               )
           else
-            for (final code
-                in selected == CardioSport.running
-                    ? CardioTraining.templateCodes
-                    : ['easySession', 'intervalSession'])
+            for (final code in templates)
               ListTile(
                 title: Text(context.cardio(code)),
                 trailing: const Icon(Icons.chevron_right),

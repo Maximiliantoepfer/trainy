@@ -15,7 +15,8 @@ import '../providers/exercise_provider.dart';
 import '../providers/active_workout_provider.dart';
 import '../providers/cloud_sync_provider.dart';
 import '../utils/duration_utils.dart';
-import '../utils/goal_utils.dart';
+import '../l10n/strength_l10n.dart';
+import '../services/strength_progression.dart';
 import 'workout_success_screen.dart';
 import '../l10n/l10n.dart';
 import '../services/workout_plan_database.dart';
@@ -81,6 +82,27 @@ class _WorkoutRunScreenState extends State<WorkoutRunScreen> {
   late Set<int> _enabledOptionalSlotIds;
   late List<WorkoutSessionPlanGroup> _sessionPlanGroups;
   final List<Exercise> _adHocExercises = [];
+  final _history = <int, Future<List<StrengthAttempt>>>{};
+
+  Future<List<StrengthAttempt>> _previous(Exercise exercise) {
+    final active = context.read<ActiveWorkoutProvider>();
+    return _history.putIfAbsent(exercise.id, () async {
+      try {
+        return await active.recentStrengthAttempts(exercise);
+      } catch (error) {
+        // Missing history must not block logging or substitute a different setup.
+        debugPrint('Strength history unavailable: $error');
+        return const <StrengthAttempt>[];
+      }
+    });
+  }
+
+  bool _finished(ActiveWorkoutProvider active, Exercise exercise) =>
+      StrengthProgression.finished(
+        recorded: active.setsByExercise[exercise.id]?.length ?? 0,
+        target: _prescription(exercise.id)?.sets,
+        closed: active.closed(exercise.id),
+      );
 
   @override
   void initState() {
@@ -612,7 +634,7 @@ class _WorkoutRunScreenState extends State<WorkoutRunScreen> {
       return;
     }
 
-    if (e.trackSets) {
+    if (e.trackSets || _prescription(e.id) != null) {
       await _addSetPerSet(context, e);
     } else {
       await _addSetSingle(context, e);
@@ -626,7 +648,12 @@ class _WorkoutRunScreenState extends State<WorkoutRunScreen> {
       active.setsByExercise[e.id] ?? const <Map<String, String>>[],
     );
     final sessionLast = existing.isNotEmpty ? existing.last : null;
-    final last = sessionLast ?? e.lastValues;
+    final prior = await _previous(e);
+    if (!context.mounted) return;
+    final last =
+        sessionLast ??
+        prior.firstOrNull?.sets.lastOrNull ??
+        const <String, String>{};
     final defs = e.defaultValues;
 
     final entry = await showExerciseValueDialog(
@@ -642,6 +669,7 @@ class _WorkoutRunScreenState extends State<WorkoutRunScreen> {
     );
     if (!mounted || entry == null || entry.isEmpty) return;
     active.updateLastSet(e.id, entry);
+    active.closeExercise(e.id, true);
     setState(() {});
   }
 
@@ -649,6 +677,8 @@ class _WorkoutRunScreenState extends State<WorkoutRunScreen> {
   Future<void> _addSetPerSet(BuildContext context, Exercise e) async {
     final active = context.read<ActiveWorkoutProvider>();
 
+    final previous = await _previous(e);
+    if (!context.mounted || !active.isActive) return;
     await showModalBottomSheet(
       context: context,
       isScrollControlled: true,
@@ -656,6 +686,7 @@ class _WorkoutRunScreenState extends State<WorkoutRunScreen> {
       showDragHandle: true,
       builder: (sheetCtx) {
         return _PerSetSheet(
+          previous: previous,
           prescription: _prescription(e.id),
           exercise: e,
           activeProvider: active,
@@ -781,6 +812,8 @@ class _WorkoutRunScreenState extends State<WorkoutRunScreen> {
   }
 
   Map<String, Object?> get _selectionSnapshot => {
+    if (widget.workoutVariantId != null)
+      'legacyVariantId': widget.workoutVariantId,
     'exercises': _exercises.map((e) => e.id).toList(),
     'groups': {for (final e in _groupSelections.entries) '${e.key}': e.value},
     'slots': {for (final e in _slotSelections.entries) '${e.key}': e.value},
@@ -879,13 +912,18 @@ class _WorkoutRunScreenState extends State<WorkoutRunScreen> {
     final scheme = Theme.of(context).colorScheme;
     final active = context.watch<ActiveWorkoutProvider>();
     final total = _exercises.length;
-    final doneCount =
-        active.setsByExercise.values.where((v) => v.isNotEmpty).length;
+    final doneCount = _exercises.where((e) => _finished(active, e)).length;
+    final next = _exercises.indexWhere((e) => !_finished(active, e));
+    final rows = _trainingRows;
     final progress = total == 0 ? 0.0 : doneCount / total;
 
     return Scaffold(
       appBar: AppBar(
-        title: Text(widget.workout.name),
+        title: Text(
+          widget.workout.name,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
         actions: [
           Center(
             child: Padding(
@@ -938,7 +976,13 @@ class _WorkoutRunScreenState extends State<WorkoutRunScreen> {
               leading: Icon(Icons.cloud_off_rounded, color: scheme.error),
               actions: [
                 TextButton(
-                  onPressed: active.retryPendingWrites,
+                  onPressed: () async {
+                    try {
+                      await active.retryPendingWrites();
+                    } catch (_) {
+                      // The provider keeps the banner visible until retry succeeds.
+                    }
+                  },
                   child: Text(context.l10n.retry),
                 ),
               ],
@@ -946,10 +990,9 @@ class _WorkoutRunScreenState extends State<WorkoutRunScreen> {
           Expanded(
             child: ListView.separated(
               padding: const EdgeInsets.fromLTRB(16, 8, 16, 120),
-              itemCount: _trainingRows.length + 1,
+              itemCount: rows.length + 1,
               separatorBuilder: (_, __) => const SizedBox(height: 8),
               itemBuilder: (_, rowIndex) {
-                final rows = _trainingRows;
                 final row = rowIndex < rows.length ? rows[rowIndex] : null;
                 if (row is WorkoutSessionPlanGroup) return _groupHeader(row);
                 final i = row is int ? row : _exercises.length;
@@ -970,10 +1013,15 @@ class _WorkoutRunScreenState extends State<WorkoutRunScreen> {
                             children: [
                               Icon(Icons.add_rounded, color: scheme.primary),
                               const SizedBox(width: 12),
-                              Text(
-                                context.l10n.addExercise,
-                                style: Theme.of(context).textTheme.titleMedium
-                                    ?.copyWith(color: scheme.onSurfaceVariant),
+                              Expanded(
+                                child: Text(
+                                  context.l10n.addExercise,
+                                  style: Theme.of(
+                                    context,
+                                  ).textTheme.titleMedium?.copyWith(
+                                    color: scheme.onSurfaceVariant,
+                                  ),
+                                ),
                               ),
                             ],
                           ),
@@ -985,135 +1033,86 @@ class _WorkoutRunScreenState extends State<WorkoutRunScreen> {
                 final e = _exercises[i];
                 final slotId = _workoutSlotIds[i];
                 final sets = active.setsByExercise[e.id] ?? const [];
-                final hasSets = sets.isNotEmpty;
+                final target = _prescription(e.id);
+                final done = _finished(active, e);
+                final current = i == next && _isRunning;
+                final record =
+                    _isRunning && !active.isPaused
+                        ? () => _addSet(context, e)
+                        : null;
                 return Card(
                   color:
-                      hasSets ? scheme.tertiary.withValues(alpha: 0.08) : null,
+                      current
+                          ? scheme.primaryContainer.withValues(alpha: .35)
+                          : null,
                   clipBehavior: Clip.antiAlias,
                   child: InkWell(
-                    onTap: () => _addSet(context, e),
-                    borderRadius: BorderRadius.circular(16),
-                    child: IntrinsicHeight(
-                      child: Row(
+                    onTap: record,
+                    child: Padding(
+                      padding: const EdgeInsets.all(14),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          if (e.goal != null)
-                            Container(
-                              width: 4,
-                              color: goalColor(e.goal!, scheme),
-                            ),
-                          Expanded(
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 16,
-                                vertical: 14,
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  displayExerciseName(context, e),
+                                  style:
+                                      Theme.of(context).textTheme.titleMedium,
+                                ),
                               ),
-                              child: Row(
-                                children: [
-                                  Expanded(
-                                    child: Column(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
-                                      children: [
-                                        Row(
-                                          children: [
-                                            Flexible(
-                                              child: Text(
-                                                displayExerciseName(context, e),
-                                                style:
-                                                    Theme.of(
-                                                      context,
-                                                    ).textTheme.titleMedium,
-                                              ),
-                                            ),
-                                            if (e.goal != null) ...[
-                                              const SizedBox(width: 8),
-                                              goalBadge(
-                                                context,
-                                                e.goal!,
-                                                scheme,
-                                              ),
-                                            ],
-                                          ],
-                                        ),
-                                        const SizedBox(height: 2),
-                                        if (_prescription(e.id) != null)
-                                          Text(
-                                            _prescription(e.id)!.label,
-                                            style:
-                                                Theme.of(
-                                                  context,
-                                                ).textTheme.bodySmall,
-                                          ),
-                                        if (hasSets)
-                                          Text(
-                                            context.l10n.recordedSets(
-                                              sets.length,
-                                            ),
-                                            style: Theme.of(
-                                              context,
-                                            ).textTheme.bodySmall?.copyWith(
-                                              color: scheme.tertiary,
-                                            ),
-                                          )
-                                        else
-                                          Text(
-                                            [
-                                              if (e.trackSets)
-                                                context.l10n.sets,
-                                              if (e.trackReps)
-                                                context.l10n.repetitions,
-                                              if (e.trackWeight)
-                                                context.l10n.weight,
-                                              if (e.trackDistance)
-                                                context.l10n.distance,
-                                              if (e.trackDuration)
-                                                context.l10n.duration,
-                                            ].join(' · '),
-                                            style:
-                                                Theme.of(
-                                                  context,
-                                                ).textTheme.bodySmall,
-                                          ),
-                                      ],
-                                    ),
-                                  ),
-                                  if (slotId != null && !hasSets)
-                                    IconButton(
-                                      tooltip:
-                                          context.l10n.switchExerciseForSession,
-                                      icon: const Icon(
-                                        Icons.swap_horiz_rounded,
-                                      ),
-                                      onPressed:
-                                          () => _chooseSessionReplacement(i),
-                                    )
-                                  else
-                                    AnimatedSwitcher(
-                                      duration: const Duration(
-                                        milliseconds: 200,
-                                      ),
-                                      child:
-                                          hasSets
-                                              ? Icon(
-                                                Icons.check_circle_rounded,
-                                                key: ValueKey('done_${e.id}'),
-                                                color: scheme.tertiary,
-                                                semanticLabel:
-                                                    context
-                                                        .l10n
-                                                        .swapLockedAfterSets,
-                                              )
-                                              : Icon(
-                                                Icons
-                                                    .add_circle_outline_rounded,
-                                                key: ValueKey('add_${e.id}'),
-                                                color: scheme.primary,
-                                              ),
-                                    ),
-                                ],
-                              ),
-                            ),
+                              if (slotId != null && sets.isEmpty)
+                                IconButton(
+                                  tooltip:
+                                      context.l10n.switchExerciseForSession,
+                                  icon: const Icon(Icons.swap_horiz_rounded),
+                                  onPressed: () => _chooseSessionReplacement(i),
+                                )
+                              else if (done)
+                                Icon(
+                                  Icons.check_circle_rounded,
+                                  key: ValueKey('done_${e.id}'),
+                                  color: scheme.tertiary,
+                                  semanticLabel: context.l10n.done,
+                                )
+                              else
+                                Icon(
+                                  Icons.add_circle_outline_rounded,
+                                  key: ValueKey('add_${e.id}'),
+                                  color: scheme.primary,
+                                ),
+                            ],
                           ),
+                          if (target != null)
+                            Text(_prescriptionText(context, target)),
+                          if (sets.isNotEmpty || target != null)
+                            Text(
+                              _status(context, sets.length, target),
+                              key: ValueKey('count_${e.id}'),
+                            ),
+                          if (_isRunning)
+                            FutureBuilder<List<StrengthAttempt>>(
+                              future: _previous(e),
+                              builder: (c, data) {
+                                final attempt = data.data?.firstOrNull;
+                                return attempt == null
+                                    ? const SizedBox.shrink()
+                                    : _LastAttempt(attempt);
+                              },
+                            ),
+                          if (!done && target != null)
+                            _RestTime(active, e.id, target.restSeconds),
+                          if (current && !active.isPaused)
+                            Padding(
+                              padding: const EdgeInsets.only(top: 8),
+                              child: FilledButton.icon(
+                                key: ValueKey('record_${e.id}'),
+                                icon: const Icon(Icons.add_rounded),
+                                onPressed: record,
+                                label: Text(context.strength('logSet')),
+                              ),
+                            ),
                         ],
                       ),
                     ),
@@ -1124,31 +1123,80 @@ class _WorkoutRunScreenState extends State<WorkoutRunScreen> {
           ),
         ],
       ),
-      floatingActionButton: AnimatedSwitcher(
-        duration: const Duration(milliseconds: 200),
+      bottomNavigationBar: SafeArea(
+        top: false,
+        minimum: const EdgeInsets.fromLTRB(16, 8, 16, 12),
         child:
             _isRunning
-                ? FloatingActionButton.extended(
+                ? OutlinedButton.icon(
                   key: const ValueKey('fab_stop'),
                   onPressed: _stopAndFinish,
-                  backgroundColor: scheme.primary,
-                  foregroundColor: scheme.onPrimary,
                   icon: const Icon(Icons.stop_rounded),
                   label: Text(context.l10n.endWorkout),
                 )
-                : FloatingActionButton.extended(
+                : FilledButton.icon(
                   key: const ValueKey('fab_start'),
                   onPressed: _isStarting ? null : _start,
-                  icon:
-                      _isStarting
-                          ? const SizedBox.square(
-                            dimension: 20,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                          : const Icon(Icons.play_arrow_rounded),
+                  icon: const Icon(Icons.play_arrow_rounded),
                   label: Text(context.l10n.start),
                 ),
       ),
+    );
+  }
+}
+
+String _status(BuildContext c, int count, StrengthPrescription? target) =>
+    target == null || count > target.sets
+        ? c.l10n.recordedSets(count)
+        : '${c.strength('setCount')} · $count ${c.strength('setsOf')} ${target.sets}';
+
+String _prescriptionText(BuildContext c, StrengthPrescription target) => [
+  target.label,
+  if (target.restSeconds > 0)
+    '${c.strength('setRest')} ${target.restSeconds} s',
+].join(' · ');
+
+class _LastAttempt extends StatelessWidget {
+  const _LastAttempt(this.attempt);
+  final StrengthAttempt attempt;
+  @override
+  Widget build(BuildContext context) {
+    final set = attempt.sets.lastOrNull;
+    if (set == null || set.isEmpty) return const SizedBox.shrink();
+    return Text(
+      [
+        context.strength('lastHere'),
+        MaterialLocalizations.of(context).formatShortDate(attempt.date),
+        context.l10n.recordedSets(attempt.sets.length),
+        if (set['reps'] != null)
+          "${set['reps']} ${context.strength('repShort')}",
+        if (set['weight'] != null) "${set['weight']} kg",
+        if (set['duration'] != null) "${set['duration']} s",
+        if (set['distance'] != null) "${set['distance']} km",
+      ].join(' · '),
+      style: Theme.of(context).textTheme.bodySmall,
+    );
+  }
+}
+
+class _RestTime extends StatelessWidget {
+  const _RestTime(this.active, this.exerciseId, this.seconds);
+  final ActiveWorkoutProvider active;
+  final int exerciseId, seconds;
+  @override
+  Widget build(BuildContext context) {
+    final start = active.lastSetSecond(exerciseId);
+    if (start == null || seconds <= 0) return const SizedBox.shrink();
+    return ValueListenableBuilder<int>(
+      valueListenable: active.elapsedSeconds,
+      builder: (c, elapsed, _) {
+        final remaining = seconds - max<int>(0, elapsed - start);
+        if (remaining <= 0) return const SizedBox.shrink();
+        return Text(
+          '${c.strength('setRest')} · ${DurationFormatter.digital(remaining)}',
+          style: Theme.of(c).textTheme.titleMedium,
+        );
+      },
     );
   }
 }
@@ -1227,12 +1275,14 @@ class _OptionalSlotsSheetState extends State<_OptionalSlotsSheet> {
 // ---------------------------------------------------------------------------
 
 class _PerSetSheet extends StatefulWidget {
+  final List<StrengthAttempt> previous;
   final StrengthPrescription? prescription;
   final Exercise exercise;
   final ActiveWorkoutProvider activeProvider;
   final VoidCallback onChanged;
 
   const _PerSetSheet({
+    required this.previous,
     this.prescription,
     required this.exercise,
     required this.activeProvider,
@@ -1244,6 +1294,7 @@ class _PerSetSheet extends StatefulWidget {
 }
 
 class _PerSetSheetState extends State<_PerSetSheet> {
+  bool _invalid = false;
   late TextEditingController _repsCtrl;
   late TextEditingController _weightCtrl;
   late TextEditingController _distanceCtrl;
@@ -1263,24 +1314,22 @@ class _PerSetSheetState extends State<_PerSetSheet> {
   void _initControllers() {
     final e = widget.exercise;
     final sets = _sets;
-    final Map<String, String> last;
-    if (sets.isNotEmpty) {
-      last = sets.last;
-    } else if (e.lastValues.isNotEmpty) {
-      last = e.lastValues;
-    } else {
-      last = e.defaultValues;
-    }
-
+    final last =
+        sets.lastOrNull ??
+        widget.previous.firstOrNull?.sets.lastOrNull ??
+        e.defaultValues;
+    final duration = widget.prescription?.durationSeconds;
     _repsCtrl = TextEditingController(
       text:
-          sets.isEmpty && widget.prescription != null
+          sets.isEmpty && widget.prescription != null && duration == null
               ? '${widget.prescription!.minReps}'
               : last['reps'] ?? '',
     );
     _weightCtrl = TextEditingController(text: last['weight'] ?? '');
     _distanceCtrl = TextEditingController(text: last['distance'] ?? '');
-    final durParts = DurationFormatter.fromRaw(last['duration']);
+    final durParts = DurationFormatter.fromRaw(
+      sets.isEmpty && duration != null ? '$duration' : last['duration'],
+    );
     _durHoursCtrl = TextEditingController(
       text: durParts.hours > 0 ? '${durParts.hours}' : '',
     );
@@ -1324,12 +1373,76 @@ class _PerSetSheetState extends State<_PerSetSheet> {
       if (secs > 0) entry['duration'] = '$secs';
     }
 
-    if (entry.isNotEmpty) {
-      widget.activeProvider.addSet(widget.exercise.id, entry);
-      widget.onChanged();
-      setState(() {});
-      // Controllers keep their values for easy repeat entry
+    final onlySets =
+        !e.trackReps && !e.trackWeight && !e.trackDistance && !e.trackDuration;
+    if ((!onlySets && entry.isEmpty) ||
+        (e.trackReps && (int.tryParse(entry['reps'] ?? '') ?? 0) <= 0) ||
+        (entry.containsKey('weight') &&
+            (StrengthProgression.number(entry['weight']) ?? -1) < 0) ||
+        (entry.containsKey('distance') &&
+            (StrengthProgression.number(entry['distance']) ?? -1) <= 0)) {
+      setState(() => _invalid = true);
+      return;
     }
+    FocusScope.of(context).unfocus();
+    widget.activeProvider.addSet(widget.exercise.id, entry);
+    widget.onChanged();
+    setState(() => _invalid = false);
+  }
+
+  Future<void> _chooseStep(double load) async {
+    String input = '';
+    final chosen = await showDialog<String>(
+      context: context,
+      builder:
+          (ctx) => StatefulBuilder(
+            builder: (ctx, update) {
+              final step = StrengthProgression.number(input);
+              final next = step == null || step <= 0 ? null : load + step;
+              final valid = next != null && next.isFinite && next > load;
+              return AlertDialog(
+                scrollable: true,
+                title: Text(ctx.strength('chooseStep')),
+                content: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    TextField(
+                      autofocus: true,
+                      keyboardType: const TextInputType.numberWithOptions(
+                        decimal: true,
+                      ),
+                      decoration: InputDecoration(
+                        labelText: ctx.strength('stepLabel'),
+                      ),
+                      onChanged: (v) => update(() => input = v),
+                    ),
+                    if (valid)
+                      Text(
+                        '${StrengthProgression.format(load)} → ${StrengthProgression.format(next)} kg',
+                      ),
+                  ],
+                ),
+                actions: [
+                  TextButton(
+                    onPressed: () => Navigator.pop(ctx),
+                    child: Text(ctx.l10n.cancel),
+                  ),
+                  FilledButton(
+                    onPressed:
+                        valid
+                            ? () => Navigator.pop(
+                              ctx,
+                              StrengthProgression.format(next),
+                            )
+                            : null,
+                    child: Text(ctx.strength('useWeight')),
+                  ),
+                ],
+              );
+            },
+          ),
+    );
+    if (mounted && chosen != null) setState(() => _weightCtrl.text = chosen);
   }
 
   void _removeSet(int index) {
@@ -1345,184 +1458,234 @@ class _PerSetSheetState extends State<_PerSetSheet> {
     final e = widget.exercise;
     final sets = _sets;
 
+    final target = widget.prescription;
+    final active = widget.activeProvider;
+    final closed = active.closed(e.id);
+    final reached = target != null && sets.length >= target.sets;
+    final eligible =
+        e.trackWeight && e.trackReps && sets.isEmpty
+            ? StrengthProgression.eligibleLoad(
+              widget.previous,
+              target,
+              DateTime.now(),
+            )
+            : null;
     return SafeArea(
       top: false,
-      child: Padding(
+      child: SingleChildScrollView(
         padding: EdgeInsets.only(
           bottom: MediaQuery.of(context).viewInsets.bottom,
         ),
         child: Column(
           mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            // Header
-            Padding(
-              padding: const EdgeInsets.fromLTRB(20, 0, 20, 0),
-              child: Text(
-                displayExerciseName(context, e),
-                style: textTheme.titleLarge,
-              ),
-            ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(20, 4, 20, 0),
-              child: Text(
-                context.l10n.recordedSets(sets.length),
-                style: textTheme.bodySmall?.copyWith(
-                  color: scheme.onSurfaceVariant,
-                ),
-              ),
-            ),
-
-            // Completed sets
-            if (sets.isNotEmpty) ...[
-              const SizedBox(height: 12),
-              Flexible(
-                child: ListView.builder(
-                  shrinkWrap: true,
-                  padding: const EdgeInsets.symmetric(horizontal: 20),
-                  itemCount: sets.length,
-                  itemBuilder:
-                      (_, i) => _CompletedSetRow(
-                        index: i,
-                        data: sets[i],
-                        exercise: e,
-                        onRemove: () => _removeSet(i),
-                      ),
-                ),
-              ),
-              const Padding(
-                padding: EdgeInsets.symmetric(horizontal: 20),
-                child: Divider(height: 24),
-              ),
-            ] else
-              const SizedBox(height: 16),
-
-            // Input for next set
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 20),
-              child: Text(
-                context.l10n.setNumber(sets.length + 1),
-                style: textTheme.titleMedium?.copyWith(
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ),
-            const SizedBox(height: 12),
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 20),
               child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  if (e.trackReps)
-                    TextField(
-                      controller: _repsCtrl,
-                      keyboardType: TextInputType.number,
-                      decoration: InputDecoration(
-                        labelText: context.l10n.repetitions,
-                      ),
+                  Text(
+                    displayExerciseName(context, e),
+                    style: textTheme.titleLarge,
+                  ),
+                  Text(
+                    _status(context, sets.length, target),
+                    style: textTheme.titleMedium,
+                  ),
+                  if (target != null) ...[
+                    Text(_prescriptionText(context, target)),
+                    if (!reached && !closed)
+                      _RestTime(active, e.id, target.restSeconds),
+                    if (target.durationSeconds == null && sets.isEmpty)
+                      Text(context.strength('setHelp')),
+                  ],
+                  if (widget.previous.isNotEmpty)
+                    _LastAttempt(widget.previous.first),
+                  if (eligible != null) ...[
+                    Text(context.strength('stepOffer')),
+                    OutlinedButton(
+                      key: const ValueKey('weightSuggestion'),
+                      onPressed: () => _chooseStep(eligible),
+                      child: Text(context.strength('chooseStep')),
                     ),
-                  if (e.trackWeight)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 12),
-                      child: TextField(
-                        controller: _weightCtrl,
-                        keyboardType: const TextInputType.numberWithOptions(
-                          decimal: true,
-                        ),
-                        decoration: InputDecoration(
-                          labelText: context.l10n.weightKilograms,
-                        ),
-                      ),
-                    ),
-                  if (e.trackDistance)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 12),
-                      child: TextField(
-                        controller: _distanceCtrl,
-                        keyboardType: const TextInputType.numberWithOptions(
-                          decimal: true,
-                        ),
-                        decoration: InputDecoration(
-                          labelText: context.l10n.distanceKilometers,
-                        ),
-                      ),
-                    ),
-                  if (e.trackDuration)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 12),
-                      child: Row(
-                        children: [
-                          Expanded(
-                            child: TextField(
-                              controller: _durHoursCtrl,
-                              keyboardType: TextInputType.number,
-                              inputFormatters: [
-                                FilteringTextInputFormatter.digitsOnly,
-                              ],
-                              decoration: InputDecoration(
-                                labelText: context.l10n.hours,
-                              ),
-                            ),
+                  ],
+                  if (reached &&
+                      target.durationSeconds == null &&
+                      e.trackReps &&
+                      e.trackWeight)
+                    CheckboxListTile(
+                      key: const ValueKey('controlled'),
+                      contentPadding: EdgeInsets.zero,
+                      title: Text(context.strength('optionalReview')),
+                      subtitle: Text(context.strength('reserve')),
+                      value: active.controlled(e.id),
+                      onChanged:
+                          (v) => setState(
+                            () => active.confirmControlled(e.id, v == true),
                           ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: TextField(
-                              controller: _durMinutesCtrl,
-                              keyboardType: TextInputType.number,
-                              inputFormatters: [
-                                FilteringTextInputFormatter.digitsOnly,
-                              ],
-                              decoration: InputDecoration(
-                                labelText: context.l10n.minutes,
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: TextField(
-                              controller: _durSecondsCtrl,
-                              keyboardType: TextInputType.number,
-                              inputFormatters: [
-                                FilteringTextInputFormatter.digitsOnly,
-                              ],
-                              decoration: InputDecoration(
-                                labelText: context.l10n.seconds,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
                     ),
                 ],
               ),
             ),
+            const SizedBox(height: 12),
+            if (!closed) ...[
+              // Input for next set
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 20),
+                child: Text(
+                  reached
+                      ? context.strength('extraSet')
+                      : context.l10n.setNumber(sets.length + 1),
+                  style: textTheme.titleMedium?.copyWith(
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 12),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 20),
+                child: Column(
+                  children: [
+                    if (e.trackReps)
+                      TextField(
+                        controller: _repsCtrl,
+                        keyboardType: TextInputType.number,
+                        decoration: InputDecoration(
+                          labelText: context.l10n.repetitions,
+                        ),
+                      ),
+                    if (e.trackWeight)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 12),
+                        child: TextField(
+                          controller: _weightCtrl,
+                          keyboardType: const TextInputType.numberWithOptions(
+                            decimal: true,
+                          ),
+                          decoration: InputDecoration(
+                            labelText: context.l10n.weightKilograms,
+                          ),
+                        ),
+                      ),
+                    if (e.trackDistance)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 12),
+                        child: TextField(
+                          controller: _distanceCtrl,
+                          keyboardType: const TextInputType.numberWithOptions(
+                            decimal: true,
+                          ),
+                          decoration: InputDecoration(
+                            labelText: context.l10n.distanceKilometers,
+                          ),
+                        ),
+                      ),
+                    if (e.trackDuration)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 12),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: TextField(
+                                controller: _durHoursCtrl,
+                                keyboardType: TextInputType.number,
+                                inputFormatters: [
+                                  FilteringTextInputFormatter.digitsOnly,
+                                ],
+                                decoration: InputDecoration(
+                                  labelText: context.l10n.hours,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: TextField(
+                                controller: _durMinutesCtrl,
+                                keyboardType: TextInputType.number,
+                                inputFormatters: [
+                                  FilteringTextInputFormatter.digitsOnly,
+                                ],
+                                decoration: InputDecoration(
+                                  labelText: context.l10n.minutes,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: TextField(
+                                controller: _durSecondsCtrl,
+                                keyboardType: TextInputType.number,
+                                inputFormatters: [
+                                  FilteringTextInputFormatter.digitsOnly,
+                                ],
+                                decoration: InputDecoration(
+                                  labelText: context.l10n.seconds,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                  ],
+                ),
+              ),
 
-            // Action buttons
-            Padding(
-              padding: const EdgeInsets.fromLTRB(20, 16, 20, 16),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: SizedBox(
-                      height: 48,
-                      child: OutlinedButton(
-                        onPressed: () => Navigator.pop(context),
-                        child: Text(context.l10n.done),
-                      ),
-                    ),
+              if (_invalid)
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 20),
+                  child: Text(
+                    context.strength('invalidSet'),
+                    style: TextStyle(color: scheme.error),
                   ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: SizedBox(
-                      height: 48,
-                      child: FilledButton(
-                        onPressed: _saveCurrentSet,
-                        child: Text(context.l10n.saveSet),
+                ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 12, 20, 0),
+                child: FilledButton(
+                  onPressed: _saveCurrentSet,
+                  child: Text(context.l10n.saveSet),
+                ),
+              ),
+            ],
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
+              child: Wrap(
+                alignment: WrapAlignment.spaceBetween,
+                children: [
+                  if (sets.isNotEmpty && !reached)
+                    TextButton(
+                      onPressed: () {
+                        active.closeExercise(e.id, !closed);
+                        widget.onChanged();
+                        if (closed) {
+                          setState(() {});
+                        } else {
+                          Navigator.pop(context);
+                        }
+                      },
+                      child: Text(
+                        context.strength(
+                          closed ? 'resumeExercise' : 'closeExercise',
+                        ),
                       ),
                     ),
+                  TextButton(
+                    onPressed: () => Navigator.pop(context),
+                    child: Text(context.l10n.done),
                   ),
                 ],
               ),
             ),
+            for (var i = 0; i < sets.length; i++)
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 20),
+                child: _CompletedSetRow(
+                  index: i,
+                  data: sets[i],
+                  exercise: e,
+                  onRemove: () => _removeSet(i),
+                ),
+              ),
           ],
         ),
       ),
@@ -1549,7 +1712,7 @@ class _CompletedSetRow extends StatelessWidget {
     final textTheme = Theme.of(context).textTheme;
     final parts = <String>[];
     if (exercise.trackReps && data['reps'] != null) {
-      parts.add('${data['reps']} Wdh.');
+      parts.add('${data['reps']} ${context.strength('repShort')}');
     }
     if (exercise.trackWeight && data['weight'] != null) {
       parts.add('${data['weight']} kg');

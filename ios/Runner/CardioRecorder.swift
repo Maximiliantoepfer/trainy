@@ -10,7 +10,11 @@ final class CardioRecorder: NSObject, CardioHostApi, CLLocationManagerDelegate, 
     private var engine: CardioEngine?, ticker: Timer?
     private var permissionReply: ((Result<String, Error>) -> Void)?
     private var preparedLocale = "en"
-    private var readyResult: String { AVSpeechSynthesisVoice(language: preparedLocale) == nil ? "ready_silent" : "ready" }
+    private var readyResult: String { !preparedLocale.isEmpty && voice(preparedLocale) == nil ? "ready_silent" : "ready" }
+    private var currentUtterance: AVSpeechUtterance?
+    private var audioInterrupted = false
+    private var audioActive = false
+    private var speechTimeout: DispatchWorkItem?
     private var session: AnyObject?
     private var sampleOffset: UInt64 = 0, sampleDelivered: Int64 = -1
     private var sampleSession: String?
@@ -33,6 +37,8 @@ final class CardioRecorder: NSObject, CardioHostApi, CLLocationManagerDelegate, 
             engine = CardioEngine(value, speak: { [weak self] in self?.say($0) })
         }
         NotificationCenter.default.addObserver(self, selector: #selector(background), name: UIApplication.didEnterBackgroundNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(audioInterruption(_:)),
+            name: AVAudioSession.interruptionNotification, object: AVAudioSession.sharedInstance())
     }
     private var supportsIndoorBackground: Bool {
         #if compiler(>=6.2)
@@ -61,10 +67,11 @@ final class CardioRecorder: NSObject, CardioHostApi, CLLocationManagerDelegate, 
     private var locationAllowed: Bool { [.authorizedAlways, .authorizedWhenInUse].contains(locations.authorizationStatus) && locations.accuracyAuthorization == .fullAccuracy }
     func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
         if manager.authorizationStatus != .notDetermined, let reply = permissionReply { permissionReply = nil; reply(.success(locationAllowed ? readyResult : "denied")) }
-        if !locationAllowed && engine?.state["indoor"] as? Bool != true { engine?.state["gps"] = "gpsLost" }
+        if !locationAllowed && engine?.state["indoor"] as? Bool != true { engine?.gpsUnavailable() }
     }
     func start(snapshotJson: String) throws {
         guard engine == nil else { throw failure("unacknowledged_session") }
+        stopSpeech()
         guard let bytes = snapshotJson.data(using: .utf8), let snapshot = try JSONSerialization.jsonObject(with: bytes) as? [String: Any],
               snapshot["version"] as? Int == 1, let steps = snapshot["steps"] as? [[String: Any]], !steps.isEmpty else { throw failure("invalid_snapshot") }
         if snapshot["indoor"] as? Bool != true && !locationAllowed { throw failure("location_denied") }
@@ -110,23 +117,82 @@ final class CardioRecorder: NSObject, CardioHostApi, CLLocationManagerDelegate, 
             } catch { engine?.pause(); engine?.state["storageError"] = true }
         }
     }
-    func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) { engine?.state["gps"] = "gpsLost" }
+    func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) { engine?.gpsUnavailable() }
+    private func voice(_ locale: String) -> AVSpeechSynthesisVoice? {
+        let tag = locale.replacingOccurrences(of: "_", with: "-")
+        let language = tag.split(separator: "-").first
+        let voices = AVSpeechSynthesisVoice.speechVoices()
+        return voices.first { $0.language == tag } ?? voices.first { $0.language.split(separator: "-").first == language }
+    }
+    func preview(_ text: String, locale: String) -> Bool {
+        guard engine == nil else { return false }
+        stopPreview()
+        return play(text, locale: locale)
+    }
+    func stopPreview() {
+        if engine == nil { stopSpeech() }
+    }
     private func say(_ text: String) {
-        guard let event = engine?.state["audioEvent"] as? [String: Any],
+        guard let engine = engine, engine.state["audioEnabled"] as? Bool != false,
+              let event = engine.state["audioEvent"] as? [String: Any],
               let priority = event["priority"] as? Int else { return }
-        if priority >= 80 { speech.stopSpeaking(at: .immediate) }
-        else if speech.isSpeaking { return }
-        guard !text.isEmpty else { return }
-        let language = engine?.state["locale"] as? String ?? "en"
-        guard let voice = AVSpeechSynthesisVoice(language: language) else { engine?.state["audioUnavailable"] = true; return }
+        if priority >= 80 { stopSpeech() }
+        else if currentUtterance != nil { return }
+        let language = engine.state["locale"] as? String ?? "en"
+        let started = play(text, locale: language)
+        engine.state["audioUnavailable"] = !started && !audioInterrupted
+    }
+    private func play(_ text: String, locale: String) -> Bool {
+        guard !text.isEmpty, !audioInterrupted, let voice = voice(locale) else { return false }
         do {
             try AVAudioSession.sharedInstance().setCategory(.playback, mode: .voicePrompt, options: [.duckOthers, .interruptSpokenAudioAndMixWithOthers])
             try AVAudioSession.sharedInstance().setActive(true)
-            let utterance = AVSpeechUtterance(string: text); utterance.voice = voice; speech.speak(utterance)
-        } catch { engine?.state["audioUnavailable"] = true }
+            audioActive = true
+            let utterance = AVSpeechUtterance(string: text)
+            utterance.voice = voice
+            currentUtterance = utterance
+            let timeout = DispatchWorkItem { [weak self, weak utterance] in
+                guard let self = self, let utterance = utterance, self.currentUtterance === utterance else { return }
+                self.stopSpeech()
+            }
+            speechTimeout = timeout
+            DispatchQueue.main.asyncAfter(deadline: .now() + 30, execute: timeout)
+            speech.speak(utterance)
+            return true
+        } catch {
+            releaseSpeechAudio()
+            return false
+        }
+    }
+    @objc private func audioInterruption(_ notification: Notification) {
+        guard let raw = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+              let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
+        audioInterrupted = type == .began
+        if audioInterrupted { stopSpeech() }
+    }
+    private func stopSpeech() {
+        currentUtterance = nil
+        speech.stopSpeaking(at: .immediate)
+        releaseSpeechAudio()
+    }
+    private func releaseSpeechAudio() {
+        speechTimeout?.cancel()
+        speechTimeout = nil
+        guard audioActive else { return }
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        audioActive = false
+    }
+    private func speechEnded(_ utterance: AVSpeechUtterance) {
+        // A cancelled, older prompt must never deactivate its replacement.
+        guard currentUtterance === utterance else { return }
+        currentUtterance = nil
+        releaseSpeechAudio()
     }
     func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
-        if !synthesizer.isSpeaking { try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation) }
+        speechEnded(utterance)
+    }
+    func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
+        speechEnded(utterance)
     }
     func state() throws -> String? { guard let value = engine?.state else { return nil }; return try encode(value) }
     func recover(runtimeJson: String) throws {
@@ -138,7 +204,7 @@ final class CardioRecorder: NSObject, CardioHostApi, CLLocationManagerDelegate, 
         engine = CardioEngine(value, speak: { [weak self] in self?.say($0) }); try persist()
     }
     func discard() throws {
-        stopSources(); engine = nil; speech.stopSpeaking(at: .immediate)
+        stopSources(); engine = nil; stopSpeech()
         for url in [journal, samplesURL] where FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
     }
     func samples(afterSequence: Int64) throws -> String {
@@ -178,7 +244,10 @@ final class CardioRecorder: NSObject, CardioHostApi, CLLocationManagerDelegate, 
     func pause() throws { engine?.pause(); try persist() }
     func setAudioEnabled(enabled: Bool) throws {
         engine?.state["audioEnabled"] = enabled
-        if !enabled { speech.stopSpeaking(at: .immediate) }
+        if !enabled {
+            stopSpeech()
+            engine?.state.removeValue(forKey: "audioUnavailable")
+        }
         try persist()
     }
     func resume() throws { try beginSources(); engine?.resume(); try persist() }
@@ -191,6 +260,7 @@ final class CardioRecorder: NSObject, CardioHostApi, CLLocationManagerDelegate, 
     }
     func openSettings() throws { if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) } }
     @objc private func background() {
+        stopPreview()
         if engine?.state["indoor"] as? Bool == true && !supportsIndoorBackground { engine?.pause(); try? persist() }
     }
     private func stopSources() {

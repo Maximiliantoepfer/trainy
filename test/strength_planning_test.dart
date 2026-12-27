@@ -80,6 +80,35 @@ void main() {
     minutes: minutes,
     label: (s) => s,
   );
+  test('only reuse a reviewed proposal with matching places and duration', () {
+    final proposal = generate(minutes: 45);
+    bool matches(int minutes, UserTrainingProfile profile) =>
+        StrengthPlanning.canReuse(
+          proposal,
+          slots: slots(3),
+          user: profile,
+          minutes: minutes,
+        );
+    expect(matches(45, user()), isTrue);
+    expect(matches(30, user()), isFalse);
+    expect(
+      matches(45, const UserTrainingProfile(strengthProfileId: 'home')),
+      isFalse,
+    );
+    final original = StrengthPlanning.profileKey(user(), [gym, home]);
+    expect(StrengthPlanning.profileKey(user(), [home, gym]), original);
+    expect(
+      StrengthPlanning.profileKey(user(), [
+        home.copyWith(equipmentCodes: {'bodyweight'}),
+        gym,
+      ]),
+      isNot(original),
+    );
+    expect(
+      StrengthPlanning.profileKey(user(level: 'advanced'), [home, gym]),
+      isNot(original),
+    );
+  });
   setUpAll(() async {
     sqfliteFfiInit();
     expect(await CatalogRepository.instance.load(), isTrue);
@@ -291,6 +320,125 @@ void main() {
     });
     TrainingProgram program() =>
         TrainingProgram(id: 'p', name: 'Plan', start: date, slots: slots(3));
+
+    test(
+      'a dated revision and later series move reopen the current workout',
+      () async {
+        final original = StrengthPlanProposal(
+          workouts: generate().workouts.map((w) => w.confirmReview()).toList(),
+        );
+        await repo.save(program(), strength: original);
+        final workout = original.workouts.first;
+        final change = StrengthPlanProposal(
+          workouts: [
+            workout.copyWith(name: 'New routine').confirmReview(),
+            ...original.workouts.skip(1),
+          ],
+        );
+        final cut = date.add(const Duration(days: 7));
+        await repo.save(program(), strength: change, effectiveFrom: cut);
+        Future<TrainingProgram> readBack() async {
+          final loaded = (await repo.plans()).single;
+          final reopened = StrengthPlanProposal.fromJson(
+            loaded.strengthSettings['proposal'],
+          );
+          expect(reopened.reviewed, isTrue);
+          expect(reopened.workouts.first.name, 'New routine');
+          expect(
+            StrengthPlanning.canReuse(
+              reopened,
+              slots: loaded.strengthSeries.toList(),
+              user: user(),
+              minutes: 60,
+            ),
+            isTrue,
+          );
+          final current = loaded.strengthSeries.firstWhere(
+            (s) => s.id == reopened.workouts.first.slotId,
+          );
+          expect(current.workoutId, reopened.workouts.first.id);
+          expect(current.workoutId, isNot(workout.id));
+          return loaded;
+        }
+
+        final revised = await readBack();
+        final history = await repo.entries(revised, date, cut);
+        expect(history.first.workoutId, workout.id);
+        final upcoming = await repo.entries(
+          revised,
+          cut,
+          cut.add(const Duration(days: 7)),
+        );
+        final entry = upcoming.firstWhere((e) => e.name == 'New routine');
+        await repo.moveStrength(
+          revised,
+          entry,
+          entry.date.add(const Duration(days: 1)),
+          future: true,
+        );
+        final moved = await readBack();
+        expect(moved.strengthSeries.length, 3);
+        expect(moved.slots.length, 5);
+      },
+    );
+
+    test('A: second edit changes only the chosen launchable variant', () async {
+      final first = StrengthPlanProposal(
+        workouts: generate().workouts.map((w) => w.confirmReview()).toList(),
+      );
+      final w = first.workouts.first;
+      final v = w.variants.last;
+      final second = StrengthPlanProposal(
+        workouts: [
+          w
+              .copyWith(
+                variants: [
+                  w.variants.first,
+                  v.copyWith(exercises: v.exercises.reversed.toList()),
+                ],
+              )
+              .confirmReview(),
+          ...first.workouts.skip(1),
+        ],
+      );
+      await repo.save(program(), strength: first);
+      Future<Map<String, List<String>>> readSlots() async {
+        final loaded = (await repo.plans()).single;
+        final week = await repo.entries(
+          loaded,
+          date,
+          date.add(const Duration(days: 7)),
+        );
+        final launch = week.firstWhere((e) => e.slotId == w.slotId);
+        final variants = await workouts.setupsForWorkout(launch.workoutId!);
+        return {
+          for (final setup in variants)
+            setup.profile!.id:
+                setup.groups
+                    .expand((g) => g.selectedVariant.slots)
+                    .map(
+                      (s) =>
+                          jsonEncode([s.exerciseId, s.prescription?.toJson()]),
+                    )
+                    .toList(),
+        };
+      }
+
+      final before = await readSlots();
+      expect(v.exercises.length, greaterThan(1));
+      await repo.saveDraft('strength-plan:p', {
+        'step': 3,
+        'proposal': second.toJson(),
+      });
+      await repo.save(program(), strength: second);
+      final after = await readSlots();
+      expect(after[v.profileId], before[v.profileId]!.reversed.toList());
+      expect(
+        after[w.variants.first.profileId],
+        before[w.variants.first.profileId],
+      );
+      expect(await repo.draft('strength-plan:p'), isNull);
+    });
     test(
       'two places produce one calendar, prescriptions survive, retry is idempotent',
       () async {

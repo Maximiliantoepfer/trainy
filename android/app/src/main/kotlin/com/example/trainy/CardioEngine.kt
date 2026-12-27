@@ -2,6 +2,8 @@ package com.example.trainy
 
 import org.json.JSONArray
 import org.json.JSONObject
+import java.text.NumberFormat
+import java.util.Locale
 import kotlin.math.*
 
 /** Deterministic session reducer. Time arguments are monotonic seconds. */
@@ -9,8 +11,9 @@ class CardioEngine(val state: JSONObject, private val speak: (String) -> Unit) {
     private var lastTick: Double? = null
     private var stillSince: Double? = null
     private var outsideSince: Double? = null
+    private var outsideTooFast = false
     private var lastCorrection = -1000.0
-    private var lastFix = -1000.0
+    private var coverageStart: Double? = null
     private var previous: Fix? = null
     private data class Speed(val time: Double, val value: Double, val weight: Double)
     private val speeds = mutableListOf<Speed>()
@@ -35,66 +38,159 @@ class CardioEngine(val state: JSONObject, private val speak: (String) -> Unit) {
         return amount
     }
     private fun text(key: String) = state.optJSONObject("messages")?.optString(key, key) ?: key
+    private val locale get() = Locale.forLanguageTag(state.optString("locale", "en").replace('_', '-'))
+    private val german get() = locale.language == "de"
+    private fun distanceText(meters: Double): String {
+        val unit = state.optDouble("unitMeters", 1000.0)
+        val formatted = NumberFormat.getNumberInstance(locale).apply {
+            maximumFractionDigits = 2
+            isGroupingUsed = false
+        }.format(meters / unit)
+        return "$formatted ${if (unit > 1500) "mi" else "km"}"
+    }
+
+    // A route spans multiple steps. The snapshot only knows an estimate for
+    // its last step, so use the same live target as the progress indicator.
+    private fun routeCue(remaining: Double): String {
+        val name = current.optString("displayName")
+        val left = if (german) "Noch" else "Remaining"
+        return "$name. $left ${distanceText(remaining)}."
+    }
+    private fun nearCue(remaining: Double): String {
+        val next = steps.optJSONObject(index + 1)
+        if (next != null && !next.isNull("routeTotalMeters")) {
+            val name = next.optString("displayName")
+            val total = distanceText(next.getDouble("routeTotalMeters"))
+            return if (german) "Danach $name bis $total." else "Next, $name until $total."
+        }
+        return if (!current.isNull("routeTotalMeters")) routeCue(remaining)
+            else current.optString("nearCue", text("nearEnd"))
+    }
     private fun cue(message: String, kind: String, priority: Int = 30, unique: Boolean = true) {
         if (message.isBlank() || !state.optBoolean("audioEnabled", true)) return
         val id = "${state.optString("sessionId")}:$index:$kind"
         val sent = state.optJSONArray("cueIds") ?: JSONArray().also { state.put("cueIds", it) }
         if (unique && (0 until sent.length()).any { sent.optString(it) == id }) return
         if (unique) sent.put(id)
-        state.put("audioEvent", JSONObject().put("id", id).put("index", index)
+        state.put("audioEvent", JSONObject().put("id", id).put("index", index).put("status", state.optString("status"))
             .put("priority", priority).put("expires", value("elapsedSeconds") + 8).put("text", message))
         speak(message)
     }
-    private fun emit(key: String) { cue(text(key), key, if (key in listOf("completed", "paused", "resume")) 100 else 40, key == "completed") }
+    private fun emit(key: String) {
+        val priority = when (key) {
+            "completed", "paused", "resume" -> 100
+            "gpsLost" -> 80
+            else -> 40
+        }
+        cue(text(key), key, priority, key == "completed")
+    }
+
+    // Only the GPS fix which actually crosses the marker may announce it.
+    // Never replay old markers on resume or compete with a phase change.
+    private fun announceSplit(before: Double) {
+        if (continuing || state.optString("sport") != "running" || value("stepSeconds") < 15) return
+        val miles = value("unitMeters") > 1500
+        val unit = if (miles) 1609.344 else 1000.0
+        val count = (value("distanceMeters") / unit).toInt()
+        if (count <= (before / unit).toInt()) return
+        val distance = current.optString("goal") == "distance"
+        val progress = value(if (distance) "stepMeters" else "stepSeconds")
+        val target = amount()
+        if (target - progress <= (if (distance) 100 else 15) ||
+            (!state.optBoolean("half") && progress >= target / 2)) return
+        val elapsed = value("activeSeconds").roundToInt()
+        val minutes = elapsed / 60
+        val seconds = elapsed % 60
+        val label = when {
+            german && miles -> if (count == 1) "Meile" else "Meilen"
+            german -> "Kilometer"
+            miles -> if (count == 1) "mile" else "miles"
+            else -> if (count == 1) "kilometre" else "kilometres"
+        }
+        val minute = if (german) (if (minutes == 1) "Minute" else "Minuten") else (if (minutes == 1) "minute" else "minutes")
+        val second = if (german) (if (seconds == 1) "Sekunde" else "Sekunden") else (if (seconds == 1) "second" else "seconds")
+        val time = listOfNotNull(
+            if (minutes > 0) "$minutes $minute" else null,
+            if (seconds > 0) "$seconds $second" else null
+        ).joinToString(" ")
+        cue("$count $label. ${if (german) "Aktive Zeit" else "Active time"} $time.", "split:$count", unique = false)
+    }
+    fun canSpeak(event: JSONObject): Boolean =
+        state.optBoolean("audioEnabled", true) && event.optInt("index") == index &&
+            event.optString("status") == state.optString("status") &&
+            event.optDouble("expires") >= value("elapsedSeconds")
+
+    fun gpsUnavailable() {
+        val announce = state.optString("gps") == "gpsReady" &&
+            state.optString("status") == "active" && value("countdown") == 0.0
+        coverageStart = null
+        previous = null
+        clearMotion()
+        state.put("gps", "gpsLost")
+        if (announce) emit("gpsLost")
+    }
+    private fun clearMotion() {
+        speeds.clear(); positions.clear()
+        stillSince = null; outsideSince = null
+        state.remove("speed"); state.put("paceQuality", "uncertain")
+    }
 
     fun tick(now: Double) {
         var dt = lastTick?.let { max(0.0, now - it) } ?: 0.0
         lastTick = now
         if (state.optString("status") == "completed") return
         state.put("elapsedSeconds", value("elapsedSeconds") + dt)
-        if (!state.optBoolean("indoor")) {
-            val stale = now - lastFix > 15
-            val old = state.optString("gps")
-            state.put("gps", if (stale) "gpsLost" else "gpsReady")
-            if (stale) {
-                state.remove("speed"); state.put("paceQuality", "uncertain"); stillSince = null; outsideSince = null
-                if (old == "gpsReady") emit("gpsLost")
-            }
+        val outdoors = !state.optBoolean("indoor")
+        val fix = lastSample
+        var lostSignal = false
+        if (outdoors && (fix == null || coverageStart == null || now - fix > FRESH_SECONDS)) {
+            lostSignal = state.optString("gps") == "gpsReady"
+            val waiting = fix == null && state.optString("gps") == "gpsWaiting" && value("elapsedSeconds") < 15
+            if (!waiting) state.put("gps", "gpsLost")
+            clearMotion()
         }
         if (state.optString("status") != "active") return
-        if (state.optDouble("countdown", 0.0) > 0) {
+        val starting = value("countdown") > 0
+        if (starting) {
+            if (outdoors && state.optBoolean("waitForGps")) {
+                if (state.optString("gps") != "gpsReady" || fix == null) return
+                val since = coverageStart ?: return
+                dt = min(dt, max(0.0, now - since))
+            }
             val waiting = value("countdown")
             state.put("countdown", max(0.0, value("countdown") - dt))
             dt = max(0.0, dt - waiting)
-            if (value("countdown") == 0.0) {
-                previous = null
-                cue(current.optString("startCue"), "start", 90)
-            }
-            if (dt == 0.0) return
+            if (value("countdown") > 0) return
+            previous = null
+            clearMotion()
         }
         state.put("activeSeconds", value("activeSeconds") + dt)
-        if (state.optString("gps") == "gpsReady" && !state.optBoolean("indoor")) state.put("gpsCoveredSeconds", value("gpsCoveredSeconds") + dt)
-        state.put("stepSeconds", value("stepSeconds") + dt)
-        if (state.optBoolean("autoPause") && !state.optBoolean("indoor") &&
-            !current.optBoolean("standingRecovery") && current.optString("movement") != "walk" && current.optString("movement") != "rest" && state.optString("gps") == "gpsReady") {
-            if (state.optDouble("motionSpeed", 1.0) < .35) {
-                if (stillSince == null) stillSince = now
-                if (now - stillSince!! >= 10) { pause(true); return }
-            } else stillSince = null
+        val since = coverageStart
+        if (outdoors && fix != null && since != null) {
+            val covered = max(0.0, min(now, fix + FRESH_SECONDS) - max(now - dt, since))
+            state.put("gpsCoveredSeconds", value("gpsCoveredSeconds") + covered)
         }
-        advance(dt, 0.0)
-        if (state.optString("status") != "active" || continuing) return
+        state.put("stepSeconds", value("stepSeconds") + dt)
+        val oldIndex = index
+        advance(dt, 0.0, starting, lostSignal)
+        if (starting || oldIndex != index) return
+        if (lostSignal) { emit("gpsLost"); return }
+        if (continuing) return
         val step = current
         val progress = if (step.optString("goal") == "distance") value("stepMeters") else value("stepSeconds")
         val amount = amount()
-        if (progress >= amount / 2 && !state.optBoolean("half") && amount >= if (step.optString("goal") == "distance") 300 else 60) {
-            state.put("half", true); cue(step.optString("halfCue", text("half")), "half")
-        }
         val near = if (step.optString("goal") == "distance") 100.0 else 15.0
         if (amount >= near * 3 && amount - progress <= near && !state.optBoolean("near")) {
-            state.put("near", true); cue(step.optString("nearCue", text("nearEnd")), "near", 50)
+            state.put("near", true).put("half", true)
+            cue(nearCue(amount - progress), "near", 50)
+        } else if (progress >= amount / 2 && !state.optBoolean("half") && amount >= if (step.optString("goal") == "distance") 300 else 60) {
+            state.put("half", true)
+            val message = if (!step.isNull("routeTotalMeters")) "${text("half")}. ${routeCue(amount - progress)}"
+                else step.optString("halfCue", text("half"))
+            cue(message, "half")
+        } else {
+            coach(now)
         }
-        coach(now)
     }
 
     fun location(lat: Double, lon: Double, accuracy: Double, speed: Double?, now: Double, wallMillis: Long,
@@ -115,13 +211,15 @@ class CardioEngine(val state: JSONObject, private val speak: (String) -> Unit) {
         // keeping sub-accuracy stationary jitter from becoming distance.
         val resolved = old == null || gap > 15 || distance >= max(3.0, max(accuracy, old.accuracy) / 2)
         if (resolved) previous = fix
-        lastFix = now
+        if (coverageStart == null || sampleGap > FRESH_SECONDS) {
+            coverageStart = now
+            clearMotion()
+        }
         lastSample = now
         val measured = reported ?: if (old != null && gap in .01..15.0) distance / gap else 0.0
-        if (sampleGap > 15) { speeds.clear(); positions.clear() }
         val acceptedDistance = if (resolved && gap in .01..15.0 && measured >= .35) distance else 0.0
         measuredDistance += acceptedDistance
-        updatePace(now, sampleGap, reported, speedAccuracy, accuracy)
+        updatePace(now, if (coverageStart == now) 0.0 else sampleGap, reported, speedAccuracy, accuracy)
         state.put("motionSpeed", measured)
         state.put("gps", "gpsReady")
         val wasActive = state.optString("status") == "active"
@@ -142,10 +240,19 @@ class CardioEngine(val state: JSONObject, private val speak: (String) -> Unit) {
                 pastSeconds -= seconds
             }
             val currentDistance = if (pastSeconds == gap) distance else distance * currentSeconds / gap
-            state.put("distanceMeters", value("distanceMeters") + distance)
+            val before = value("distanceMeters")
+            state.put("distanceMeters", before + distance)
             state.put("stepMeters", value("stepMeters") + currentDistance)
             advance(currentSeconds, currentDistance)
+            announceSplit(before)
         }
+        // Timer ticks are not evidence of stillness. Require a sequence of
+        // accepted fixes spanning ten seconds with no gap over three seconds.
+        if (active && state.optBoolean("autoPause") && !current.optBoolean("standingRecovery") &&
+            current.optString("movement") !in listOf("walk", "rest") && measured < .35) {
+            if (stillSince == null || sampleGap > 3) stillSince = now
+            if (now - stillSince!! >= 10) pause(true)
+        } else stillSince = null
         val seq = state.optInt("sequence", -1) + 1
         state.put("sequence", seq)
         return JSONObject().put("sequence", seq).put("timestamp", wallMillis)
@@ -194,7 +301,10 @@ class CardioEngine(val state: JSONObject, private val speak: (String) -> Unit) {
         val tooFast = !s.isNull("maxSpeed") && s.optDouble("maxSpeed") > 0 && pace < 1000 / s.getDouble("maxSpeed") - tolerance
         val tooSlow = s.optString("intensity") !in listOf("easy", "recovery") && !s.isNull("minSpeed") && s.optDouble("minSpeed") > 0 && pace > 1000 / s.getDouble("minSpeed") + tolerance
         if (!tooFast && !tooSlow) { outsideSince = null; return }
-        if (outsideSince == null) outsideSince = now
+        if (outsideSince == null || outsideTooFast != tooFast) {
+            outsideSince = now
+            outsideTooFast = tooFast
+        }
         if (now - outsideSince!! >= rule("paceSustainedSeconds", 20.0) && now - lastCorrection >= rule("paceCooldownSeconds", 90.0)) {
             emit(if (tooFast) "slower" else "faster"); lastCorrection = now; outsideSince = null
         }
@@ -207,7 +317,8 @@ class CardioEngine(val state: JSONObject, private val speak: (String) -> Unit) {
             .put("seconds", value("stepSeconds")).put("meters", value("stepMeters"))
             .put("partial", partial && !continuing).put("continuation", continuing))
     }
-    private fun advance(deltaSeconds: Double, deltaMeters: Double) {
+    private fun advance(deltaSeconds: Double, deltaMeters: Double, starting: Boolean = false, lostSignal: Boolean = false) {
+        val initialIndex = index
         var intervalSeconds = deltaSeconds
         var intervalMeters = deltaMeters
         while (state.optString("status") == "active" && !continuing) {
@@ -215,7 +326,15 @@ class CardioEngine(val state: JSONObject, private val speak: (String) -> Unit) {
             val isDistance = s.getString("goal") == "distance"
             val progress = if (isDistance) value("stepMeters") else value("stepSeconds")
             val target = amount()
-            if (progress < target) return
+            if (progress < target) {
+                if (starting || index != initialIndex) {
+                    val targetCue = s.optString("routeTargetCue").takeIf { it.isNotBlank() }
+                    val instruction = if (s.isNull("routeTotalMeters")) s.optString("startCue")
+                        else routeCue(target - progress) + (targetCue?.let { " $it." } ?: "")
+                    cue(if (lostSignal) "$instruction ${text("gpsLost")}" else instruction, "start", 90)
+                }
+                return
+            }
             val delta = if (isDistance) intervalMeters else intervalSeconds
             val remaining = if (delta > 0) ((progress - target) / delta).coerceIn(0.0, 1.0) else 0.0
             val carrySeconds = intervalSeconds * remaining
@@ -223,22 +342,13 @@ class CardioEngine(val state: JSONObject, private val speak: (String) -> Unit) {
             state.put("stepSeconds", value("stepSeconds") - carrySeconds)
                 .put("stepMeters", value("stepMeters") - carryMeters)
             record()
-            if (index + 1 < steps.length()) cue(s.optString("endCue", text("completed")), "end", 80)
-            if (value("stepSeconds") > 0 && value("stepMeters") > 0) {
-                val unit = state.optDouble("unitMeters", 1000.0)
-                if (state.optString("sport") == "cycling") {
-                    val speed = value("stepMeters") / value("stepSeconds") * 3600 / unit
-                    cue("${text("average")}: ${String.format(java.util.Locale.forLanguageTag(state.optString("locale", "en")), "%.1f", speed)} ${if (unit > 1500) "mph" else "km/h"}", "average")
-                } else {
-                    val paceSeconds = (unit * value("stepSeconds") / value("stepMeters")).roundToInt()
-                    val de = state.optString("locale", "en").startsWith("de")
-                    cue("${text("average")}: ${paceSeconds / 60} ${if (de) "Minuten" else "minutes"} ${paceSeconds % 60} ${if (de) "Sekunden pro" else "seconds per"} ${if (unit > 1500) { if (de) "Meile" else "mile" } else { if (de) "Kilometer" else "kilometre" }}", "average")
-                }
-            }
             if (index + 1 >= steps.length()) {
+                val extraCoverage = if (state.optString("gps") == "gpsReady") carrySeconds else 0.0
+                state.put("plannedGpsCoveredSeconds", (value("gpsCoveredSeconds") - extraCoverage)
+                    .coerceIn(0.0, max(0.0, value("activeSeconds") - carrySeconds)))
                 state.put("goalReached", true).put("plannedHadPause", state.optBoolean("hadPause"))
                     .put("index", steps.length()).put("stepSeconds", carrySeconds).put("stepMeters", carryMeters)
-                outsideSince = null
+                outsideSince = null; stillSince = null
                 cue(text("goalReached"), "goalReached", 100)
                 return
             }
@@ -246,7 +356,6 @@ class CardioEngine(val state: JSONObject, private val speak: (String) -> Unit) {
                 .put("half", false).put("near", false)
             stillSince = null; outsideSince = null
             intervalSeconds = carrySeconds; intervalMeters = carryMeters
-            cue(current.optString("startCue"), "start", 90)
         }
     }
     fun pause(automatic: Boolean = false) {
@@ -257,16 +366,17 @@ class CardioEngine(val state: JSONObject, private val speak: (String) -> Unit) {
     fun resume() {
         if (state.optString("status") != "paused") return
         state.put("status", "active").put("autoPaused", false)
-        stillSince = null; previous = null; speeds.clear(); positions.clear(); lastSample = null
-        state.remove("speed"); state.put("paceQuality", "uncertain"); outsideSince = null; lastTick = null; emit("resume")
+        clearMotion(); previous = null; lastTick = null; emit("resume")
     }
     fun finish() {
         if (state.optString("status") == "completed") return
+        state.put("finishedEarly", !continuing)
         if (value("stepSeconds") > 0 || value("stepMeters") > 0) record(true)
         complete()
     }
     private fun complete() { state.put("status", "completed").put("endedAt", System.currentTimeMillis()); emit("completed") }
     companion object {
+        private const val FRESH_SECONDS = 5.0
         fun fresh(snapshot: JSONObject): JSONObject {
             require(snapshot.optInt("version") == 1 && snapshot.getJSONArray("steps").length() > 0)
             snapshot.put("status", "active").put("index", 0).put("activeSeconds", 0.0)

@@ -6,10 +6,26 @@ import '../services/running_rules.dart';
 import 'package:sqflite/sqflite.dart';
 import '../models/cardio.dart';
 import '../models/cardio_recording.dart';
+import '../services/automatic_run_adjustment.dart';
+import 'training_program_repository.dart';
 import '../services/cardio_training.dart';
 import '../services/database_service.dart';
 import '../services/profile_readiness.dart';
 import '../utils/uuid_v4.dart';
+
+/// In-memory receipt for one explicit move. A second move or an edit invalidates it.
+class CardioMoveReceipt {
+  const CardioMoveReceipt._(
+    this.previous,
+    this.destination,
+    this.originalDate,
+    this._workout,
+  );
+  final ScheduledCardioWorkout previous;
+  final String destination;
+  final String? originalDate;
+  final String _workout;
+}
 
 class CardioRepository {
   CardioRepository({DatabaseService? database})
@@ -53,6 +69,33 @@ class CardioRepository {
         'id': 0,
         'profile_json': jsonEncode(user),
       }, conflictAlgorithm: ConflictAlgorithm.replace);
+      // The profile editor may have been open while a workout was completed
+      // or an automatic change was undone. Only the adjustment transaction
+      // owns its history, including durable markers for reverted changes.
+      final saved = await txn.query('cardio_preferences', where: 'id=0');
+      if (saved.isNotEmpty) {
+        final latest =
+            AthleteRunningProfile.fromJson(
+              jsonDecode(saved.single['profile_json'] as String)
+                  as Map<String, dynamic>,
+            ).planning;
+        final incoming = profile.planning;
+        final planning = json['planning'] as Map;
+        if (latest.adaptationHistory.isNotEmpty) {
+          planning['adaptationHistory'] = latest.adaptationHistory;
+          if (jsonEncode(latest.adaptationHistory) !=
+              jsonEncode(incoming.adaptationHistory)) {
+            planning['easySpeed'] = latest.easySpeed;
+            planning['paceUpdatedAt'] = latest.paceUpdatedAt?.toIso8601String();
+            planning['runWalkStage'] = latest.runWalkStage;
+          }
+        }
+        planning['dismissedAdaptations'] =
+            {
+              ...latest.dismissedAdaptations,
+              ...incoming.dismissedAdaptations,
+            }.toList();
+      }
       await txn.insert('cardio_preferences', {
         'id': 0,
         'profile_json': jsonEncode(json),
@@ -188,7 +231,43 @@ class CardioRepository {
         )
         .toList();
   });
-  Future<void> move(
+  static Future<Map<String, dynamic>?> _programJson(
+    DatabaseExecutor txn,
+    String id,
+  ) async {
+    final rows = await txn.query(
+      'training_programs',
+      columns: ['program_json'],
+      where: 'id=?',
+      whereArgs: [id],
+    );
+    return rows.isEmpty
+        ? null
+        : jsonDecode(rows.single['program_json'] as String)
+            as Map<String, dynamic>;
+  }
+
+  static void _requireCurrentRun(
+    Map<String, Object?>? row,
+    ScheduledCardioWorkout expected,
+  ) {
+    if (row == null ||
+        row['local_date'] != dateKey(expected.date) ||
+        (row['locked'] == 1) != expected.locked ||
+        expected.status != 'planned' ||
+        expected.sessionId != null) {
+      throw StateError('stale_proposal');
+    }
+    // Normalize older JSON with missing optional fields before comparing.
+    final actual = CardioWorkout.fromJson(
+      jsonDecode(row['workout_json'] as String) as Map<String, dynamic>,
+    );
+    if (jsonEncode(actual.toJson()) != jsonEncode(expected.workout.toJson())) {
+      throw StateError('stale_proposal');
+    }
+  }
+
+  Future<CardioMoveReceipt?> move(
     ScheduledCardioWorkout occurrence,
     DateTime date, {
     bool future = false,
@@ -203,27 +282,52 @@ class CardioRepository {
               ),
             )
             .inDays;
-    await db.transaction((txn) async {
+    if (offset == 0) return null;
+    return db.transaction((txn) async {
       final rows = await txn.query(
         'cardio_occurrences',
         where:
             future
-                ? "plan_id = ? AND local_date >= ? AND status = 'planned' AND session_id IS NULL AND (locked = 0 OR id = ?)"
-                : "id = ? AND status = 'planned' AND session_id IS NULL",
-        whereArgs:
-            future
-                ? [occurrence.planId, dateKey(occurrence.date), occurrence.id]
-                : [occurrence.id],
+                ? "plan_id=? AND local_date>=? AND status='planned' AND session_id IS NULL AND (locked=0 OR id=?)"
+                : "plan_id=? AND id=? AND status='planned' AND session_id IS NULL",
+        whereArgs: [
+          occurrence.planId,
+          if (future) dateKey(occurrence.date),
+          occurrence.id,
+        ],
       );
-      if (!rows.any((r) => r['id'] == occurrence.id)) {
-        throw StateError('Protected or unavailable occurrence');
+      final chosen = rows.where((r) => r['id'] == occurrence.id).firstOrNull;
+      _requireCurrentRun(chosen, occurrence);
+      if (future && occurrence.locked) throw StateError('not_a_series');
+      final started = await _startedOccurrences(txn);
+      final data = await _programJson(txn, occurrence.planId);
+      final start = data?['start'] as String?,
+          end = data?['endDate'] as String?;
+      if (future && data != null) {
+        final days = List<int>.from(data['runningDays'] as List);
+        if (data['strengthSettings']?['manualRunning'] == true ||
+            !days.contains(occurrence.date.weekday) ||
+            (date.weekday != occurrence.date.weekday &&
+                days.contains(date.weekday))) {
+          throw StateError('invalid_series');
+        }
       }
+      final origins = await txn.query(
+        'cardio_occurrence_origins',
+        where: 'occurrence_id=?',
+        whereArgs: [occurrence.id],
+      );
+      final movedDates = <String>{};
       for (final row in rows) {
         final old = DateTime.parse(row['local_date'] as String);
-        if (future &&
-            old.weekday != occurrence.date.weekday &&
-            row['id'] != occurrence.id) {
-          continue;
+        if (future && old.weekday != occurrence.date.weekday) continue;
+        final target = dateKey(DateTime(old.year, old.month, old.day + offset));
+        if ((start != null && target.compareTo(start) < 0) ||
+            (end != null && target.compareTo(end) > 0)) {
+          throw StateError('outside_plan');
+        }
+        if (started.containsKey(row['id']) || !movedDates.add(target)) {
+          throw StateError('protected_or_ambiguous');
         }
         await txn.insert('cardio_occurrence_origins', {
           'occurrence_id': row['id'],
@@ -231,39 +335,64 @@ class CardioRepository {
         }, conflictAlgorithm: ConflictAlgorithm.ignore);
         await txn.update(
           'cardio_occurrences',
-          {
-            'local_date': dateKey(
-              DateTime(old.year, old.month, old.day + offset),
-            ),
-            'locked': 1,
-          },
+          {'local_date': target, 'locked': 1},
           where: 'id = ?',
           whereArgs: [row['id']],
         );
       }
-      if (future) {
-        final programs = await txn.query(
+      if (future && data != null) {
+        data['runningDays'] =
+            (List<int>.from(data['runningDays'] as List)
+                .map((d) => d == occurrence.date.weekday ? date.weekday : d)
+                .toSet()
+                .toList()
+              ..sort());
+        await txn.update(
           'training_programs',
+          {'program_json': jsonEncode(data)},
           where: 'id=?',
           whereArgs: [occurrence.planId],
         );
-        if (programs.isNotEmpty) {
-          final data =
-              jsonDecode(programs.single['program_json'] as String)
-                  as Map<String, dynamic>;
-          data['runningDays'] =
-              (List<int>.from(data['runningDays'] as List)
-                  .map((d) => d == occurrence.date.weekday ? date.weekday : d)
-                  .toSet()
-                  .toList()
-                ..sort());
-          await txn.update(
-            'training_programs',
-            {'program_json': jsonEncode(data)},
-            where: 'id=?',
-            whereArgs: [occurrence.planId],
+      }
+      return future
+          ? null
+          : CardioMoveReceipt._(
+            occurrence,
+            dateKey(date),
+            origins.firstOrNull?['original_date'] as String?,
+            chosen!['workout_json'] as String,
           );
-        }
+    });
+  }
+
+  Future<void> undoMove(CardioMoveReceipt? receipt) async {
+    if (receipt == null) return;
+    final old = receipt.previous;
+    await db.transaction((txn) async {
+      if ((await _startedOccurrences(txn)).containsKey(old.id)) {
+        throw StateError('stale_proposal');
+      }
+      final data = await _programJson(txn, old.planId);
+      final start = data?['start'] as String?,
+          end = data?['endDate'] as String?;
+      if ((start != null && dateKey(old.date).compareTo(start) < 0) ||
+          (end != null && dateKey(old.date).compareTo(end) > 0)) {
+        throw StateError('outside_plan');
+      }
+      final count = await txn.update(
+        'cardio_occurrences',
+        {'local_date': dateKey(old.date), 'locked': old.locked ? 1 : 0},
+        where:
+            "id=? AND plan_id=? AND local_date=? AND workout_json=? AND locked=1 AND status='planned' AND session_id IS NULL",
+        whereArgs: [old.id, old.planId, receipt.destination, receipt._workout],
+      );
+      if (count != 1) throw StateError('stale_proposal');
+      if (receipt.originalDate == null) {
+        await txn.delete(
+          'cardio_occurrence_origins',
+          where: 'occurrence_id=?',
+          whereArgs: [old.id],
+        );
       }
     });
   }
@@ -282,16 +411,11 @@ class CardioRepository {
         where: "id=? AND plan_id=? AND status='planned' AND session_id IS NULL",
         whereArgs: [occurrence.id, occurrence.planId],
       );
-      if (rows.length != 1) {
+      if (rows.length != 1 ||
+          (await _startedOccurrences(txn)).containsKey(occurrence.id)) {
         throw StateError('Protected or unavailable occurrence');
       }
-      final saved = CardioWorkout.fromJson(
-        jsonDecode(rows.single['workout_json'] as String)
-            as Map<String, dynamic>,
-      );
-      if (saved.sport != workout.sport) {
-        throw StateError('Replacement must keep the sport');
-      }
+      _requireCurrentRun(rows.single, occurrence);
       await txn.update(
         'cardio_occurrences',
         {'workout_json': jsonEncode(workout.toJson()), 'locked': 1},
@@ -302,18 +426,26 @@ class CardioRepository {
   }
 
   Future<void> skipOccurrence(String id) async {
-    await db.update(
-      'cardio_occurrences',
-      {'status': 'skipped'},
-      where: "id = ? AND status = 'planned'",
-      whereArgs: [id],
-    );
+    await db.transaction((txn) async {
+      if ((await _startedOccurrences(txn)).containsKey(id)) {
+        throw StateError('Protected occurrence');
+      }
+      final changed = await txn.update(
+        'cardio_occurrences',
+        {'status': 'skipped'},
+        where: "id = ? AND status = 'planned' AND session_id IS NULL",
+        whereArgs: [id],
+      );
+      if (changed != 1) throw StateError('stale_proposal');
+    });
   }
 
   Future<void> applyAdjustment(
     Map<String, CardioWorkout> changes,
   ) async => db.transaction((txn) async {
+    final active = await _startedOccurrences(txn);
     for (final entry in changes.entries) {
+      if (active.containsKey(entry.key)) continue;
       entry.value.validate();
       await txn.update(
         'cardio_occurrences',
@@ -425,10 +557,26 @@ class CardioRepository {
     final calendar = await txn.query('cardio_occurrences', orderBy: 'id');
     final programs = await txn.query('training_programs', orderBy: 'id');
     final started = await _startedOccurrences(txn);
+    final exceptions = await txn.query(
+      'plan_slot_overrides',
+      orderBy: 'plan_id,slot_id,original_date',
+    );
+    final parts = await txn.query('strength_occurrence_parts', orderBy: 'id');
+    final active = await txn.query('active_training_plan');
     return sha256
         .convert(
           utf8.encode(
-            jsonEncode([profile, sessions, plans, calendar, programs, started]),
+            jsonEncode([
+              profile,
+              sessions,
+              plans,
+              calendar,
+              programs,
+              started,
+              exceptions,
+              parts,
+              active,
+            ]),
           ),
         )
         .toString();
@@ -460,7 +608,14 @@ class CardioRepository {
 
   /// One transaction: protected rows are rechecked at acceptance time, and the
   /// applied rule/evidence are saved with the profile for backup and audit.
-  Future<void> acceptAdaptation(RunningAdaptationProposal proposal) async {
+  Future<void> acceptAdaptation(RunningAdaptationProposal proposal) =>
+      _commitAdaptation(proposal);
+
+  Future<void> _commitAdaptation(
+    RunningAdaptationProposal proposal, {
+    String? automaticTrigger,
+    String? planId,
+  }) async {
     if (proposal.changes.isEmpty) return;
     await db.transaction((txn) async {
       final rows = await txn.query('cardio_preferences');
@@ -472,7 +627,20 @@ class CardioRepository {
       ProfileReadiness.requireRunning(p);
       final history = [...p.planning.adaptationHistory];
       final key = proposal.createdAt.toIso8601String();
-      if (history.any((e) => e['createdAt'] == key)) return;
+      if (history.any(
+        (e) =>
+            e['createdAt'] == key ||
+            automaticTrigger != null &&
+                (e['automaticTrigger'] == automaticTrigger ||
+                    e['evidenceKey'] == proposal.evidenceKey),
+      )) {
+        return;
+      }
+      if (automaticTrigger != null &&
+          (await txn.query('active_training_plan')).firstOrNull?['plan_id'] !=
+              planId) {
+        throw StateError('stale_proposal');
+      }
       if (proposal.inputFingerprint != null &&
           proposal.inputFingerprint != await _adaptationFingerprint(txn)) {
         throw StateError('stale_proposal');
@@ -497,7 +665,8 @@ class CardioRepository {
               "id=? AND status='planned' AND locked=0 AND session_id IS NULL AND local_date>=?",
           whereArgs: [e.key, dateKey(DateTime.now())],
         );
-        if (current.isEmpty) {
+        if (current.isEmpty ||
+            planId != null && current.single['plan_id'] != planId) {
           if (proposal.inputFingerprint != null) {
             throw StateError('stale_proposal');
           }
@@ -534,7 +703,17 @@ class CardioRepository {
         );
       }
       if (changed == 0) return;
-      history.add(proposal.toJson());
+      history.add({
+        ...proposal.toJson(),
+        if (automaticTrigger != null) ...{
+          'automaticTrigger': automaticTrigger,
+          'planId': planId,
+          'originals': proposal.originals,
+          'dates': proposal.expectedDates,
+          'priorSpeed': p.planning.easySpeed,
+          'priorPaceUpdatedAt': p.planning.paceUpdatedAt?.toIso8601String(),
+        },
+      });
       json['planning'] = {
         ...p.planning.toJson(),
         if (proposal.easySpeed != null) ...{
@@ -548,6 +727,118 @@ class CardioRepository {
         'adaptationHistory': history,
       };
       AthleteRunningProfile.fromJson(json).validate();
+      await txn.update('cardio_preferences', {
+        'profile_json': jsonEncode(json),
+      }, where: 'id=0');
+    });
+  }
+
+  /// New phone completions and imports have no confirmed recovery yet. Only a
+  /// changed answer on that specific session can supply the missing evidence.
+  /// Never run this from load(), a background sync or a profile edit.
+  Future<void> _tryAutomaticAdaptation(
+    String sessionId,
+    Map<String, dynamic> answers,
+  ) async {
+    final feedback = RunFeedback.fromJson(answers);
+    if (!feedback.tolerated && feedback.recovery != 'poor') return;
+    try {
+      final programs = TrainingProgramRepository(database: db);
+      final activeId = await programs.activeId();
+      if (activeId == null) return;
+      final plan =
+          (await programs.plans()).where((p) => p.id == activeId).firstOrNull;
+      if (plan == null || !plan.hasRunning) return;
+      final proposal = await adaptation((s) => s);
+      if (proposal.changes.isEmpty) return;
+      final date = proposal.createdAt;
+      final monday = DateTime(
+        date.year,
+        date.month,
+        date.day - date.weekday + 1,
+      );
+      final calendar = await programs.entries(
+        plan,
+        monday,
+        DateTime(monday.year, monday.month, monday.day + 14),
+      );
+      final selected = AutomaticRunAdjustment.select(
+        proposal: proposal,
+        profile: await profile(),
+        calendar: calendar,
+        program: plan,
+        sessionId: sessionId,
+        feedback: feedback,
+      );
+      if (selected != null) {
+        await _commitAdaptation(
+          selected,
+          automaticTrigger: sessionId,
+          planId: plan.id,
+        );
+      }
+    } on ProfileIncomplete {
+      // Feedback is independent of onboarding.
+    } on StateError catch (error) {
+      // Another edit won this race. Keep the saved feedback and the newer plan.
+      if (error.message != 'stale_proposal') rethrow;
+    }
+  }
+
+  Future<String?> activeProgramId() async =>
+      (await db.query('active_training_plan')).firstOrNull?['plan_id']
+          as String?;
+
+  Future<void> undoAutomaticAdaptation(String key) async {
+    await db.transaction((txn) async {
+      final rows = await txn.query('cardio_preferences');
+      if (rows.isEmpty) throw StateError('missing_profile');
+      final json =
+          jsonDecode(rows.single['profile_json'] as String)
+              as Map<String, dynamic>;
+      final planning = json['planning'] as Map;
+      final history =
+          (planning['adaptationHistory'] as List? ?? const []).cast<Map>();
+      final entry =
+          history
+              .where(
+                (e) => e['evidenceKey'] == key && e['automaticTrigger'] != null,
+              )
+              .lastOrNull;
+      if (entry == null || entry['undoneAt'] != null) return;
+      final planId =
+          (await txn.query('active_training_plan')).firstOrNull?['plan_id'];
+      if (entry['planId'] != planId) throw StateError('stale_proposal');
+      final changes = entry['changes'] as Map;
+      final originals = entry['originals'] as Map;
+      final dates = entry['dates'] as Map;
+      final started = await _startedOccurrences(txn);
+      for (final id in changes.keys) {
+        if (started.containsKey(id)) throw StateError('stale_proposal');
+        final count = await txn.update(
+          'cardio_occurrences',
+          {'workout_json': originals[id]},
+          where: """id=? AND plan_id=? AND status='planned' AND locked=0 AND
+              session_id IS NULL AND local_date=? AND local_date>=? AND workout_json=?""",
+          whereArgs: [
+            id,
+            planId,
+            dates[id],
+            dateKey(DateTime.now()),
+            jsonEncode(changes[id]),
+          ],
+        );
+        if (count != 1) throw StateError('stale_proposal');
+      }
+      if (entry['easySpeed'] != null) {
+        if (planning['easySpeed'] != entry['easySpeed'] ||
+            planning['paceUpdatedAt'] != entry['createdAt']) {
+          throw StateError('stale_proposal');
+        }
+        planning['easySpeed'] = entry['priorSpeed'];
+        planning['paceUpdatedAt'] = entry['priorPaceUpdatedAt'];
+      }
+      entry['undoneAt'] = DateTime.now().toIso8601String();
       await txn.update('cardio_preferences', {
         'profile_json': jsonEncode(json),
       }, where: 'id=0');
@@ -656,12 +947,18 @@ class CardioRepository {
   Future<void> saveRuntime(Map<String, dynamic> runtime) async {
     final id = runtime['sessionId'] as String;
     await db.transaction((txn) async {
-      final details = await txn.query(
-        'cardio_session_details',
-        where: 'session_id = ?',
-        whereArgs: [id],
+      final details = await txn.rawQuery(
+        '''
+        SELECT d.snapshot_json, s.status FROM cardio_session_details d
+        JOIN activity_sessions s ON s.id=d.session_id WHERE s.id=?
+      ''',
+        [id],
       );
       if (details.isEmpty) throw StateError('Unknown cardio session');
+      if (details.single['status'] == 'completed') return;
+      if (details.single['status'] != 'active') {
+        throw StateError('inactive_session');
+      }
       await txn.update(
         'cardio_session_details',
         {'runtime_json': jsonEncode(runtime)},
@@ -682,11 +979,18 @@ class CardioRepository {
           jsonDecode(details.single['snapshot_json'] as String)
               as Map<String, dynamic>;
       if (snapshot['occurrenceId'] != null) {
+        final incomplete =
+            runtime['finishedEarly'] == true ||
+            runtime['goalReached'] == false ||
+            (runtime['activeSeconds'] as num? ?? 0) <= 0 ||
+            (runtime['results'] as List? ?? const []).any(
+              (r) => r['partial'] == true && r['continuation'] != true,
+            );
         await txn.update(
           'cardio_occurrences',
-          {'status': 'completed', 'session_id': id},
-          where: 'id = ?',
-          whereArgs: [snapshot['occurrenceId']],
+          {'status': incomplete ? 'skipped' : 'completed', 'session_id': id},
+          where: 'id = ? AND (session_id IS NULL OR session_id=?)',
+          whereArgs: [snapshot['occurrenceId'], id],
         );
       }
       await txn.delete(
@@ -868,29 +1172,19 @@ class CardioRepository {
 
   Future<void> feedback(
     String id,
-    int effort,
-    bool discomfort, {
+    int? effort,
+    bool? discomfort, {
     bool? talkComfort,
     String? recovery,
     String environment = 'unknown',
     String? runType,
     bool? continuous,
   }) async {
-    if (effort < 1 ||
-        effort > 10 ||
+    if ((effort != null && (effort < 1 || effort > 10)) ||
         (recovery != null && !['ready', 'tired', 'poor'].contains(recovery))) {
       throw const FormatException('Invalid feedback');
     }
-    final rows = await db.query(
-      'cardio_session_details',
-      where: 'session_id = ?',
-      whereArgs: [id],
-    );
-    if (rows.isEmpty) return;
-    final value =
-        jsonDecode(rows.single['snapshot_json'] as String)
-            as Map<String, dynamic>;
-    value['feedback'] =
+    final feedback =
         RunFeedback(
           effort: effort,
           discomfort: discomfort,
@@ -900,11 +1194,36 @@ class CardioRepository {
           runType: runType,
           continuous: continuous,
         ).toJson();
-    await db.update(
-      'cardio_session_details',
-      {'snapshot_json': jsonEncode(value)},
-      where: 'session_id = ?',
-      whereArgs: [id],
-    );
+    if (effort == null &&
+        discomfort == null &&
+        recovery == null &&
+        talkComfort == null &&
+        runType == null &&
+        continuous == null &&
+        environment == 'unknown') {
+      return;
+    }
+    final changed = await db.transaction((txn) async {
+      final rows = await txn.query(
+        'cardio_session_details',
+        where: 'session_id=?',
+        whereArgs: [id],
+      );
+      if (rows.isEmpty) throw StateError('missing_session');
+      final value =
+          jsonDecode(rows.single['snapshot_json'] as String)
+              as Map<String, dynamic>;
+      final old = value['feedback'] as Map?;
+      if (old != null && jsonEncode(old) == jsonEncode(feedback)) return false;
+      value['feedback'] = feedback;
+      await txn.update(
+        'cardio_session_details',
+        {'snapshot_json': jsonEncode(value)},
+        where: 'session_id=?',
+        whereArgs: [id],
+      );
+      return true;
+    });
+    if (changed) await _tryAutomaticAdaptation(id, feedback);
   }
 }

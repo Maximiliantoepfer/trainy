@@ -28,7 +28,7 @@ class _StrengthProfileScreenState extends State<StrengthProfileScreen> {
   String? _level, _goal, _preference, _error;
   String _preset = 'home';
   int _step = 0;
-  bool _ready = false, _busy = false;
+  bool _ready = false, _busy = false, _failedWrite = false;
   Future<void> _writes = Future.value();
   bool get _novice => ['starting', 'beginner'].contains(_level);
   bool get _gym => _selected.any((p) => p['kind'] == 'gym');
@@ -47,6 +47,13 @@ class _StrengthProfileScreenState extends State<StrengthProfileScreen> {
       if (mounted) _load();
     });
   }
+
+  String _kind(TrainingProfileRecord p) =>
+      p.name == context.l10n.gym
+          ? 'gym'
+          : p.name == context.l10n.homeGym
+          ? 'home'
+          : 'custom';
 
   Map<String, dynamic> _record(TrainingProfileRecord p, String kind) => {
     'id': p.id,
@@ -81,6 +88,8 @@ class _StrengthProfileScreenState extends State<StrengthProfileScreen> {
       _places = await context.read<TrainingProfileProvider>().profiles();
       final draft = await repo.draft('strength-profile');
       if (!mounted) return;
+      _selected.clear();
+      _answers.clear();
       _level =
           draft?['level'] as String? ??
           (user.strengthSetupVersion > 0 ? user.strengthLevel : null);
@@ -110,14 +119,25 @@ class _StrengthProfileScreenState extends State<StrengthProfileScreen> {
         for (final id in user.strengthPlaces) {
           final p = _places.where((p) => p.id == id).firstOrNull;
           if (p != null) {
-            _selected.add(
-              _record(p, p.name == context.l10n.gym ? 'gym' : 'home'),
-            );
+            _selected.add(_record(p, _kind(p)));
           }
         }
       }
       if (_selected.isEmpty) _selected.add(_place('home'));
-      if (_selected.length > 1) _preset = 'both';
+      if (_selected.length > 1) {
+        _preset = 'both';
+      } else {
+        final selected = _selected.single;
+        final existing =
+            _places.where((p) => p.id == selected['id']).firstOrNull;
+        if (existing != null) {
+          final kind = _kind(existing);
+          selected['kind'] = kind;
+          _preset = kind == 'custom' ? existing.id : kind;
+        } else {
+          _preset = selected['kind'] as String? ?? _preset;
+        }
+      }
       _name.text = _selected.first['name'] as String;
       _step = (draft?['version'] == 2 ? (draft?['step'] as int? ?? 0) : 0)
           .clamp(0, _steps.length - 1);
@@ -144,8 +164,12 @@ class _StrengthProfileScreenState extends State<StrengthProfileScreen> {
       'step': _step,
     };
     _writes = _writes
-        .then((_) => repo.saveDraft('strength-profile', data))
+        .then((_) async {
+          await repo.saveDraft('strength-profile', data);
+          _failedWrite = false;
+        })
         .catchError((Object _) {
+          _failedWrite = true;
           if (mounted) setState(() => _error = 'savingError');
         });
   }
@@ -159,9 +183,16 @@ class _StrengthProfileScreenState extends State<StrengthProfileScreen> {
   }
 
   Future<void> _later() async {
+    if (_busy) return;
+    setState(() => _busy = true);
     _persist();
     await _writes;
-    if (mounted) Navigator.pop(context, false);
+    if (!mounted) return;
+    if (_failedWrite) {
+      setState(() => _busy = false);
+      if (!await confirmUnsavedProfileExit(context) || !mounted) return;
+    }
+    Navigator.pop(context, false);
   }
 
   Future<void> _next() async {
@@ -246,7 +277,10 @@ class _StrengthProfileScreenState extends State<StrengthProfileScreen> {
   }
 
   void _choosePreset(String value) => _change(() {
-    final previous = {for (final p in _selected) p['kind']: p};
+    final previous = {
+      for (final p in _selected)
+        if (p['kind'] != 'custom' || _preset == 'custom') p['kind']: p,
+    };
     _preset = value;
     _selected.clear();
     for (final kind in value == 'both' ? ['home', 'gym'] : [value]) {
@@ -270,10 +304,13 @@ class _StrengthProfileScreenState extends State<StrengthProfileScreen> {
     if (!_ready) {
       return Scaffold(
         body: Center(
-          child: TextButton(
-            onPressed: _load,
-            child: Text(context.planning(_error ?? 'retry')),
-          ),
+          child:
+              _error == null
+                  ? const CircularProgressIndicator()
+                  : TextButton(
+                    onPressed: _load,
+                    child: Text(context.planning(_error ?? 'retry')),
+                  ),
         ),
       );
     }
@@ -349,7 +386,7 @@ class _StrengthProfileScreenState extends State<StrengthProfileScreen> {
               title: Text(e.value),
               onChanged: (v) => _choosePreset(v!),
             ),
-          for (final place in _places)
+          for (final place in _places.where((p) => _kind(p) == 'custom'))
             RadioListTile<String>(
               value: place.id,
               groupValue: _preset,
@@ -359,12 +396,7 @@ class _StrengthProfileScreenState extends State<StrengthProfileScreen> {
                     _preset = place.id;
                     _selected
                       ..clear()
-                      ..add(
-                        _record(
-                          place,
-                          place.name == context.l10n.gym ? 'gym' : 'custom',
-                        ),
-                      );
+                      ..add(_record(place, 'custom'));
                   }),
             ),
           if (_preset == 'custom')

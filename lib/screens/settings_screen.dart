@@ -4,22 +4,17 @@ import 'package:flutter_colorpicker/flutter_colorpicker.dart';
 import 'package:provider/provider.dart';
 
 import '../providers/theme_provider.dart';
-import '../providers/progress_provider.dart';
 import '../providers/cloud_sync_provider.dart';
-import '../providers/exercise_provider.dart';
-import '../providers/workout_provider.dart';
-import '../providers/training_profile_provider.dart';
+import '../widgets/backup_restore.dart';
 import '../widgets/active_workout_banner.dart';
-import '../widgets/app_bar_title.dart';
-import '../widgets/screen_info_dialog.dart';
+import '../widgets/page_heading.dart';
+import '../l10n/planning_l10n.dart';
 import '../providers/active_workout_provider.dart';
 import '../providers/locale_provider.dart';
 import '../providers/data_lifecycle_provider.dart';
 import '../widgets/language_preference_picker.dart';
-import '../l10n/plan_l10n.dart';
 import 'training_plan_screen.dart';
 import 'user_training_profile_screen.dart';
-import '../providers/training_program_provider.dart';
 import '../providers/cardio_provider.dart';
 import '../l10n/l10n.dart';
 import '../l10n/data_operation_l10n.dart';
@@ -35,6 +30,7 @@ class _SettingsScreenState extends State<SettingsScreen>
     with AutomaticKeepAliveClientMixin {
   @override
   bool get wantKeepAlive => true;
+  bool _checkingBackup = false;
 
   @override
   Widget build(BuildContext context) {
@@ -47,19 +43,10 @@ class _SettingsScreenState extends State<SettingsScreen>
 
     return Scaffold(
       appBar: AppBar(
-        title: AppBarTitle(l10n.settings),
-        actions: [
-          IconButton(
-            icon: const Icon(Icons.info_outline_rounded, size: 20),
-            onPressed:
-                () => showScreenInfoDialog(
-                  context,
-                  title: l10n.settings,
-                  description: l10n.settingsDescription,
-                ),
-            tooltip: l10n.info,
-          ),
-        ],
+        title: PageHeading(
+          context.planning('profile'),
+          help: l10n.settingsDescription,
+        ),
       ),
       body: ListView(
         padding: const EdgeInsets.fromLTRB(20, 0, 20, 40),
@@ -69,7 +56,7 @@ class _SettingsScreenState extends State<SettingsScreen>
           Card(
             child: ListTile(
               leading: const Icon(Icons.person_outline),
-              title: Text(context.plan('profile')),
+              title: Text(context.planning('profiles')),
               trailing: const Icon(Icons.chevron_right),
               onTap:
                   () => Navigator.push(
@@ -220,6 +207,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                     );
                   }
 
+                  final restoring = sync.isBusy || _checkingBackup;
                   final email = sync.user?.email ?? context.l10n.signedIn;
                   return Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -260,11 +248,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                           ),
                           Switch(
                             value: sync.syncEnabled,
-                            onChanged: (v) async {
-                              await context
-                                  .read<CloudSyncProvider>()
-                                  .setSyncEnabled(v);
-                            },
+                            onChanged: restoring ? null : sync.setSyncEnabled,
                           ),
                         ],
                       ),
@@ -275,7 +259,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                             child: SizedBox(
                               height: 48,
                               child: FilledButton.icon(
-                                onPressed: sync.isBusy ? null : _backup,
+                                onPressed: restoring ? null : _backup,
                                 icon: const Icon(Icons.cloud_upload_outlined),
                                 label: Text(l10n.backUp),
                               ),
@@ -286,7 +270,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                             child: SizedBox(
                               height: 48,
                               child: OutlinedButton.icon(
-                                onPressed: sync.isBusy ? null : _restore,
+                                onPressed: restoring ? null : _restore,
                                 icon: const Icon(Icons.cloud_download_outlined),
                                 label: Text(l10n.load),
                               ),
@@ -299,7 +283,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                         alignment: Alignment.centerLeft,
                         child: TextButton.icon(
                           onPressed:
-                              sync.isBusy
+                              restoring
                                   ? null
                                   : () =>
                                       context
@@ -407,55 +391,12 @@ class _SettingsScreenState extends State<SettingsScreen>
     try {
       final cloud = context.read<CloudSyncProvider>();
       await cloud.signInWithGoogle();
-      if (!context.mounted) return;
-
-      final exists = await cloud.remoteBackupExists();
       if (!mounted) return;
-      if (exists) {
-        final choice = await showDialog<String>(
-          context: context,
-          builder:
-              (ctx) => AlertDialog(
-                title: Text(ctx.l10n.cloudBackupFound),
-                content: Text(ctx.l10n.cloudBackupFoundDescription),
-                actions: [
-                  TextButton(
-                    onPressed: () => Navigator.pop(ctx, 'cancel'),
-                    child: Text(ctx.l10n.cancel),
-                  ),
-                  TextButton(
-                    onPressed: () => Navigator.pop(ctx, 'load'),
-                    child: Text(ctx.l10n.loadBackup),
-                  ),
-                ],
-              ),
-        );
-        if (!mounted) return;
 
-        if (choice == 'load') {
-          try {
-            await cloud.restoreNow();
-            if (!mounted) return;
-            await _reloadAll();
-            if (!mounted) return;
-            ScaffoldMessenger.of(
-              context,
-            ).showSnackBar(SnackBar(content: Text(context.l10n.backupLoaded)));
-          } catch (e) {
-            if (context.mounted) {
-              ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(content: Text(context.l10n.genericError)),
-              );
-            }
-          }
-        }
-      } else {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(context.l10n.signedInSuccessfully)),
-        );
-      }
+      if (!cloud.isSignedIn) return;
+      await _restore(afterLogin: true);
     } catch (e) {
-      if (context.mounted) {
+      if (mounted) {
         ScaffoldMessenger.of(
           context,
         ).showSnackBar(SnackBar(content: Text(context.l10n.genericError)));
@@ -481,43 +422,18 @@ class _SettingsScreenState extends State<SettingsScreen>
     }
   }
 
-  Future<void> _restore() async {
-    final ok = await showDialog<bool>(
-      context: context,
-      builder:
-          (ctx) => AlertDialog(
-            title: Text(ctx.l10n.restoreBackup),
-            content: Text(ctx.l10n.restoreBackupDescription),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(ctx, false),
-                child: Text(ctx.l10n.cancel),
-              ),
-              FilledButton(
-                onPressed: () => Navigator.pop(ctx, true),
-                child: Text(ctx.l10n.restore),
-              ),
-            ],
-          ),
-    );
-    if (!mounted) return;
-    if (ok != true) return;
-    final cloud = context.read<CloudSyncProvider>();
+  Future<void> _restore({bool afterLogin = false}) async {
+    if (_checkingBackup) return;
+    setState(() => _checkingBackup = true);
     try {
-      await cloud.restoreNow();
-      if (mounted) {
-        await _reloadAll();
-        if (!mounted) return;
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(context.l10n.backupRestoredSuccess)),
-        );
-      }
-    } catch (e) {
-      if (mounted) {
+      final message = await offerBackupRestore(context, afterLogin: afterLogin);
+      if (mounted && message != null) {
         ScaffoldMessenger.of(
           context,
-        ).showSnackBar(SnackBar(content: Text(context.l10n.genericError)));
+        ).showSnackBar(SnackBar(content: Text(message)));
       }
+    } finally {
+      if (mounted) setState(() => _checkingBackup = false);
     }
   }
 
@@ -674,21 +590,6 @@ class _SettingsScreenState extends State<SettingsScreen>
         );
       }
     }
-  }
-
-  Future<void> _reloadAll() async {
-    final profiles = context.read<TrainingProfileProvider?>();
-    final exercises = context.read<ExerciseProvider>();
-    final workouts = context.read<WorkoutProvider>();
-    final progress = context.read<ProgressProvider>();
-    await profiles?.reload();
-    if (!mounted) return;
-    await context.read<CardioProvider>().load();
-    if (!mounted) return;
-    await context.read<TrainingProgramProvider>().load();
-    await exercises.loadExercises();
-    await workouts.loadWorkouts();
-    await progress.loadData();
   }
 
   String _formatSync(BuildContext context, int millis) {

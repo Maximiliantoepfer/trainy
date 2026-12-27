@@ -13,6 +13,35 @@ extension StrengthL10n on BuildContext {
 }
 
 const _strengthText = <String, List<String>>{
+  'setsOf': ['von', 'of'],
+  'setCount': ['Sätze', 'Sets'],
+  'setRest': ['Satzpause', 'Rest between sets'],
+  'logSet': ['Satz erfassen', 'Log set'],
+  'closeExercise': ['Übung abschließen', 'Finish exercise'],
+  'resumeExercise': ['Übung fortsetzen', 'Resume exercise'],
+  'lastHere': ['Zuletzt hier', 'Last time here'],
+  'setHelp': [
+    'Nur saubere Wiederholungen zählen. Lass etwas Kraft in Reserve.',
+    'Count controlled repetitions and leave some effort in reserve.',
+  ],
+  'reserve': [
+    'Ich hatte noch saubere Wiederholungen in Reserve und keine Beschwerden.',
+    'I had good repetitions left and felt no discomfort.',
+  ],
+  'optionalReview': [
+    'Rückmeldung für den nächsten Vorschlag (optional)',
+    'Feedback for the next suggestion (optional)',
+  ],
+  'stepOffer': [
+    'Zweimal mit Reserve am oberen Ziel. Wenn es heute passt, probiere den kleinsten verfügbaren Gewichtsschritt.',
+    'Twice at the top of your range with reps to spare. If it feels right today, try the smallest available increase.',
+  ],
+  'stepLabel': ['Kleinste Erhöhung in kg', 'Smallest increase in kg'],
+  'chooseStep': ['Erhöhung wählen', 'Choose increase'],
+  'useWeight': ['Gewicht übernehmen', 'Use weight'],
+  'invalidSet': ['Prüfe deine Eingaben.', 'Check the entered values.'],
+  'extraSet': ['Zusätzlicher Satz', 'Extra set'],
+  'repShort': ['Wdh.', 'reps'],
   'suggested': ['Empfohlen', 'Suggested'],
   'confirmWorkout': ['Workout bestätigen', 'Confirm workout'],
   'reviewWorkout': ['Workout prüfen', 'Review workout'],

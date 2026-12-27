@@ -159,13 +159,7 @@ class WorkoutSessionPlanGroup {
                 'optional': slot.isOptional,
                 'alternatives': slot.alternativeExerciseIds,
                 if (slot.prescription != null)
-                  'prescription': {
-                    'sets': slot.prescription!.sets,
-                    'minReps': slot.prescription!.minReps,
-                    'maxReps': slot.prescription!.maxReps,
-                    'restSeconds': slot.prescription!.restSeconds,
-                    'source': slot.prescription!.source,
-                  },
+                  'prescription': slot.prescription!.toJson(),
               },
           ],
         },
@@ -193,16 +187,10 @@ class WorkoutSessionPlanGroup {
                     prescription:
                         slot['prescription'] == null
                             ? null
-                            : StrengthPrescription(
-                              sets: slot['prescription']['sets'] as int,
-                              minReps: slot['prescription']['minReps'] as int,
-                              maxReps: slot['prescription']['maxReps'] as int,
-                              restSeconds:
-                                  slot['prescription']['restSeconds'] as int? ??
-                                  90,
-                              source:
-                                  slot['prescription']['source'] as String? ??
-                                  'manual',
+                            : StrengthPrescription.fromJson(
+                              Map<String, dynamic>.from(
+                                slot['prescription'] as Map,
+                              ),
                             ),
                     alternativeExerciseIds: List<int>.from(
                       slot['alternatives'] as List? ?? [],

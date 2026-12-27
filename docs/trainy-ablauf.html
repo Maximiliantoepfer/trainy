@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="de">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Trainy · Planen und ändern</title>
+<style>
+*{box-sizing:border-box}
+:root{--ink:#112b31;--sub:#476469;--paper:#f8faf8;--line:#d3dedd;--a:#0e625b;--hi:#49e2c6;--sky:#bce9fa}
+body{margin:0;color:var(--ink);background:#e5ece9;font:1rem/1.45 "Segoe UI Variable","Segoe UI",sans-serif}
+main{width:min(945px,100%);margin:auto;min-height:100svh;display:grid;grid-template-columns:1fr minmax(355px,435px);gap:8%;align-items:center;padding:40px 24px}
+aside{max-width:23em} b,button,strong{font-weight:650} button,select{color:inherit;font:inherit;cursor:pointer;min-height:48px;border:none;border-radius:14px;background:none;padding:10px 14px;font-weight:600}
+button:focus-visible,select:focus-visible{outline:3px solid #006ece;outline-offset:2px}
+button:disabled{opacity:.52;cursor:default}
+button:hover:enabled,select:hover{box-shadow:inset 0 0 0 2px var(--a)}
+.logo,h1,h2{font-family:"Bahnschrift","Aptos Display","Segoe UI",sans-serif;line-height:1.04;letter-spacing:-.04em;margin:0}
+.logo{font-size:26px;font-weight:bold;display:flex;align-items:center;gap:8px}.logo i{display:inline-block;width:12px;height:24px;transform:skew(-22deg);background:var(--a);box-shadow:6px 0 var(--hi);margin-right:7px}
+h1{font-size:clamp(36px,4vw,51px);margin:42px 0 20px}h2{font-size:32px;margin:12px 0}h2[tabindex="-1"]:focus{outline:none}
+p,small{color:var(--sub)} small{font-size:.875rem;display:block;font-weight:400}
+aside button{margin:10px 0;padding-inline:0;color:var(--a);text-decoration:underline;text-underline-offset:5px}
+#phone{border:1px solid #c2d4d0;background:var(--paper);min-height:min(752px,92svh);padding:22px;border-radius:34px;display:flex;flex-direction:column;box-shadow:0 20px 55px #21353214}
+header,footer,.row{display:flex;align-items:center;justify-content:space-between;gap:10px}header{margin-bottom:20px;min-height:48px}
+header button{padding:10px 4px}header small{font-variant-numeric:tabular-nums}
+footer{padding-top:24px;margin-top:auto;flex-direction:column;gap:4px}
+footer button,.block{width:100%}.primary{background:var(--ink);color:#fff;padding:16px}.secondary{color:var(--a)}
+label{display:block;font-weight:600;margin:18px 0 6px}
+select,.choice{width:100%;text-align:left;background:white;border:1px solid var(--line)}
+.choice{padding:18px;margin:6px 0}.choice[aria-pressed=true]{background:#dcf7ed;border:2px solid var(--a);padding:17px}
+.choice b{display:block;font-size:1.13rem} .badge{width:38px;height:38px;display:grid;place-items:center;flex:none;border-radius:13px;background:#d9f6ec;color:var(--ink)}
+.badge.run{background:var(--sky)} svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
+.day{width:100%;border-radius:0;text-align:left;border-bottom:1px solid var(--line);padding:8px 0;min-height:49px;justify-content:flex-start}
+.day>span:first-child{width:30px;font-weight:500;color:var(--sub)}.day strong{flex:1}.day small{font-size:13px}.note{border-left:4px solid var(--a);padding:8px 12px;color:var(--a);background:#ddf5ea;font-size:.94rem;margin:14px 0}
+.dots{display:flex;gap:5px;margin-bottom:18px}.dots span{flex:1;border-radius:2px;height:4px;background:var(--line)}.dots .on{background:var(--a)}
+@media(max-width:735px){main{grid-template-columns:auto;gap:20px;padding:12px;max-width:460px}aside{grid-row:2;padding:14px}aside .logo,aside h1{display:none}#phone{border-radius:23px;padding:18px;min-height:90svh}}
+</style>
+<main>
+<aside><div class="logo"><i></i>Trainy</div><h1>Eine Woche.<br>Zwei Sportarten.</h1>
+<p>Probiere den Ablauf für Kraft, Laufen oder beides aus. Öffne in der Woche eine Einheit, um sie zu verschieben. Wähle anschließend „Plan anpassen“ und ändere nur die Angaben, die sich geändert haben.</p>
+<small>Lokaler Klickentwurf mit Beispieldaten. Die Wochen zeigen die Bedienung. Sie dienen keiner Trainingsberechnung. Alle Änderungen verfallen beim Neuladen.</small>
+<button onclick="reset()">Beispiel zurücksetzen</button></aside>
+<section id="phone" aria-label="Trainy Klickentwurf"></section>
+</main>
+<script>
+
+const phone=document.querySelector('#phone')
+const days=['Mo','Di','Mi','Do','Fr','Sa','So']
+const names={run:'Laufen',lift:'Kraft'}
+const icons={run:'<circle cx="15" cy="4" r="2"/><path d="M4 10l5-3 5 1 4 4 3-1M13 8l-4 6 6 2 1 6M10 14l-4 5H2"/>',lift:'<path d="M3 9v6M6 6v12M18 6v12M21 9v6M6 12h12"/>'}
+const icon=k=>`<span aria-hidden="true" class="badge ${k}"><svg viewBox="0 0 24 24">${icons[k]}</svg></span>`
+const button=(title,call,style='secondary')=>`<button class="${style}" onclick="${call}">${title}</button>`
+const field=(key,title,values)=>`<label for="${key}">${title}</label><select id="${key}" onchange="draft.${key}=this.value">${values.map(v=>`<option ${draft[key]===v?'selected':''}>${v}</option>`).join('')}</select>`
+let draft,active,undo,notice,previous,idx
+const steps=()=>['sport','week',...['lift','run'].filter(k=>draft[k]),'preview']
+const title=k=>k==='lift'?draft.place:draft.rgoal
+function reset(){
+  draft={run:true,lift:true,place:'Studio',aim:'Kraft aufbauen',rgoal:'5 km schaffen',level:'Regelmäßig',minutes:'45 min',rmin:'30 min',split:'Mo · Di · Do · Sa',exp:'Erste Erfahrung'}
+  active=undo=null;single=false
+  notice=''
+  render('sport')
+}
+function render(page,keepSlots=false){
+ if(!['plan','move','preview'].includes(page)){notice='';undo=null}
+ const list=steps(),i=list.indexOf(page)
+ let h='',sub='',body='',actions='',back=i>0?`render('${list[i-1]}')`:null
+ const choice=(k,text)=>`<button class="choice row" aria-pressed="${draft[k]}" onclick="draft.${k}=!draft.${k};render('sport');document.getElementById('pick-${k}').focus()" id="pick-${k}">${icon(k)}<span style="flex:1"><b>${names[k]}</b><small>${text}</small></span><b aria-hidden="true">${draft[k]?'✓':'＋'}</b></button>`
+ if(i>=0 && page!=='preview'){
+   actions=button(list[i+1]==='preview'?'Woche ansehen':'Weiter',`render('${list[i+1]}')`,'primary')
+   if (active) actions+=button('Abbrechen','cancel()')
+ }
+ if(page==='sport'){
+   h='Was möchtest du trainieren?'
+   sub='Wähle eine oder beide Sportarten. Du kannst das später ändern.'
+   body=choice('lift','Mit Geräten oder zu Hause')+choice('run','Vom Einstieg bis zum Wettkampf')
+   if(!draft.run&&!draft.lift) actions='<button class="primary" disabled>Sportart auswählen</button>'+(active?button('Abbrechen','cancel()'):'')
+ } else if(page==='week'){
+   h='Deine Woche'
+   sub='Im Beispiel sind zwei Einheiten je Sport vorgesehen.'
+   body=field('split','An welchen Tagen hast du Zeit?',['Mo · Di · Do · Sa','Di · Mi · Fr · So'])+
+   (draft.lift?field('minutes','Zeit für Krafttraining',['30 min','45 min','60 min']):'')+
+   (draft.run?field('rmin','Zeit fürs Laufen',['20 min','30 min','45 min']):'')
+ } else if(page==='lift'){
+   h='Dein Krafttraining'
+   sub='Dein Ziel und deine Ausstattung bestimmen die Übungsauswahl.'
+   body=field('aim','Was möchtest du erreichen?',['Kraft aufbauen','Muskeln aufbauen','Fit bleiben'])+field('exp','Was trifft auf dich zu?',['Ich fange an','Erste Erfahrung','Routiniert'])+field('place','Wo trainierst du?',['Studio','Zu Hause'])
+ } else if(page==='run'){
+   h='Dein Lauftraining'
+   sub='Im echten Ablauf folgen passende Fragen zu Belastbarkeit, Beschwerden und deiner letzten Trainingswoche.'
+   body=field('rgoal','Was ist dein Ziel?',['5 km schaffen','Ausdauer verbessern','Schneller werden'])+field('level','Wie läufst du zurzeit?',['Ich fange an','Regelmäßig','Nach einer Pause'])+
+   `<div id="follow"></div>`
+ } else if(page==='preview'||page==='plan'){
+   const live=page==='plan'
+   const pattern = [draft.split,draft.run,draft.lift].join('|')
+   if(!live&&!keepSlots&&draft.pattern!==pattern){
+     draft.pattern=pattern
+     const dates=draft.split.startsWith('Mo')?[0,1,3,5]:[1,2,4,6]
+     draft.slots=active&&active.split===draft.split&&active.run===draft.run&&active.lift===draft.lift?[...active.slots]:days.map((d,j)=>dates.includes(j)?(dates.indexOf(j)%2?(draft.run?'run':null):(draft.lift?'lift':null)):null)
+   }
+   h=live?'Dein Plan':active?'Deine Änderungen':'Deine erste Woche'
+   sub=live?'Wähle eine Einheit zum Verschieben.':(active?'Erst beim Übernehmen ändert sich dein Plan.':'Tippe auf eine Einheit, um den Tag zu ändern.')
+   if(notice)body=`<div class="note" role="status">${notice}${undo?button('Rückgängig','undoMove()'):''}</div>`
+   if(draft.slots.some((k,j)=>k==='lift'&&draft.slots[(j+1)%7]===k))body+='<div class="note">Zwei Krafttage folgen aufeinander. Prüfe, ob dieselben Muskelgruppen belastet werden.</div>'
+   body+=days.map((d,j)=>{
+     const k=draft.slots[j]
+     if(!k)return `<div class="row day"><span>${d}</span><small>Ruhetag</small></div>`
+     return button(`<span>${d}</span>${icon(k)}<strong>${names[k]}<small>${title(k)} · ${k==='run'?draft.rmin:draft.minutes}</small></strong><span aria-hidden="true">→</span>`,`move(${j},'${page}')`,'row day')
+   }).join('')
+   if(!live&&active){
+    const fields=['split',...(draft.lift?['aim','place','exp','minutes']:[]),...(draft.run?['level','rgoal','rmin']:[]),...(draft.run&&draft.level==='Nach einer Pause'?['breakTime']:[])]
+    const changes=fields.filter(k=>draft[k]!==active[k]).map(k=>(active[k]??'Pause')+' → '+draft[k])
+    for(const k of ['run','lift'])if(active[k]!==draft[k])changes.push(names[k]+(draft[k]?' hinzugefügt':' entfernt'))
+    if(changes.length)body+='<div class="note">'+changes.join('<br>')+'</div>'
+   }
+   actions=live?button('Plan anpassen',"render('edit')",'primary'):button(active?'Änderungen übernehmen':'Plan aktivieren','commit()','primary')+(active?button('Abbrechen','cancel()'):'')
+ } else if(page==='edit'){
+   h='Was hat sich geändert?'
+   sub='Bearbeite gezielt einen Bereich. Deine bisherige Woche bleibt bis zur Übernahme aktiv.'
+   back='cancel()'
+   body=[['week','Zeit und Trainingstage',draft.split],...(draft.lift?[['lift','Kraft',draft.aim]]:[]),...(draft.run?[['run','Laufen',draft.rgoal]]:[])].map(([key,t,v])=>button(`<span><b>${t}</b><small>${v}</small></span>›`,`edit('${key}')`,'choice row')).join('')
+   actions=button('Sportarten neu wählen',"edit('sport')")
+ } else if(page==='move'){
+   const k=draft.slots[idx]
+   h=names[k]+' verschieben'
+   sub=`Du änderst nur diese Woche. Wähle einen freien Tag oder tausche den Termin vom ${days[idx]} mit einer anderen Einheit.`
+   back=`render('${previous}',true)`
+   body=days.map((d,j)=>j===idx||draft.slots[j]===k?'':button(`<b>${d}</b><span>${draft.slots[j]?'Mit '+names[draft.slots[j]]+' tauschen':'Hierhin verschieben'}</span>`,`shift(${j})`,'row day')).join('')
+ }
+ if(active&&['run','lift','week'].includes(page)&&single){
+   back="render('edit')"
+   actions=button('Änderungen ansehen',"render('preview')",'primary')+button('Abbrechen','cancel()')
+ }
+ if(active&&page==='preview'&&single) back="render('edit')"
+ phone.innerHTML=`<header>${back?button('← Zurück',back):'<div class="logo"><i></i>Trainy</div>'}<small>${i>=0&&!single?`${i+1} von ${list.length}`:'Beispielwoche'}</small></header>`+
+ (i>=0&&!single?`<div class="dots">${list.map((s,j)=>`<span class="${j<=i?'on':''}"></span>`).join('')}</div>`:'')+`<h2 tabindex="-1">${h}</h2><p>${sub}</p>${body}<footer>${actions}</footer>`
+ if(page==='run'){
+   const follow=()=>document.querySelector('#follow').innerHTML=draft.level==='Nach einer Pause'?field('breakTime','Wie lange war deine Pause?',['Bis 2 Wochen','3 bis 7 Wochen','8 Wochen oder länger']):''
+   document.querySelector('#level').addEventListener('change',()=>{draft.breakTime??='Bis 2 Wochen';follow()})
+   follow()
+ }
+ phone.querySelector('h2').focus({preventScroll:true})
+ if(phone.getBoundingClientRect().top<0)phone.scrollIntoView()
+}
+let single=false
+function edit(key){single=key!=='sport';notice='';undo=null;render(key)}
+function move(j,origin){previous=origin;idx=j;render('move')}
+function shift(j){
+ undo=[...draft.slots]
+ ;[draft.slots[j],draft.slots[idx]]=[draft.slots[idx],draft.slots[j]]
+ notice=days[idx]+' → '+days[j]+(undo[j]?' getauscht.':' verschoben.')
+ if(previous==='plan')active=structuredClone(draft)
+ render(previous,true)
+}
+function undoMove(){
+ draft.slots=undo
+ if(previous==='plan')active=structuredClone(draft)
+ undo=null;notice='Änderung zurückgenommen.'
+ render(previous,true)
+}
+function commit(){notice=active?'Plan aktualisiert.':'Plan aktiviert.';active=structuredClone(draft);undo=null;single=false;render('plan')}
+function cancel(){draft=structuredClone(active);notice='';undo=null;single=false;render('plan')}
+reset()
+</script>
+</html>

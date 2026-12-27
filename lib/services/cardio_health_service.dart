@@ -231,6 +231,9 @@ class CardioHealthService {
         where: 'session_id = ?',
         whereArgs: [id],
       );
+      if (linkSessionId != null && detail.isEmpty) {
+        throw StateError('missing_session');
+      }
       final oldSnapshot =
           detail.isEmpty
               ? <String, dynamic>{}
@@ -495,13 +498,16 @@ class CardioHealthService {
           }, conflictAlgorithm: ConflictAlgorithm.replace);
         }
       }
-      if (occurrenceId != null) {
-        await txn.update(
+      if (occurrenceId != null && detail.isEmpty) {
+        // A late watch sample is not a second completion and must never
+        // replace a phone session that is in progress or stopped early.
+        final changed = await txn.update(
           'cardio_occurrences',
           {'status': 'completed', 'session_id': id},
-          where: "id = ? AND status = 'planned'",
+          where: "id = ? AND status = 'planned' AND session_id IS NULL",
           whereArgs: [occurrenceId],
         );
+        if (changed != 1) throw StateError('occurrence_already_started');
       }
       await txn.update(
         'cardio_health_inbox',
@@ -559,16 +565,29 @@ class CardioHealthService {
                 : (runtime['distanceMeters'] as num?)?.toDouble(),
       ),
     );
-    snapshot['healthExportId'] = externalId;
-    snapshot['healthExport'] = 'done';
-    snapshot['healthRouteExport'] =
-        includeRoute ? 'pending' : snapshot['healthRouteExport'];
-    await repository.db.update(
-      'cardio_session_details',
-      {'snapshot_json': jsonEncode(snapshot)},
-      where: 'session_id = ?',
-      whereArgs: [session['id']],
-    );
+    // Export can overlap a feedback edit or watch import. Merge against the
+    // latest snapshot after each native call instead of restoring old fields.
+    Future<void> recordExport(String? routeStatus) =>
+        repository.db.transaction((txn) async {
+          final rows = await txn.query(
+            'cardio_session_details',
+            where: 'session_id=?',
+            whereArgs: [session['id']],
+          );
+          if (rows.isEmpty) throw StateError('missing_session');
+          final latest =
+              jsonDecode(rows.single['snapshot_json'] as String) as Map;
+          latest['healthExportId'] = externalId;
+          latest['healthExport'] = 'done';
+          if (routeStatus != null) latest['healthRouteExport'] = routeStatus;
+          await txn.update(
+            'cardio_session_details',
+            {'snapshot_json': jsonEncode(latest)},
+            where: 'session_id=?',
+            whereArgs: [session['id']],
+          );
+        });
+    await recordExport(includeRoute ? 'pending' : null);
     if (includeRoute) {
       final samples = await repository.db.query(
         'cardio_sensor_samples',
@@ -600,13 +619,7 @@ class CardioHealthService {
         if (validRoutePoint(point, start, end)) points.add(point);
       }
       if (points.isNotEmpty) await health.saveRoute(externalId, points);
-      snapshot['healthRouteExport'] = points.isEmpty ? 'noData' : 'done';
-      await repository.db.update(
-        'cardio_session_details',
-        {'snapshot_json': jsonEncode(snapshot)},
-        where: 'session_id = ?',
-        whereArgs: [session['id']],
-      );
+      await recordExport(points.isEmpty ? 'noData' : 'done');
     }
   }
 }

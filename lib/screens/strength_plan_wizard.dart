@@ -1,7 +1,9 @@
+import 'package:flutter/foundation.dart' show setEquals;
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 import '../l10n/strength_l10n.dart';
+import '../l10n/planning_l10n.dart';
 import '../models/strength_plan.dart';
 import '../models/training_program.dart';
 import '../models/training_profile.dart';
@@ -35,10 +37,19 @@ class StrengthPlanWizard extends StatefulWidget {
     required this.program,
     required this.onComplete,
     required this.onSkip,
+    this.onBack,
+    this.sharedWeek = false,
+    this.draft,
+    required this.onDraft,
+    this.parentBusy = false,
   });
   final TrainingProgram program;
   final ValueChanged<StrengthSetupResult> onComplete;
   final VoidCallback onSkip;
+  final VoidCallback? onBack;
+  final bool sharedWeek, parentBusy;
+  final Map<String, dynamic>? draft;
+  final Future<void> Function(Map<String, dynamic>) onDraft;
   @override
   State<StrengthPlanWizard> createState() => _StrengthPlanWizardState();
 }
@@ -56,7 +67,6 @@ class _StrengthPlanWizardState extends State<StrengthPlanWizard> {
   bool _ready = false, _busy = false, _own = false, _customTime = false;
   String? _error;
   Future<void> _writes = Future.value();
-  String get _key => 'strength-plan:${widget.program.id}';
   int get _time => int.tryParse(_minutes.text) ?? 0;
   @override
   void initState() {
@@ -78,7 +88,7 @@ class _StrengthPlanWizardState extends State<StrengthPlanWizard> {
         );
         if (!mounted) return;
         if (done != true) {
-          widget.onSkip();
+          (widget.onBack ?? widget.onSkip)();
           return;
         }
         _user = await repo.userProfile();
@@ -88,7 +98,18 @@ class _StrengthPlanWizardState extends State<StrengthPlanWizard> {
       if (!await CatalogRepository.instance.load()) {
         throw StateError('Catalog unavailable');
       }
-      final draft = await repo.draft(_key);
+      var draft = widget.draft;
+      if (widget.sharedWeek && draft != null) {
+        final settings = widget.program.strengthSettings;
+        if (draft['minutes'] != settings['minutes'] ||
+            draft['count'] != settings['count'] ||
+            !setEquals(
+              Set<int>.from(draft['available'] ?? []),
+              widget.program.availableDays.toSet(),
+            )) {
+          draft = null;
+        }
+      }
       if (!mounted) return;
       final settings = draft ?? widget.program.strengthSettings;
       _count = (settings['count'] as int? ?? 3).clamp(1, 7);
@@ -103,27 +124,71 @@ class _StrengthPlanWizardState extends State<StrengthPlanWizard> {
       _step = (draft?['step'] as int? ?? 0).clamp(0, 3);
       _slots =
           draft?['slots'] == null
-              ? widget.program.currentSlots
-                  .where((s) => s.kind == 'strength')
-                  .toList()
+              ? widget.program.strengthSeries.toList()
               : [
                 for (final s in draft!['slots'])
                   ProgramSlot.fromJson(Map<String, dynamic>.from(s)),
               ];
-      if (draft?['proposal'] != null) {
-        _proposal = StrengthPlanProposal.fromJson(
-          Map<String, dynamic>.from(draft!['proposal']),
-        );
-      }
       _minutes.addListener(_persist);
+      final stored = settings['proposal'];
+      final sameProfile =
+          settings['profileKey'] == null
+              ? widget.program.strengthGoal == _user.strengthGoal
+              : settings['profileKey'] == _profileKey;
+      if (stored is Map && sameProfile) {
+        final previous = StrengthPlanProposal.fromJson(
+          Map<String, dynamic>.from(stored),
+        );
+        if (StrengthPlanning.canReuse(
+          previous,
+          slots: _slots,
+          user: _user,
+          minutes: _time,
+        )) {
+          _proposal = previous;
+          if (draft == null) _step = 3;
+        }
+      }
+      if (_step == 3 && _proposal == null) _step = 2;
+      if (widget.sharedWeek && _proposal == null) _step = 2;
+      if (!mounted) return;
       setState(() => _ready = true);
+      if ((widget.sharedWeek || settings['proposal'] != null) &&
+          _step == 2 &&
+          _spacingFits &&
+          _proposal == null) {
+        await _buildSuggestion();
+      }
     } catch (error, stack) {
       debugPrint('Strength setup loading failed: $error\n$stack');
       if (mounted) setState(() => _error = 'error');
     }
   }
 
+  String get _profileKey => StrengthPlanning.profileKey(_user, _places);
+
+  Future<void> _updateProfile() async {
+    final previous = _profileKey;
+    final repo = context.read<TrainingProgramProvider>().repository;
+    final profiles = context.read<TrainingProfileProvider>();
+    final done = await Navigator.push<bool>(
+      context,
+      MaterialPageRoute(builder: (_) => const StrengthProfileScreen()),
+    );
+    if (done != true || !mounted) return;
+    try {
+      _user = await repo.userProfile();
+      _places = await profiles.profiles();
+      if (!mounted || previous == _profileKey) return;
+      _change(() => _proposal = null);
+      await _generate();
+    } catch (_) {
+      if (mounted) setState(() => _error = 'error');
+    }
+  }
+
   Map<String, dynamic> get _settings => {
+    'profileKey': _profileKey,
     'version': 1,
     'count': _count,
     'minutes': _time,
@@ -134,18 +199,13 @@ class _StrengthPlanWizardState extends State<StrengthPlanWizard> {
   };
   void _persist() {
     if (!_ready) return;
-    final repo = context.read<TrainingProgramProvider>().repository;
     final data = {
       ..._settings,
       'step': _step,
       'slots': _slots.map((s) => s.toJson()).toList(),
       if (_proposal != null) 'proposal': _proposal!.toJson(),
     };
-    _writes = _writes.then((_) => repo.saveDraft(_key, data)).catchError((
-      Object _,
-    ) {
-      if (mounted) setState(() => _error = 'savingError');
-    });
+    _writes = widget.onDraft(data);
   }
 
   void _change(VoidCallback f) {
@@ -185,19 +245,24 @@ class _StrengthPlanWizardState extends State<StrengthPlanWizard> {
         true;
   }
 
-  List<String> get _labels =>
-      _count == 7
-          ? List.filled(7, 'custom')
-          : _count == 4
-          ? [
-            ...StrengthPlanning.labels(4, pair: _pair).take(2),
-            ...StrengthPlanning.labels(4, pair: _secondPair).take(2),
-          ]
-          : StrengthPlanning.labels(_count, pair: _pair);
-  List<int> get _suggested => StrengthPlanning.suggestDays(
-    _available.toList(),
-    _labels.map(StrengthPlanning.focus).toList(),
+  List<String> get _labels => StrengthPlanning.splitLabels(
+    _count,
+    pair: _pair,
+    secondPair: _secondPair,
   );
+  int? get _mixedLimit =>
+      widget.program.hasRunning
+          ? widget.program.strengthSettings['dailyLimit'] as int?
+          : null;
+  List<int> get _suggested =>
+      widget.sharedWeek &&
+              _slots.length == _count &&
+              _slots.every((s) => _available.contains(s.weekday))
+          ? (_slots.map((s) => s.weekday).toList()..sort())
+          : StrengthPlanning.suggestDays(
+            _available.toList(),
+            _labels.map(StrengthPlanning.focus).toList(),
+          );
   bool get _spacingFits =>
       _suggested.length == _count &&
       StrengthPlanning.recoveryConflicts(
@@ -207,6 +272,13 @@ class _StrengthPlanWizardState extends State<StrengthPlanWizard> {
           0;
   Future<void> _next() async {
     if (_busy || !_form.currentState!.validate()) return;
+    if (_step >= 1 && _mixedLimit != null && _time > _mixedLimit!) {
+      _change(() {
+        _step = 1;
+        _error = 'dailyLimit';
+      });
+      return;
+    }
     if (_step == 0 && _count == 7 && !_own) {
       _change(() => _error = 'answerRequired');
       return;
@@ -222,33 +294,46 @@ class _StrengthPlanWizardState extends State<StrengthPlanWizard> {
     }
     if (_step == 2) {
       if (!await _confirmRegeneration() || !mounted) return;
-      final labels = _labels, days = _suggested;
-      // Explicit regeneration gets new slot identities; existing history stays intact.
-      _slots = [
-        for (var i = 0; i < days.length; i++)
-          ProgramSlot(
-            weekday: days[i],
-            label: labels[i],
-            focus: StrengthPlanning.focus(labels[i]).toList(),
-          ),
-      ];
-      await _generate();
-      if (mounted && _proposal != null) _change(() => _step = 3);
+      await _buildSuggestion();
       return;
     }
     if (_proposal == null ||
         !_proposal!.ready ||
-        !_proposal!.reviewed ||
         _slots.any((s) => s.effectiveFocus.isEmpty)) {
       _change(() => _error = 'reviewRequired');
       return;
     }
+    setState(() => _busy = true);
     await _writes;
     if (mounted) {
+      setState(() => _busy = false);
       widget.onComplete(
-        StrengthSetupResult(_slots, _proposal!, _user.strengthGoal, _settings),
+        StrengthSetupResult(
+          _slots.map((s) => s.copyWith(clearWorkout: true)).toList(),
+          StrengthPlanProposal(
+            workouts:
+                _proposal!.workouts.map((w) => w.confirmReview()).toList(),
+          ),
+          _user.strengthGoal,
+          _settings,
+        ),
       );
     }
+  }
+
+  Future<void> _buildSuggestion() async {
+    final labels = _labels, days = _suggested;
+    // Explicit regeneration gets new slot identities; existing history stays intact.
+    _slots = [
+      for (var i = 0; i < days.length; i++)
+        ProgramSlot(
+          weekday: days[i],
+          label: labels[i],
+          focus: StrengthPlanning.focus(labels[i]).toList(),
+        ),
+    ];
+    await _generate();
+    if (mounted && _proposal != null) _change(() => _step = 3);
   }
 
   Future<void> _generate() async {
@@ -258,7 +343,7 @@ class _StrengthPlanWizardState extends State<StrengthPlanWizard> {
         planId: widget.program.id,
         user: _user,
         places: _places,
-        slots: _slots,
+        slots: _slots.map((s) => s.copyWith(clearWorkout: true)).toList(),
         goal: _user.strengthGoal,
         minutes: _time,
         label: (key) {
@@ -348,10 +433,13 @@ class _StrengthPlanWizardState extends State<StrengthPlanWizard> {
     if (!_ready) {
       return Scaffold(
         body: Center(
-          child: TextButton(
-            onPressed: _load,
-            child: Text(context.strength(_error ?? 'retry')),
-          ),
+          child:
+              _error == null
+                  ? const CircularProgressIndicator()
+                  : TextButton(
+                    onPressed: _load,
+                    child: Text(context.strength(_error ?? 'retry')),
+                  ),
         ),
       );
     }
@@ -368,15 +456,15 @@ class _StrengthPlanWizardState extends State<StrengthPlanWizard> {
       step: _step,
       count: 4,
       formKey: _form,
-      busy: _busy,
+      busy: _busy || widget.parentBusy,
       error: null,
       onNext: _next,
       onLater: _skip,
       nextLabel: context.strength('next'),
       laterLabel: context.strength('skipSport'),
       onBack: () {
-        if (_step == 0) {
-          _skip();
+        if (_step == 0 || widget.sharedWeek) {
+          (widget.onBack ?? widget.onSkip)();
         } else {
           _change(() => _step--);
         }
@@ -408,6 +496,11 @@ class _StrengthPlanWizardState extends State<StrengthPlanWizard> {
         ],
         if (_step == 1) ...[
           Text(context.strength('timeHint')),
+          if (_mixedLimit != null)
+            Text(
+              '${context.planning('dailyLimit')} · $_mixedLimit min',
+              style: Theme.of(context).textTheme.titleMedium,
+            ),
           const SizedBox(height: 16),
           Wrap(
             spacing: 8,
@@ -478,6 +571,22 @@ class _StrengthPlanWizardState extends State<StrengthPlanWizard> {
           ),
         ],
         if (_step == 3) ...[
+          if (!widget.sharedWeek)
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              title: Text(context.planning('sessionLength')),
+              subtitle: Text('$_time min'),
+              trailing: const Icon(Icons.edit_outlined),
+              onTap: () => _change(() => _step = 1),
+            ),
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.person_outline),
+            title: Text(context.planning('updateBaseline')),
+            subtitle: Text(context.planning('strengthBaseline')),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: _updateProfile,
+          ),
           if (_count >= 3 && _count <= 5) ...[
             Text(
               context.strength('pairBlock'),
@@ -542,7 +651,9 @@ class _StrengthPlanWizardState extends State<StrengthPlanWizard> {
         ],
         if (_error != null)
           Text(
-            context.strength(_error!),
+            _error == 'dailyLimit'
+                ? '${context.planning('timeTooLong')} · $_time / $_mixedLimit min'
+                : context.strength(_error!),
             style: TextStyle(color: Theme.of(context).colorScheme.error),
           ),
       ],
@@ -566,11 +677,7 @@ class _StrengthPlanWizardState extends State<StrengthPlanWizard> {
               style: Theme.of(context).textTheme.titleMedium,
             ),
             const SizedBox(height: 8),
-            Text(
-              StrengthPlanning.expand(
-                s.effectiveFocus,
-              ).map(context.strength).join(' · '),
-            ),
+            Text(s.effectiveFocus.map(context.strength).join(' · ')),
             if (v != null)
               Text(
                 '${v.exercises.length} · ${context.strength('exercises')} · ~${(v.estimatedSeconds / 60).ceil()} min',
@@ -602,10 +709,15 @@ class _StrengthPlanWizardState extends State<StrengthPlanWizard> {
               ],
             ),
             PlanDayPicker(
+              available: _available.difference({
+                for (final other in _slots)
+                  if (s.id != other.id) other.weekday,
+              }),
               selected: {s.weekday},
               onChanged: (days) {
                 final newDay = days.difference({s.weekday}).firstOrNull;
-                if (newDay != null) {
+                if (newDay != null &&
+                    !_slots.any((slot) => slot.weekday == newDay)) {
                   _change(() {
                     _own = true;
                     _slots = [

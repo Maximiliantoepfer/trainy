@@ -9,6 +9,7 @@ import android.os.Build
 import android.provider.Settings
 import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.MethodChannel
 import org.json.JSONObject
 
 class MainActivity : FlutterFragmentActivity(), CardioHostApi {
@@ -17,11 +18,41 @@ class MainActivity : FlutterFragmentActivity(), CardioHostApi {
     private var permissionOutdoor = true
     private var requestedLocale = "en"
     private var preparing = false
+    private var preview: CardioSpeech? = null
     private val sampleCursor = CardioSampleJournal()
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         CardioHostApi.setUp(flutterEngine.dartExecutor.binaryMessenger, this)
         HealthHostApi.setUp(flutterEngine.dartExecutor.binaryMessenger, healthAdapter)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "trainy/cardio_preview")
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "speak" -> {
+                        stopPreview()
+                        val text = call.argument<String>("text").orEmpty()
+                        val locale = call.argument<String>("locale") ?: "en"
+                        if (text.isBlank() || CardioService.current != null) {
+                            result.success(false)
+                        } else {
+                            val player = CardioSpeech(this)
+                            preview = player
+                            player.prepare(locale) { ready ->
+                                result.success(ready && player.speak(text, interrupt = true))
+                            }
+                        }
+                    }
+                    "stop" -> { stopPreview(); result.success(true) }
+                    else -> result.notImplemented()
+                }
+            }
+    }
+    private fun stopPreview() {
+        preview?.close()
+        preview = null
+    }
+    override fun onStop() {
+        stopPreview()
+        super.onStop()
     }
     override fun capabilities() = JSONObject().put("available", true).put("indoorBackground", true).toString()
     override fun prepare(outdoor: Boolean, locale: String, callback: (Result<String>) -> Unit) {
@@ -52,22 +83,20 @@ class MainActivity : FlutterFragmentActivity(), CardioHostApi {
         }
     }
     private fun probeSpeech(callback: (Result<String>) -> Unit) {
-        var probe: android.speech.tts.TextToSpeech? = null
-        var done = false
-        fun complete(ready: Boolean) {
-            if (done) return
-            done = true; preparing = false; probe?.shutdown()
+        if (requestedLocale.isBlank()) {
+            preparing = false
+            callback(Result.success("ready"))
+            return
+        }
+        val probe = CardioSpeech(this)
+        probe.prepare(requestedLocale) { ready ->
+            preparing = false
+            probe.close()
             callback(Result.success(if (ready) "ready" else "ready_silent"))
         }
-        probe = android.speech.tts.TextToSpeech(this) { status ->
-            val language = java.util.Locale.forLanguageTag(requestedLocale).language
-            complete(status == android.speech.tts.TextToSpeech.SUCCESS && probe?.voices?.any {
-                !it.isNetworkConnectionRequired && it.locale.language == language && !it.features.contains("notInstalled")
-            } == true)
-        }
-        android.os.Handler(mainLooper).postDelayed({ complete(false) }, 5000)
     }
     override fun start(snapshotJson: String) {
+        stopPreview()
         val existing = CardioService.read(this)
         check(existing == null) { "unacknowledged_session" }
         val data = JSONObject(snapshotJson)

@@ -1,3 +1,4 @@
+import 'dart:convert';
 import '../models/strength_equipment.dart';
 import '../models/strength_plan.dart';
 import '../models/training_profile.dart';
@@ -24,6 +25,49 @@ class StrengthCandidate {
 }
 
 abstract final class StrengthPlanning {
+  /// Only include answers that influence generation, in stable order.
+  static String profileKey(
+    UserTrainingProfile user,
+    List<TrainingProfileRecord> places,
+  ) => jsonEncode([
+    user.strengthGoal,
+    user.strengthLevel,
+    user.strengthPreference,
+    for (final id in user.strengthPlaces)
+      [
+        id,
+        places.where((p) => p.id == id).firstOrNull?.equipmentCodes.toList()
+          ?..sort(),
+      ],
+  ]);
+
+  static bool canReuse(
+    StrengthPlanProposal proposal, {
+    required List<ProgramSlot> slots,
+    required UserTrainingProfile user,
+    required int minutes,
+  }) {
+    final ids = slots.map((s) => s.id).toSet();
+    final expected = user.strengthPlaces.toSet();
+    if (ids.isEmpty ||
+        expected.isEmpty ||
+        ids.length != proposal.workouts.length) {
+      return false;
+    }
+    for (final workout in proposal.workouts) {
+      if (!ids.remove(workout.slotId)) return false;
+      final places = workout.variants.map((v) => v.profileId).toSet();
+      if (places.length != expected.length ||
+          !places.containsAll(expected) ||
+          workout.variants.any(
+            (v) => v.budgetSeconds != null && v.budgetSeconds != minutes * 60,
+          )) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   static const muscles = [
     'chest',
     'shoulders',
@@ -66,6 +110,19 @@ abstract final class StrengthPlanning {
       6 => ['pushCore', 'pull', 'legs', 'pushCore', 'pull', 'legs'],
       _ => throw ArgumentError.value(count, 'count'),
     };
+  }
+
+  static List<String> splitLabels(
+    int count, {
+    String pair = 'mixedSplit',
+    String? secondPair,
+  }) {
+    if (count == 7) return List.filled(7, 'custom');
+    if (count != 4) return labels(count, pair: pair);
+    return [
+      ...labels(4, pair: pair).take(2),
+      ...labels(4, pair: secondPair ?? pair).take(2),
+    ];
   }
 
   static Set<String> focus(String label) =>
