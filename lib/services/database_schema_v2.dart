@@ -170,10 +170,12 @@ abstract final class DatabaseSchemaV2 {
       await db.update('user_settings', {'profile_setup_state': 'offer'});
     }
     if (oldVersion < 7) await CardioSchema.create(db);
-    if (oldVersion < 8) await TrainingProgramSchema.migrate(db);
-    if (oldVersion < 9) await TrainingProgramSchema.create(db);
-    if (oldVersion < 10) await TrainingProgramSchema.create(db);
-    if (oldVersion < 11) await TrainingProgramSchema.create(db);
+    if (oldVersion < 8) {
+      // Migration creates the current tables before populating them.
+      await TrainingProgramSchema.migrate(db);
+    } else if (oldVersion < 11) {
+      await TrainingProgramSchema.create(db);
+    }
     await _writeCurrentMetadata(db);
   }
 

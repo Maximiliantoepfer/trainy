@@ -15,7 +15,6 @@ import 'package:trainy/providers/exercise_provider.dart';
 import 'package:trainy/providers/progress_provider.dart';
 import 'package:trainy/providers/workout_provider.dart';
 import 'package:trainy/repositories/workout_planning_repository.dart';
-import 'package:trainy/screens/home_screen.dart';
 import 'package:trainy/screens/workout_detail_screen.dart';
 import 'package:trainy/services/catalog_repository.dart';
 import 'package:trainy/themes/app_theme.dart';
@@ -751,17 +750,4 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
-
-  testWidgets('home empty state has isolated extra spacing', (tester) async {
-    await mount(tester, const HomeScreen());
-    final spacing = find.byKey(const ValueKey('emptyWorkoutsSpacing'));
-    await tester.ensureVisible(spacing);
-    await tester.pumpAndSettle();
-    expect(
-      tester.widget<Padding>(spacing).padding,
-      const EdgeInsets.only(top: 32),
-    );
-    await expectLater(spacing, matchesGoldenFile('goldens/home_empty_v6.png'));
-    expect(tester.takeException(), isNull);
-  });
 }

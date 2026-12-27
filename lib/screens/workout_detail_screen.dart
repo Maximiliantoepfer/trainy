@@ -1030,7 +1030,6 @@ class _WorkoutDetailScreenState extends State<WorkoutDetailScreen> {
               allExercises: all,
               canonicalWorkoutSetupId: setup.id,
               canonicalProfileId: setup.profile?.id,
-              persistLegacyPlanSelections: false,
             ),
       ),
     );

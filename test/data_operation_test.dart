@@ -203,6 +203,35 @@ void main() {
     }
 
     test(
+      'legacy-only startup clears obsolete SQLite files and pauses backups',
+      () async {
+        final legacy = [
+          for (final suffix in ['', '-wal', '-shm', '-journal'])
+            File('${directory.path}${Platform.pathSeparator}trainy.db$suffix'),
+        ];
+        for (final file in legacy) {
+          await file.writeAsString('old');
+        }
+
+        final lifecycle = DataLifecycleCoordinator.instance;
+        expect(
+          (await lifecycle.ensureReady()).state,
+          DataStartupState.migrated,
+        );
+        for (final file in legacy) {
+          expect(await file.exists(), isFalse, reason: file.path);
+        }
+        expect(
+          (await SharedPreferences.getInstance()).getBool('cloud_sync_enabled'),
+          isFalse,
+        );
+        await AppDatabase.instance.assertIntegrity();
+        await AppDatabase.instance.close();
+        expect((await lifecycle.ensureReady()).state, DataStartupState.ready);
+      },
+    );
+
+    test(
       'reopening restores a missing marker but still detects invalid metadata',
       () async {
         final lifecycle = DataLifecycleCoordinator.instance;

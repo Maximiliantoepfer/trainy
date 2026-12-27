@@ -21,7 +21,6 @@ import '../l10n/strength_l10n.dart';
 import '../services/strength_progression.dart';
 import 'workout_success_screen.dart';
 import '../l10n/l10n.dart';
-import '../services/workout_plan_database.dart';
 import '../services/catalog_repository.dart';
 import '../repositories/training_profile_repository.dart';
 import '../widgets/workout_exercise_picker.dart';
@@ -34,11 +33,8 @@ class WorkoutRunScreen extends StatefulWidget {
   final Workout workout;
   final List<Exercise> exercises;
   final bool autoStart;
-  final int? workoutVariantId;
-  final int? profileId;
   final String? canonicalWorkoutSetupId;
   final String? canonicalProfileId;
-  final bool persistLegacyPlanSelections;
   final List<int?> workoutSlotIds;
   final Map<int, List<Exercise>> slotAlternatives;
   final Map<int, int> initialSlotSelections;
@@ -54,11 +50,8 @@ class WorkoutRunScreen extends StatefulWidget {
     required this.workout,
     required this.exercises,
     this.autoStart = false,
-    this.workoutVariantId,
-    this.profileId,
     this.canonicalWorkoutSetupId,
     this.canonicalProfileId,
-    this.persistLegacyPlanSelections = true,
     this.workoutSlotIds = const [],
     this.slotAlternatives = const {},
     this.initialSlotSelections = const {},
@@ -226,23 +219,6 @@ class _WorkoutRunScreenState extends State<WorkoutRunScreen> {
     for (final slot in _slotSelections.entries) {
       active.selectSlotExercise(slot.key, slot.value);
     }
-    final sessionId = active.sessionId;
-    if (sessionId != null && widget.persistLegacyPlanSelections) {
-      await WorkoutPlanDatabase.instance.selectSessionGroupVariant(
-        sessionId: sessionId,
-        workoutGroupId: group.workoutGroupId,
-        groupVariantId: groupVariantId,
-      );
-      for (final slotId in _workoutSlotIds.whereType<int>()) {
-        final exerciseId = _slotSelections[slotId];
-        if (exerciseId == null) continue;
-        await WorkoutPlanDatabase.instance.selectSessionSlotExercise(
-          sessionId: sessionId,
-          workoutSlotId: slotId,
-          exerciseId: exerciseId,
-        );
-      }
-    }
   }
 
   Future<void> _switchGroupVariant(
@@ -342,18 +318,6 @@ class _WorkoutRunScreenState extends State<WorkoutRunScreen> {
     for (final slot in _slotSelections.entries) {
       active.selectSlotExercise(slot.key, slot.value);
     }
-    final sessionId = active.sessionId;
-    if (sessionId != null && widget.persistLegacyPlanSelections) {
-      for (final slotId in _workoutSlotIds.whereType<int>()) {
-        final exerciseId = _slotSelections[slotId];
-        if (exerciseId == null) continue;
-        await WorkoutPlanDatabase.instance.selectSessionSlotExercise(
-          sessionId: sessionId,
-          workoutSlotId: slotId,
-          exerciseId: exerciseId,
-        );
-      }
-    }
   }
 
   Future<void> _start() async {
@@ -372,11 +336,6 @@ class _WorkoutRunScreenState extends State<WorkoutRunScreen> {
               catalogId: exercise.catalogId,
             ),
         ];
-        final selectedProfile =
-            widget.canonicalProfileId ??
-            (widget.profileId != null
-                ? 'legacy-profile:${widget.profileId}'
-                : null);
         final startTime = DateTime.now();
         final persisted = await ActivityRepository().startWorkoutActivity(
           startedAt: startTime,
@@ -388,24 +347,12 @@ class _WorkoutRunScreenState extends State<WorkoutRunScreen> {
           nameSnapshot: widget.workout.name,
           activityType: _activityTypeForGoals(goals),
           tags: goals,
-          profileId: selectedProfile,
+          profileId: widget.canonicalProfileId,
           items: itemSnapshots,
           groups: _sessionPlanGroups,
           selectionSnapshot: _selectionSnapshot,
         );
         stagedActivitySessionId = persisted.sessionId;
-        final session =
-            widget.persistLegacyPlanSelections
-                ? await WorkoutPlanDatabase.instance.createSession(
-                  workoutId: widget.workout.id,
-                  executedExerciseIds:
-                      _exercises.map((exercise) => exercise.id).toList(),
-                  workoutVariantId: widget.workoutVariantId,
-                  profileId: widget.profileId,
-                  groupSelections: _groupSelections,
-                  slotSelections: _slotSelections,
-                )
-                : null;
         if (!mounted) {
           await ActivityRepository().discardSession(persisted.sessionId);
           return;
@@ -413,9 +360,6 @@ class _WorkoutRunScreenState extends State<WorkoutRunScreen> {
         active.start(
           workout: widget.workout,
           exercises: _exercises,
-          sessionId: session?.id,
-          workoutVariantId: widget.workoutVariantId,
-          profileId: widget.profileId,
           groupSelections: _groupSelections,
           slotSelections: _slotSelections,
           sessionPlanGroups: _sessionPlanGroups,
@@ -424,12 +368,9 @@ class _WorkoutRunScreenState extends State<WorkoutRunScreen> {
           activitySessionId: persisted.sessionId,
           startedAt: startTime,
           activityItemIds: persisted.activityItemIds,
-          canonicalProfileId: selectedProfile,
+          canonicalProfileId: widget.canonicalProfileId,
           canonicalSetupId: widget.canonicalWorkoutSetupId,
         );
-        // Keep the legacy session key for an interrupted workout even if
-        // the user never edits a group or swaps an exercise.
-        if (session != null) active.persistPlan();
         stagedActivitySessionId = null;
       } else {
         active.updateExercises(_exercises);
@@ -860,8 +801,6 @@ class _WorkoutRunScreenState extends State<WorkoutRunScreen> {
   }
 
   Map<String, Object?> get _selectionSnapshot => {
-    if (widget.workoutVariantId != null)
-      'legacyVariantId': widget.workoutVariantId,
     'exercises': _exercises.map((e) => e.id).toList(),
     'groups': {for (final e in _groupSelections.entries) '${e.key}': e.value},
     'slots': {for (final e in _slotSelections.entries) '${e.key}': e.value},

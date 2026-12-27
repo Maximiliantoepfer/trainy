@@ -4,9 +4,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import 'package:trainy/repositories/activity_repository.dart';
-import 'package:trainy/repositories/exercise_repository.dart';
-import 'package:trainy/repositories/training_plan_repository.dart';
-import 'package:trainy/repositories/workout_repository.dart';
 import 'package:trainy/repositories/workout_planning_repository.dart';
 import 'package:trainy/providers/active_workout_provider.dart';
 import 'package:trainy/models/workout.dart';
@@ -32,6 +29,17 @@ void main() {
   });
 
   tearDown(() => database.close());
+
+  Future<void> addExercise(String id, {String mode = 'strength'}) async {
+    await database.insert('exercise_items', {
+      'id': id,
+      'source_type': 'custom',
+      'custom_name': id,
+      'tracking_mode': mode,
+      'created_at_utc': 1,
+      'updated_at_utc': 1,
+    });
+  }
 
   test('enables foreign keys and creates an internally valid schema', () async {
     final foreignKeys = await database.rawQuery('PRAGMA foreign_keys');
@@ -130,20 +138,19 @@ void main() {
   });
 
   test('requires domain-first tags and limits exercises to two tags', () async {
-    final repository = ExerciseRepository(
-      databaseService: DatabaseService(database: database),
+    const id = 'tempo';
+    await addExercise(id, mode: 'cardio');
+    Future<int> addTag(String code, int position) => database.insert(
+      'exercise_tags',
+      {'exercise_id': id, 'tag_code': code, 'position': position},
     );
-    final id = await repository.createCustomExercise(
-      name: 'Tempolauf',
-      tags: const ['cardio', 'endurance'],
-      metrics: const [
-        ExerciseMetricConfiguration(
-          metricCode: 'duration',
-          unitCode: 'second',
-          inputLevel: 'exercise',
-        ),
-      ],
-    );
+
+    final rejected = throwsA(isA<DatabaseException>());
+    await expectLater(addTag('endurance', 0), rejected);
+    await expectLater(addTag('endurance', 1), rejected);
+    await addTag('cardio', 0);
+    await addTag('endurance', 1);
+    await expectLater(addTag('strength', 2), rejected);
     final tags = await database.query(
       'exercise_tags',
       where: 'exercise_id = ?',
@@ -152,22 +159,16 @@ void main() {
     );
     expect(tags.map((row) => row['tag_code']), ['cardio', 'endurance']);
 
-    expect(
-      () => repository.createCustomExercise(
-        name: 'Invalid',
-        tags: const ['endurance'],
-        metrics: const [],
-      ),
-      throwsArgumentError,
-    );
-    expect(
-      () => repository.createCustomExercise(
-        name: 'Too many',
-        tags: const ['strength', 'cardio', 'endurance'],
-        metrics: const [],
-      ),
-      throwsArgumentError,
-    );
+    await database.insert('exercise_metric_configs', {
+      'id': 'tempo-duration',
+      'exercise_id': id,
+      'metric_code': 'duration',
+      'unit_code': 'second',
+      'input_level': 'exercise',
+    });
+    await database.delete('exercise_items', where: 'id = ?', whereArgs: [id]);
+    expect(await database.query('exercise_tags'), isEmpty);
+    expect(await database.query('exercise_metric_configs'), isEmpty);
   });
 
   test('applies set-null, restrict and cascade ownership rules', () async {
@@ -180,14 +181,8 @@ void main() {
     const planId = '00000000-0000-4000-8000-000000000007';
     const planWorkoutId = '00000000-0000-4000-8000-000000000008';
     const now = 1;
-    final exercises = ExerciseRepository(
-      databaseService: DatabaseService(database: database),
-    );
-    final exerciseId = await exercises.createCustomExercise(
-      name: 'Protected exercise',
-      tags: const ['strength'],
-      metrics: const [],
-    );
+    const exerciseId = 'protected';
+    await addExercise(exerciseId);
     await database.insert('training_profiles_v2', {
       'id': profileId,
       'name': 'Studio',
@@ -200,6 +195,14 @@ void main() {
       'created_at_utc': now,
       'updated_at_utc': now,
     });
+    const workoutTags = ['cardio', 'endurance'];
+    for (final (position, tag) in workoutTags.indexed) {
+      await database.insert('workout_tags', {
+        'workout_id': workoutId,
+        'tag_code': tag,
+        'position': position,
+      });
+    }
     await database.insert('workout_variants_v2', {
       'id': variantId,
       'workout_id': workoutId,
@@ -255,14 +258,18 @@ void main() {
       'training_plan_id': planId,
       'workout_id': workoutId,
       'week_number': 1,
+      'weekday': 2,
     });
     await database.delete(
       'training_plans',
       where: 'id = ?',
       whereArgs: [planId],
     );
+    expect(await database.query('training_plans'), isEmpty);
     expect(await database.query('training_plan_workouts'), isEmpty);
-    expect(await database.query('workout_templates'), hasLength(1));
+    expect((await database.query('workout_templates')).single['id'], workoutId);
+    final tags = await database.query('workout_tags', orderBy: 'position');
+    expect(tags.map((row) => row['tag_code']), workoutTags);
 
     await database.delete(
       'workout_templates',
@@ -270,58 +277,42 @@ void main() {
       whereArgs: [workoutId],
     );
     expect(await database.query('workout_variants_v2'), isEmpty);
+    expect(await database.query('workout_tags'), isEmpty);
     expect(await database.query('workout_groups_v2'), isEmpty);
     expect(await database.query('workout_slots_v2'), isEmpty);
     expect(await database.query('exercise_items'), hasLength(1));
   });
 
-  test('training plans never own or delete reusable workouts', () async {
-    final service = DatabaseService(database: database);
-    final workouts = WorkoutRepository(databaseService: service);
-    final plans = TrainingPlanRepository(databaseService: service);
-    final workoutId = await workouts.createWorkout(
-      name: '5 km run',
-      tags: const ['cardio', 'endurance'],
-    );
-    final planId = await plans.createPlan(name: 'First 10 km');
-    await plans.addWorkout(
-      planId: planId,
-      workoutId: workoutId,
-      weekNumber: 1,
-      weekday: 2,
-    );
-    await plans.deletePlan(planId);
-
-    expect(await database.query('training_plans'), isEmpty);
-    expect(await database.query('training_plan_workouts'), isEmpty);
-    expect(await database.query('workout_templates'), hasLength(1));
-    expect(
-      (await database.query('workout_tags')).map((row) => row['tag_code']),
-      ['cardio', 'endurance'],
-    );
-  });
-
   test(
     'rejects redirect cycles and supports undo without rewriting history',
     () async {
-      final repository = ExerciseRepository(
-        databaseService: DatabaseService(database: database),
-      );
-      Future<String> create(String name) => repository.createCustomExercise(
-        name: name,
-        tags: const ['strength'],
-        metrics: const [],
-      );
-      final first = await create('First');
-      final second = await create('Second');
-      final redirect = await repository.mergeExercises(first, second);
-      expect(await repository.resolveActiveExerciseId(first), second);
+      await addExercise('first');
+      await addExercise('second');
+      Future<int> redirect(String from, String to) =>
+          database.insert('exercise_redirects_v2', {
+            'id': '$from-$to',
+            'source_exercise_id': from,
+            'target_exercise_id': to,
+            'created_at_utc': 1,
+          });
+      await redirect('first', 'second');
       await expectLater(
-        repository.mergeExercises(second, first),
+        redirect('second', 'first'),
         throwsA(isA<DatabaseException>()),
       );
-      await repository.undoMerge(redirect);
-      expect(await repository.resolveActiveExerciseId(first), first);
+      await database.update(
+        'exercise_redirects_v2',
+        {'undone_at_utc': 2},
+        where: 'id = ?',
+        whereArgs: ['first-second'],
+      );
+      await redirect('second', 'first');
+      final redirects = await database.query('exercise_redirects_v2');
+      expect(redirects, hasLength(2));
+      final active = redirects.singleWhere(
+        (row) => row['undone_at_utc'] == null,
+      );
+      expect(active['target_exercise_id'], 'first');
     },
   );
 

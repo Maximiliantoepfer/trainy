@@ -41,7 +41,6 @@ class ActiveWorkoutBanner extends StatelessWidget {
                       allExercises: active.planExercisePool,
                       canonicalProfileId: active.canonicalProfileId,
                       canonicalWorkoutSetupId: active.canonicalSetupId,
-                      persistLegacyPlanSelections: false,
                     ),
               ),
             );

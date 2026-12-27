@@ -41,7 +41,7 @@ class DataLifecycleCoordinator {
 
   static const _epochPreferenceKey = 'training_data_epoch';
   static const accountDeletionPendingKey = 'account_deletion_pending';
-  static const _legacyDatabaseNames = <String>['trainy.db'];
+  static const _legacyDatabaseName = 'trainy.db';
   static const _temporaryDirectoryNames = <String>[
     'trainy_imports',
     'trainy_restore',
@@ -52,23 +52,28 @@ class DataLifecycleCoordinator {
     final preferences = await SharedPreferences.getInstance();
     final databaseFile = File(await AppDatabase.instance.databasePath);
     if (!await databaseFile.exists()) {
-      final legacyExisted = await _legacyDatabaseExists();
-      if (legacyExisted) await _deleteLegacyDatabases();
       try {
+        final legacy = File(
+          path.join(databaseFile.parent.path, _legacyDatabaseName),
+        );
+        final legacyExisted = await legacy.exists();
+        if (legacyExisted) {
+          await AppDatabase.instance.close();
+          await preferences.setBool(
+            SettingsDatabase.syncEnabledPreferenceKey,
+            false,
+          );
+          await _deleteDatabaseFiles(legacy.path);
+        }
         final db = await AppDatabase.instance.database;
         await AppDatabase.instance.assertIntegrity(database: db);
         await preferences.setInt(
           _epochPreferenceKey,
           DatabaseSchemaV2.dataEpoch,
         );
-        if (legacyExisted) {
-          await preferences.setBool(
-            SettingsDatabase.syncEnabledPreferenceKey,
-            false,
-          );
-          return const DataStartupResult.migrated();
-        }
-        return const DataStartupResult.ready();
+        return legacyExisted
+            ? const DataStartupResult.migrated()
+            : const DataStartupResult.ready();
       } catch (error) {
         await AppDatabase.instance.close();
         return DataStartupResult.needsRecovery(error);
@@ -95,7 +100,7 @@ class DataLifecycleCoordinator {
         return DataStartupResult.needsRecovery(error);
       }
       // A genuine older epoch is the only automatic destructive transition.
-      await _deleteTrainingFiles(includeV2: true);
+      await _deleteTrainingFiles();
       await preferences.setBool(
         SettingsDatabase.syncEnabledPreferenceKey,
         false,
@@ -117,9 +122,6 @@ class DataLifecycleCoordinator {
       return DataStartupResult.needsRecovery(error);
     }
   }
-
-  @Deprecated('Use ensureReady() and handle the recovery state.')
-  Future<DataStartupResult> applyDataEpoch() => ensureReady();
 
   Future<DataStartupResult> retryRecovery() => ensureReady();
 
@@ -218,7 +220,7 @@ class DataLifecycleCoordinator {
     final preferences = await SharedPreferences.getInstance();
     await preferences.remove(_epochPreferenceKey);
     await preferences.setBool(SettingsDatabase.syncEnabledPreferenceKey, false);
-    await _deleteTrainingFiles(includeV2: true, purgeCopies: !preserveRecovery);
+    await _deleteTrainingFiles(purgeCopies: !preserveRecovery);
     final db = await AppDatabase.instance.database;
     await AppDatabase.instance.assertIntegrity(database: db);
     await preferences.setInt(_epochPreferenceKey, DatabaseSchemaV2.dataEpoch);
@@ -291,7 +293,7 @@ class DataLifecycleCoordinator {
   Future<void> deleteAllLocalData() => DataOperation.instance.mutateLocal(
     () async {
       final preferences = await SharedPreferences.getInstance();
-      await _deleteTrainingFiles(includeV2: true, purgeCopies: true);
+      await _deleteTrainingFiles(purgeCopies: true);
       final db = await AppDatabase.instance.database;
       await AppDatabase.instance.assertIntegrity(database: db);
       // Preserve the retry journal until local recreation has succeeded.
@@ -300,24 +302,11 @@ class DataLifecycleCoordinator {
     },
   );
 
-  Future<bool> _legacyDatabaseExists() async {
-    final databaseDirectory = await getDatabasesPath();
-    for (final name in _legacyDatabaseNames) {
-      if (await File(path.join(databaseDirectory, name)).exists()) return true;
-    }
-    return false;
-  }
-
-  Future<void> _deleteLegacyDatabases() async {
-    await AppDatabase.instance.close();
-    final databaseDirectory = await getDatabasesPath();
-    for (final name in _legacyDatabaseNames) {
-      final filePath = path.join(databaseDirectory, name);
-      await deleteDatabase(filePath);
-      for (final suffix in const ['-wal', '-shm', '-journal']) {
-        final companion = File('$filePath$suffix');
-        if (await companion.exists()) await companion.delete();
-      }
+  Future<void> _deleteDatabaseFiles(String filePath) async {
+    await deleteDatabase(filePath);
+    for (final suffix in const ['-wal', '-shm', '-journal']) {
+      final companion = File('$filePath$suffix');
+      if (await companion.exists()) await companion.delete();
     }
   }
 
@@ -364,27 +353,13 @@ class DataLifecycleCoordinator {
     }
   }
 
-  Future<void> _deleteTrainingFiles({
-    required bool includeV2,
-    bool purgeCopies = false,
-  }) async {
-    if (includeV2) {
-      await DataOperation.step('native-stop', CardioNativeLifecycle.discard);
-    }
+  Future<void> _deleteTrainingFiles({bool purgeCopies = false}) async {
+    await DataOperation.step('native-stop', CardioNativeLifecycle.discard);
     await DataOperation.step('database-close', AppDatabase.instance.close);
     final databaseDirectory = await getDatabasesPath();
     if (purgeCopies) await _purgeCopies(databaseDirectory);
-    final names = <String>{
-      ..._legacyDatabaseNames,
-      if (includeV2) AppDatabase.databaseName,
-    };
-    for (final name in names) {
-      final filePath = path.join(databaseDirectory, name);
-      await deleteDatabase(filePath);
-      for (final suffix in const ['-wal', '-shm', '-journal']) {
-        final companion = File('$filePath$suffix');
-        if (await companion.exists()) await companion.delete();
-      }
+    for (final name in const [_legacyDatabaseName, AppDatabase.databaseName]) {
+      await _deleteDatabaseFiles(path.join(databaseDirectory, name));
     }
 
     await ExerciseImageService.instance.deleteAllImages();

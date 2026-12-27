@@ -1,6 +1,6 @@
 # Trainy – Fitness & Workout Tracker
 
-Eine native Flutter-App für Android und iOS zum Erstellen, Durchführen und Auswerten von Kraft- und Fitnessworkouts. Offline-first, mit optionalem Cloud-Backup über Firebase.
+Eine native Flutter-App für Android und iOS zum Erstellen, Durchführen und Auswerten von Krafttraining und Läufen. Offline-first, mit optionalem Cloud-Backup über Firebase.
 
 ---
 
@@ -9,7 +9,7 @@ Eine native Flutter-App für Android und iOS zum Erstellen, Durchführen und Aus
 - **Workout-Management** – Workouts erstellen, Übungen per Drag & Drop sortieren
 - **Direkte Einrichtung** – kompakter Drei-Schritt-Assistent mit Profilerstellung und eigenen Übungen direkt aus der Auswahl
 - **Live-Session** – Timer und lokales Set-by-Set-Autosave mit Wiederherstellung nach einem Prozessabbruch
-- **Übungsbibliothek** – 883 mitgelieferte Offline-Übungen, eigene Übungen, gemeinsame Suche und Ziel-/Profil-/Quellenfilter
+- **Übungsbibliothek** – 904 mitgelieferte Offline-Übungen, eigene Übungen, gemeinsame Suche und Ziel-/Profil-/Quellenfilter
 - **Fortschritts-Auswertung** – Charts, Wochenziel, Trainingskalender, Session-Details
 - **Cloud-Backup** – Google Sign-In → geprüftes v2-ZIP in Firebase Storage
 - **Individuelles Theme** – Light/Dark/System + freie Akzentfarbenauswahl
@@ -25,15 +25,15 @@ Eine native Flutter-App für Android und iOS zum Erstellen, Durchführen und Aus
 | State Management | Provider 6 (ChangeNotifier) |
 | Lokale Datenbank | SQLite via sqflite |
 | Cloud | Firebase Auth + Firebase Storage |
-| Charts | fl_chart + Custom Painter |
-| Sonstiges | shared_preferences, flutter_colorpicker, flutter_speed_dial, intl |
+| Charts | Flutter CustomPainter |
+| Sonstiges | shared_preferences, flutter_colorpicker, intl |
 
 ---
 
 ## Architektur
 
 Die App stellt auf einen vierschichtigen Aufbau um. Neue Epoch-2-Funktionen
-verwenden Repositories; bestehende Oberflächen laufen bis zu ihrer fachlichen
+verwenden Repositories. Bestehende Oberflächen laufen bis zu ihrer fachlichen
 Umstellung über eine klar markierte Kompatibilitätsfassade in derselben
 `trainy_v2.db`:
 
@@ -51,7 +51,7 @@ Umstellung über eine klar markierte Kompatibilitätsfassade in derselben
 ┌──────────────▼──────────────────────┐
 │       Repository-/Service-Schicht   │  ← Transaktionen & Persistence
 │ Exercise · Workout · Activity       │
-│ TrainingPlan · Database · Backup   │
+│ TrainingProgram · Database · Backup │
 └──────────────┬──────────────────────┘
                │
 ┌──────────────▼──────────────────────┐
@@ -96,15 +96,19 @@ lib/
 │   └── locale_provider.dart               # Sprachauswahl (SharedPreferences)
 │
 ├── repositories/                           # Fachliche Transaktionen auf Datenepoch 2
-│   ├── exercise_repository.dart            # Katalogmaterialisierung, Tags, Merge/Undo
-│   ├── workout_repository.dart             # Dauerhafte Workout-Vorlagen und Varianten
-│   ├── training_plan_repository.dart       # Unabhängige Plan-/Workout-Zuordnung
+│   ├── training_profile_repository.dart    # Trainingsorte und Ausrüstung
+│   ├── workout_planning_repository.dart    # Workout-Vorlagen, Varianten und Übungen
+│   ├── training_program_repository.dart    # Aktiver Plan, Entwürfe und Termine
+│   ├── cardio_repository.dart              # Läufe, Aufzeichnungen und Laufprofil
 │   └── activity_repository.dart            # Sessions, Efforts und typisierte Messwerte
 │
 ├── screens/
-│   ├── home_screen.dart                    # Dashboard: Workout-Liste, Wochenübersicht
+│   ├── plan_home_screen.dart               # Heute und Wochenübersicht
+│   ├── training_plan_screen.dart           # Trainingskalender
+│   ├── training_plan_setup_screen.dart     # Plan erstellen und anpassen
+│   ├── training_library_screen.dart        # Workouts und Übungen
 │   ├── exercise_screen.dart                # Übungsbibliothek mit Suche
-│   ├── workout_screen.dart                 # Workout-Editor, Übungen zuordnen/sortieren
+│   ├── workout_detail_screen.dart          # Workout-Details und Editor
 │   ├── workout_run_screen.dart             # Live-Session: Timer, Set-Eingabe
 │   ├── workout_entry_detail_screen.dart    # Session-Detailansicht
 │   ├── progress_screen.dart                # Fortschritts-Übersicht & Charts
@@ -113,11 +117,11 @@ lib/
 ├── widgets/
 │   ├── onboarding_gate.dart                # Onboarding-Flow / Auth-Gate
 │   ├── active_workout_banner.dart          # Schwebender Banner für laufende Session
-│   ├── workout_card.dart                   # Workout-Listenelement
+│   ├── week_activity_card.dart             # Wochenübersicht
 │   ├── trainings_calendar.dart             # Kalenderansicht
 │   ├── weekly_activity_chart.dart          # Wöchentlicher Aktivitäts-Balkendiagramm
 │   ├── filtered_exercise_progress_chart.dart # Übungs-Fortschritts-Liniendiagramm (Custom Painter)
-│   └── app_title.dart                      # App-Titel-Widget
+│   └── page_heading.dart                   # Seitentitel und Info
 │
 ├── services/
 │   ├── app_database.dart                   # Verbindung, FK- und Integritätsprüfung
@@ -144,9 +148,11 @@ lib/
 
 ## Datenbank-Schema (Datenepoch 2)
 
-Der Workout-Editor v5 verwendet Schema 5 ohne Datenreset. Details zu gemeinsamer
-Gruppenreihenfolge, lokaler Session-Wiederaufnahme und kompatiblen Schema-4-
-Backups stehen in [Workout-Editor v5](docs/workout-editor-v5.md).
+SQLite verwendet Schema 11 innerhalb der Datenepoche 2. Die Schemaversion
+steht in [DatabaseSchemaV2](lib/services/database_schema_v2.dart). Der
+[Backup-Service](lib/services/local_backup_service.dart) prüft beim Import
+zusätzlich die zugehörige Revision. ZIP-Format, Datenepoche und SQLite-Schema
+werden unabhängig voneinander versioniert.
 
 ### Tabellen
 
@@ -156,7 +162,7 @@ Backups stehen in [Workout-Editor v5](docs/workout-editor-v5.md).
 | Übungen | `exercise_items`, `exercise_tags`, `exercise_metric_configs`, `exercise_images_v2` | Katalogreferenzen, eigene Inhalte und frei kombinierbare Metriken |
 | Profile | `training_profiles_v2`, `training_profile_equipment` | Normalisierte verfügbare Ausstattung |
 | Workouts | `workout_templates`, `workout_variants_v2`, `workout_groups_v2`, `workout_slots_v2` | Dauerhafte Vorlagen und Profil-/Variantenlogik |
-| Pläne | `training_plans`, `training_plan_workouts` | Plan-Zuordnung ohne Besitz der Workout-Vorlage |
+| Pläne | `training_plans`, `training_programs`, `active_training_plan`, `setup_drafts` | Trainingsprogramme, aktiver Plan und Entwürfe |
 | Aktivitäten | `activity_sessions`, `activity_items`, `activity_efforts`, `activity_metric_values` | Unveränderliche Ausführungssnapshots und typisierte Messwerte |
 | Integration | `health_record_links` | Stabile Verweise für spätere Health-Connect-/HealthKit-Synchronisierung |
 | Deduplizierung | `duplicate_suggestions_v2`, `exercise_redirects_v2` | Persistente Vorschläge und reversible Weiterleitungen |
@@ -176,10 +182,10 @@ nicht automatisch gelöscht: Trainy zeigt einen Recovery-Zustand mit Retry,
 Rohdatenexport und einem separat bestätigten lokalen Reset.
 
 `PRAGMA foreign_keys = ON` wird für jede Verbindung in `onConfigure` gesetzt.
-Das kanonische Schema steht in `lib/services/database_schema_v2.dart`. Einige
-leere Kompatibilitätstabellen halten die vorhandenen Screens während der
-schrittweisen Repository-Umstellung funktionsfähig und werden entfernt, sobald
-kein Screen mehr auf die alten Integer-DAOs zugreift.
+Die App nutzt neben UUIDs weiterhin lokale Integer-IDs für Übungen und
+Trainingsverlauf. Ältere Tabellen bleiben für Fremdschlüssel, Datenübernahmen
+und die Wiederherstellung bestehender ZIPs erhalten. Neue Trainingspläne und
+Workouts nutzen die Repositories für Programme und Workout-Planung.
 
 ---
 
@@ -225,24 +231,23 @@ Die App nutzt Material 3 mit bewussten Abweichungen für mehr Kontrolle über di
 ## Navigation
 
 ```
-Bottom Navigation (4 Tabs, PageView-basiert)
-├── Tab 1: Home       – Workouts & Wochenübersicht
-├── Tab 2: Übungen    – Exercise-Bibliothek
-├── Tab 3: Fortschritt – Charts & Analytics
-└── Tab 4: Einstellungen – Theme, Cloud-Sync
+MainNavigation (PageView)
+├── Heute         – Wochenübersicht, Training starten, Profil öffnen
+├── Plan          – Kalender und Planbearbeitung
+├── Training      – Workouts und Übungsbibliothek
+└── Fortschritt   – Verlauf und Auswertungen
 ```
 
-- **PageView** mit `BouncingScrollPhysics` für natürliches Scrollverhalten
-- **Seitenübergang:** 280ms, `easeOutCubic`-Kurve
-- **Kein pushNamed-Routing** für Haupttabs – direkte PageView-Steuerung
+Benachbarte Tabs wechseln in 240 ms mit `easeOutCubic`. Bei deaktivierten
+Animationen oder größeren Sprüngen wechselt die Ansicht sofort.
 
 ---
 
 ## Workout-Session Flow
 
 ```
-HomeScreen
-  └─► WorkoutScreen (Workout auswählen / bearbeiten)
+PlanHomeScreen / TrainingLibraryScreen
+  └─► WorkoutDetailScreen (Workout auswählen / bearbeiten)
         └─► WorkoutRunScreen (Live-Session starten)
               │
               ├─ ActivityRepository.startSession()
@@ -270,11 +275,10 @@ diese lokale Speicherung nicht.
 
 - Quelle: Free Exercise DB, fest auf Commit
   `a859101d633a01c4a1a920d6a8ce41dabba0705f` gepinnt (Unlicense)
-- Inhalt: 876 Free-DB-Einträge plus sieben kuratierte Trainy-Einträge. Kraft,
+- Inhalt: 876 Free-DB-Einträge plus 28 kuratierte Trainy-Einträge. Kraft,
   Cardio, Ausdauer und Mobilität erscheinen in einer gemeinsamen Bibliothek.
-- Medien: ausschließlich projekt-eigene oder im Medienmanifest einzeln als
-  CC0/CC-BY belegte lokale Covers. Die ungeklärten Free-DB-Fotos werden nicht
-  in die App gepackt; es gibt keinen Download zur Laufzeit.
+- Medien: Elf eigene Kategorienbilder liegen in `assets/catalog/covers/`.
+  Die App lädt keine Bilder zur Laufzeit aus der Free Exercise DB.
 - Sprache: englische Originaltexte sind vollständig. Der Release-Import
   erzeugt den vollständigen deutschen Katalog über DeepL mit versioniertem
   Fitnessglossar, Quell-Hash-Cache und struktureller Validierung.
@@ -292,13 +296,13 @@ Der DeepL-Schlüssel bleibt ausschließlich in der lokalen Umgebung:
 
 ```powershell
 $env:DEEPL_AUTH_KEY = '<lokaler Schlüssel>'
-dart run tool/apply_catalog_release.dart
 dart run tool/translate_catalog_de.dart
+dart run tool/apply_catalog_release.dart
 ```
 
 Das Tool prüft das Zeichenkontingent vor der ersten Übersetzung, cached nach
 Quell-Hash und ersetzt `catalog_de.json` samt Manifest erst nach vollständiger
-Validierung. `tool/apply_catalog_release.dart` wendet zuvor Essentials,
+Validierung. `tool/apply_catalog_release.dart` wendet anschließend Essentials,
 Bewegungsfamilien und das lizenzsichere Medienmanifest reproduzierbar an.
 
 ---
@@ -327,8 +331,10 @@ Cloud-Status angezeigt.
 
 ### Restore-Verhalten
 
-Backups enthalten Manifest, Datenepoch, Schema-/Katalogversion, Tabellen,
-persönliche Bilder und Prüfsummen. Vor einem Restore werden Pfade,
+Neue Sicherungen verwenden ZIP-Format 3. Sie enthalten Manifest, Datenepoche,
+Schema- und Katalogversion, befüllte Tabellen, persönliche Bilder und Prüfsummen.
+Sensordaten werden nur nach Einwilligung in `sensors.ndjson` geschrieben.
+Ältere ZIPs im Format 2 bleiben lesbar. Vor einem Restore werden Pfade,
 Größenlimits, Checksummen und Fremdschlüssel in einer temporären Datenbank
 geprüft. Erst dann ersetzt das Backup die lokale Datenbank als Ganzes. Ein
 zeilenweises Zusammenführen sowie v1-/JSON-Backups werden bewusst nicht mehr
@@ -367,7 +373,7 @@ unterstützt.
 - **Sprache:** Deutsch und Englisch über lokale ARB-Dateien und Flutter `gen-l10n`; die Auswahl kann dem System folgen
 - **IDs:** Kanonische v2-Entitäten verwenden UUID v4; die alte UI-Fassade bleibt nur während der Umstellung Integer-basiert
 - **Tests:** Unit- und Widget-Tests für Lokalisierung, Katalog-/Zielregeln, Icons und kritische Modal-Flows
-- **Keine CI/CD:** Kein automatisierter Build-Prozess
+- [GitHub Actions](.github/workflows/trainy.yml) prüft Flutter, Golden-Tests und den isolierten Android-Build.
 
 ---
 
@@ -463,10 +469,11 @@ prüfen. Ein erfolgreicher lokaler Regeltest bestätigt keine Produktionsfreigab
 Die aktuelle App liest und schreibt ZIP-Backups unter
 `users/{uid}/backups/v2/`. Die Regeln erlauben dem angemeldeten Besitzer
 `latest.zip` und numerisch benannte Versionen unter 100 MiB mit dem
-Inhaltstyp `application/zip`. Ältere Clients verwenden `users/{uid}/backup/`.
-Dieser Zugriff bleibt erhalten. Der aktuelle Import liest keine alten JSON-Dateien.
-„Nur Cloud-Backups löschen“ umfasst beide Pfade. Dazu muss der Besitzer auch
-`users/{uid}`, `users/{uid}/backups` und `users/{uid}/backups/v2` auflisten können.
+Inhaltstyp `application/zip`. Der frühere Pfad `users/{uid}/backup/` ist
+geschlossen. Alte Clients können dort keine JSON-Sicherungen mehr ablegen,
+lesen oder löschen. Für „Nur Cloud-Backups löschen“ darf der Besitzer die
+drei Ordner `users/{uid}`, `users/{uid}/backups` und `users/{uid}/backups/v2`
+auflisten. Die App prüft nach dem Löschen, ob weitere Daten vorhanden sind.
 
 Vor der Veröffentlichung die Regeln aus dem Repository mit Firebase CLI,
 Java und Node.js im lokalen Auth- und Storage-Emulator prüfen. Das Skript

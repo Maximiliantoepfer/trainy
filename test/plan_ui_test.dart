@@ -33,7 +33,6 @@ import 'package:trainy/screens/plan_home_screen.dart';
 import 'package:trainy/screens/training_plan_setup_screen.dart';
 import 'package:trainy/screens/training_plan_screen.dart';
 import 'package:trainy/screens/welcome_setup_screen.dart';
-import 'package:trainy/widgets/appearance_picker.dart';
 import 'package:trainy/widgets/language_preference_picker.dart';
 import 'package:trainy/widgets/plan_controls.dart';
 import 'package:trainy/providers/training_profile_provider.dart';
@@ -88,6 +87,22 @@ class EmptyEquipment extends TrainingProfileRepository {
   Future<String?> selectedProfileId() async => null;
   @override
   Future<ProfileSetupState> setupState() async => ProfileSetupState.required;
+}
+
+class _RetryEquipment extends EmptyEquipment {
+  final attempts = <List<String>>[];
+  @override
+  Future<void> completeSetup({
+    required List<TrainingProfileRecord> profiles,
+    required String preferredProfileId,
+  }) async {
+    attempts.add(profiles.map((place) => place.id).toList());
+    if (attempts.length == 1) throw StateError('Storage unavailable');
+    await super.completeSetup(
+      profiles: profiles,
+      preferredProfileId: preferredProfileId,
+    );
+  }
 }
 
 class MemoryPrograms extends TrainingProgramRepository {
@@ -969,25 +984,6 @@ void main() {
       },
     );
   }
-  testWidgets('appearance fits small display and large German text', (
-    tester,
-  ) async {
-    await mount(
-      tester,
-      Scaffold(
-        body: ListView(
-          padding: const EdgeInsets.all(20),
-          children: const [AppearancePicker()],
-        ),
-      ),
-      width: 320,
-      scale: 1.8,
-    );
-    expect(tester.takeException(), isNull);
-    await tester.tap(find.text('Dunkel'));
-    await tester.pumpAndSettle();
-    expect(appearance.themeMode, ThemeMode.dark);
-  });
   Widget cloudScope(_PendingCloud cloud, Widget child) => MultiProvider(
     providers: [
       ChangeNotifierProvider<CloudSyncProvider>(create: (_) => cloud),
@@ -995,6 +991,32 @@ void main() {
     ],
     child: child,
   );
+
+  testWidgets('appearance fits small display and large German text', (
+    tester,
+  ) async {
+    await mount(
+      tester,
+      cloudScope(_PendingCloud(), const SettingsScreen()),
+      width: 320,
+      scale: 1.8,
+    );
+    await tester.scrollUntilVisible(
+      find.text('Dunkel').hitTestable(),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
+    final mode = find.byType(SegmentedButton<ThemeMode>);
+    expect(
+      tester.widget<SegmentedButton<ThemeMode>>(mode).direction,
+      Axis.vertical,
+    );
+    await tester.tap(find.text('Dunkel'));
+    await tester.pumpAndSettle();
+    expect(appearance.themeMode, ThemeMode.dark);
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets('welcome keeps local training available during cloud lookup', (
     tester,
@@ -1113,7 +1135,7 @@ void main() {
       programs.drafts['plan:new'] = {'step': 1};
       await plans.load();
       await mount(tester, const WelcomeSetupScreen());
-      expect(find.byType(AppearancePicker), findsNothing);
+      expect(find.byType(SegmentedButton<ThemeMode>), findsNothing);
       expect(find.text('Entwurf verwerfen'), findsOneWidget);
       expect(programs.drafts['plan:new'], isNotNull);
       expect(find.byIcon(Icons.cloud_outlined), findsOneWidget);
@@ -1787,6 +1809,44 @@ void main() {
           .drafts['plan:new']!['profiles']['answers']['strength-profile']['level'],
       'beginner',
     );
+  });
+
+  testWidgets('strength profile retries both locations without duplicates', (
+    tester,
+  ) async {
+    final places = _RetryEquipment()..items.clear();
+    await mount(tester, const Scaffold(), profileStore: places);
+    final result = Navigator.of(
+      tester.element(find.byType(Scaffold)),
+    ).push<bool>(
+      MaterialPageRoute(builder: (_) => const StrengthProfileScreen()),
+    );
+    await tester.pumpAndSettle();
+    Future<void> choose(String label) async {
+      await tester.tap(find.text(label));
+      await tester.pumpAndSettle();
+    }
+
+    await choose('Anfänger');
+    await choose('Weiter');
+    await choose('Home Gym und Gym');
+    await choose('Weiter');
+    expect(find.text('Home Gym'), findsOneWidget);
+    await choose('Weiter');
+    expect(find.text('Gym'), findsOneWidget);
+    await choose('Profil bestätigen');
+    expect(places.attempts, hasLength(1));
+    expect(programs.drafts['strength-profile'], isNotNull);
+    expect(programs.user.strengthSetupVersion, 0);
+    await choose('Profil bestätigen');
+    expect(find.byType(StrengthProfileScreen), findsNothing);
+    expect(await result, isTrue);
+    expect(places.attempts, hasLength(2));
+    expect(places.attempts.last, places.attempts.first);
+    expect(places.items, hasLength(2));
+    expect(programs.user.strengthPlaces, orderedEquals(places.attempts.first));
+    expect(programs.drafts['strength-profile'], isNull);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('revisiting a gym profile keeps one gym choice preselected', (

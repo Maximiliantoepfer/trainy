@@ -12,32 +12,33 @@ flutter build ipa --release  # iOS release build
 flutter analyze              # Run static analysis (uses flutter_lints)
 ```
 
-No tests exist yet (empty `test/` directory). No CI/CD pipeline configured.
+Run `flutter test --no-pub` after package resolution. See `.github/workflows/trainy.yml` for the pinned Flutter version, Windows golden tests and Android checks.
 
 ## Architecture
 
-Four-layer pattern: **UI → Provider → Service/DAO → SQLite + Firebase**
+The app reads and writes SQLite locally. Cloud backup is optional.
 
-- **UI Layer** (`screens/`, `widgets/`): StatelessWidgets using `Consumer<T>` / `context.watch<T>()`
-- **Provider Layer** (`providers/`): 7 `ChangeNotifier` classes via `MultiProvider` in `main.dart`
-- **Service/DAO Layer** (`services/`): Singleton database services (`ExerciseDatabase.instance`, etc.)
-- **Persistence**: SQLite (`trainy.db`, schema v10) as primary store, Firebase Storage for optional cloud backup
+- Screens and widgets use `Consumer<T>` and `context.watch<T>()`.
+- Providers use `ChangeNotifier` and are registered in `main.dart`.
+- The active planning paths are `WorkoutPlanningRepository` and `TrainingProgramRepository`.
+- `AppDatabase` opens `trainy_v2.db`. The current epoch and schema are defined in `database_schema_v2.dart`.
+- `LocalBackupService` exports streaming ZIPs. Firebase Storage uses `users/{uid}/backups/v2/` and the rules in `storage.rules`.
 
 Navigation uses `PageView` with `NavigationBar` (4 tabs) — no routing library.
 
 ## Key Conventions
 
-- **Language**: All UI strings are hardcoded German in `l10n/app_strings.dart` — no i18n framework
-- **IDs**: Timestamp-based (`DateTime.now().millisecondsSinceEpoch`)
+- UI texts use German and English resources in `lib/l10n/`. Regenerate ARB outputs with `flutter gen-l10n`.
+- Canonical records use UUIDs. Some local tables retain integer IDs for existing exercises and history.
 - **Models**: Manual `copyWith()` pattern, no code generation (no freezed, no json_serializable, no build_runner)
 - **DB Services**: Singleton pattern with private constructor (`static final instance = FooDatabase._()`)
-- **DB Migrations**: Idempotent (`CREATE TABLE IF NOT EXISTS`, `ALTER TABLE` in try/catch) in `app_database.dart`
+- Schema upgrades run in `DatabaseSchemaV2.upgrade`. Check both the SQLite migration and the ZIP restore path when changing tables.
 - **Theme**: Material 3 with manual color overrides (no `ColorScheme.fromSeed()`), custom accent color persisted in SharedPreferences. Design constants in `themes/app_theme.dart` (border radii: 12/16/20px)
 - **State changes**: Always call `notifyListeners()` after mutations in providers
 - **Firebase**: Project ID `trainy-39fd1`, config in `firebase_options.dart` (auto-generated)
 
 ## Platform Configuration
 
-- Android: minSdk 23, compileSdk/targetSdk 35, App ID `com.example.trainy`
+- Android: minSdk 26, compileSdk 36, targetSdk 35, App ID `com.example.trainy`
 - iOS: Standard Flutter setup
 - Web/Desktop: Minimal configuration (experimental)

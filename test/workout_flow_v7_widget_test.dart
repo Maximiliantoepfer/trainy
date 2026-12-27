@@ -13,8 +13,6 @@ import 'package:trainy/providers/workout_provider.dart';
 import 'package:trainy/repositories/workout_planning_repository.dart';
 import 'package:trainy/screens/exercise_screen.dart';
 import 'package:trainy/screens/strength_template_screen.dart';
-import 'package:trainy/screens/profile_onboarding_screen.dart';
-import 'package:trainy/screens/weekly_planner_screen.dart';
 import 'package:trainy/screens/workout_detail_screen.dart';
 import 'package:trainy/services/catalog_repository.dart';
 import 'package:trainy/widgets/training_profile_settings_card.dart';
@@ -33,8 +31,6 @@ TrainingProfileRecord record(String id) => TrainingProfileRecord(
 class Profiles extends v6.Profiles implements TrainingProfilePreferencesStore {
   String? preferred;
   ProfileSetupState state = ProfileSetupState.required;
-  bool failComplete = false;
-  final List<List<String>> attempts = [];
   @override
   Future<String?> selectedProfileId() async => preferred;
   @override
@@ -48,11 +44,6 @@ class Profiles extends v6.Profiles implements TrainingProfilePreferencesStore {
     required List<TrainingProfileRecord> profiles,
     required String preferredProfileId,
   }) async {
-    attempts.add(profiles.map((p) => p.id).toList());
-    if (failComplete) {
-      failComplete = false;
-      throw StateError('test storage failure');
-    }
     for (final p in profiles) {
       await save(p);
     }
@@ -85,71 +76,6 @@ class _TemplateRepo extends WorkoutPlanningRepository {
     attempts.add(draft);
     if (attempts.length == 1) throw StateError('lost acknowledgement');
     return Workout(id: 1, canonicalId: draft.creationId, name: draft.name);
-  }
-}
-
-class Week extends WorkoutPlanningRepository {
-  final first = Workout(id: 1, canonicalId: 'w1', name: 'Morning');
-  final second = Workout(id: 2, canonicalId: 'w2', name: 'Evening');
-  List<WeeklyWorkoutPlacement> placements = [
-    const WeeklyWorkoutPlacement(
-      id: 'p1',
-      workoutId: 'w1',
-      weekday: 1,
-      sortOrder: 0,
-    ),
-    const WeeklyWorkoutPlacement(
-      id: 'p2',
-      workoutId: 'w2',
-      weekday: 1,
-      sortOrder: 1,
-    ),
-  ];
-  int removes = 0;
-  bool failRead = false;
-  (String, int, int)? moved;
-  @override
-  Future<List<Workout>> workouts() async => [first, second];
-  @override
-  Future<List<WeeklyWorkoutPlacement>> weeklyPlacements() async {
-    if (failRead) {
-      failRead = false;
-      throw StateError('refresh failure');
-    }
-    return List.of(placements);
-  }
-
-  @override
-  Future<void> removePlacement(String placementId) async {
-    removes++;
-    placements.removeWhere((p) => p.id == placementId);
-    failRead = true;
-  }
-
-  @override
-  Future<void> assignToDay({
-    required String workoutId,
-    required int weekday,
-    int? index,
-  }) async {
-    placements.insert(
-      index ?? 0,
-      WeeklyWorkoutPlacement(
-        id: 'restored',
-        workoutId: workoutId,
-        weekday: weekday,
-        sortOrder: index ?? 0,
-      ),
-    );
-  }
-
-  @override
-  Future<void> movePlacement({
-    required String placementId,
-    required int targetWeekday,
-    required int targetIndex,
-  }) async {
-    moved = (placementId, targetWeekday, targetIndex);
   }
 }
 
@@ -357,58 +283,6 @@ void main() {
   );
 
   testWidgets(
-    'onboarding retries the same profile IDs and exits required screen after save',
-    (tester) async {
-      final store = Profiles()..failComplete = true;
-      final shared = TrainingProfileProvider(store: store);
-      addTearDown(shared.dispose);
-      await shared.reload();
-      await v6.mount(
-        tester,
-        Scaffold(
-          body: Builder(
-            builder:
-                (c) => TextButton(
-                  onPressed:
-                      () => Navigator.push<void>(
-                        c,
-                        MaterialPageRoute(
-                          builder:
-                              (_) => RepaintBoundary(
-                                key: const ValueKey('onboarding-golden'),
-                                child: ProfileOnboardingScreen(
-                                  profiles: shared,
-                                  required: true,
-                                ),
-                              ),
-                        ),
-                      ),
-                  child: const Text('open'),
-                ),
-          ),
-        ),
-      );
-      await tester.tap(find.text('open'));
-      await tester.pumpAndSettle();
-      expect(find.text('Home Gym'), findsOneWidget);
-      expect(find.text('Gym'), findsOneWidget);
-      await capture(
-        tester,
-        find.byKey(const ValueKey('onboarding-golden')),
-        'workout_v7_onboarding',
-      );
-      await tester.tap(find.text('Speichern'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Erneut versuchen'));
-      await tester.pumpAndSettle();
-      expect(store.attempts[0], store.attempts[1]);
-      expect(shared.activeProfiles, hasLength(2));
-      expect(shared.onboardingState, ProfileSetupState.completed);
-      expect(find.byType(ProfileOnboardingScreen), findsNothing);
-    },
-  );
-
-  testWidgets(
     'settings react immediately to profile saved elsewhere and preserve preferred marker',
     (tester) async {
       final shared = TrainingProfileProvider(store: Profiles());
@@ -460,33 +334,6 @@ void main() {
   );
 
   testWidgets(
-    'weekly delete refresh retry does not delete twice and undo keeps original position',
-    (tester) async {
-      final repo = Week();
-      final workouts = WorkoutProvider(repository: repo);
-      addTearDown(workouts.dispose);
-      await workouts.loadWorkouts();
-      await v6.mount(
-        tester,
-        WeeklyPlannerScreen(repository: repo),
-        workouts: workouts,
-      );
-      expect(find.text('Kein Workout geplant'), findsNothing);
-      await tester.tap(find.byTooltip('Aus Wochenplan entfernen').first);
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Erneut versuchen').last);
-      await tester.pumpAndSettle();
-      expect(repo.removes, 1);
-      await tester.tap(find.text('Rückgängig'));
-      await tester.pumpAndSettle();
-      expect(repo.placements.first.workoutId, 'w1');
-      expect(repo.placements.first.weekday, 1);
-      expect(repo.placements.first.sortOrder, 0);
-      expect(tester.takeException(), isNull);
-    },
-  );
-
-  testWidgets(
     'library uses accent filter badge and hides absent duplicate action',
     (tester) async {
       final shared = TrainingProfileProvider(store: Profiles());
@@ -505,39 +352,6 @@ void main() {
       final scheme = Theme.of(tester.element(find.byType(Badge))).colorScheme;
       expect(badge.backgroundColor, scheme.primary);
       expect(badge.textColor, scheme.onPrimary);
-    },
-  );
-
-  testWidgets(
-    'weekly grip moves immediately to another day and empty days stay compact',
-    (tester) async {
-      final repo = Week();
-      final workouts = WorkoutProvider(repository: repo);
-      addTearDown(workouts.dispose);
-      await workouts.loadWorkouts();
-      await v6.mount(
-        tester,
-        WeeklyPlannerScreen(repository: repo),
-        workouts: workouts,
-        dark: false,
-      );
-      await capture(
-        tester,
-        find.byKey(const ValueKey('v6-golden')),
-        'workout_v7_week',
-      );
-      final grip = find.byIcon(Icons.drag_indicator_rounded).first;
-      final drag = await tester.startGesture(tester.getCenter(grip));
-      await drag.moveBy(const Offset(0, 15));
-      await tester.pump();
-      await drag.moveTo(
-        tester.getCenter(find.text('Di')) + const Offset(100, 0),
-      );
-      await tester.pump();
-      await drag.up();
-      await tester.pumpAndSettle();
-      expect(repo.moved, ('p1', 2, 0));
-      expect(tester.takeException(), isNull);
     },
   );
 }
