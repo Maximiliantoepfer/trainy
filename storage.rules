@@ -16,11 +16,6 @@ service firebase.storage {
         );
       }
 
-      // Preserve the deployed rule for older clients and their JSON backups.
-      match /backup/{allPaths=**} {
-        allow read, write: if isOwner();
-      }
-
       match /backups/v2/{name} {
         allow get, delete: if isOwner();
         allow create, update: if isOwner()

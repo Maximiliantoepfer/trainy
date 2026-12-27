@@ -25,7 +25,7 @@ class LocalBackupService {
   final Future<Directory> Function() _documentsDirectory;
 
   static final LocalBackupService instance = LocalBackupService();
-  static const formatVersion = 2;
+  static const _formatVersion = 3;
   static const _maxArchiveBytes = 96 * 1024 * 1024;
   static const _maxFileBytes = 12 * 1024 * 1024;
   static const _maxFiles = 5000;
@@ -38,12 +38,12 @@ class LocalBackupService {
     required int database,
     required int manifest,
     required Iterable<int> images,
-    int? sensors,
+    required int sensors,
   }) {
-    if (sensors != null && sensors > _maxSensorBytes) {
+    if (sensors > _maxSensorBytes) {
       throw const DataOperationFailure('backup', 'archive-too-large');
     }
-    final files = sensors == null ? 2 : 3;
+    const files = 3; // Manifest, database and sensor stream.
     if (images.length + files > _maxFiles ||
         manifest > _maxFileBytes ||
         images.any((size) => size > _maxFileBytes) ||
@@ -53,42 +53,21 @@ class LocalBackupService {
     }
   }
 
-  Future<Map<String, dynamic>> exportAll() async {
-    final db = await AppDatabase.instance.database;
-    return db.transaction((txn) => _snapshot(txn));
-  }
-
-  Future<Map<String, dynamic>> _snapshot(
-    DatabaseExecutor txn, {
-    bool sensors = true,
-  }) async {
+  Future<Map<String, dynamic>> _snapshot(DatabaseExecutor txn) async {
     final tables = <String, dynamic>{};
-    var preferences = await txn.query('user_training_profile');
-    if (preferences.isEmpty) {
-      preferences = await txn.query('cardio_preferences');
-    }
-    final includeSensors =
-        sensors &&
-        preferences.isNotEmpty &&
-        (jsonDecode(preferences.single['profile_json'] as String)
-                as Map)['backupSensorData'] ==
-            true;
     for (final table in DatabaseSchemaV2.userDataTables.reversed) {
-      if (table == 'cardio_sensor_samples' && !includeSensors) {
-        tables[table] = <Object>[];
-        continue;
-      }
-      final rows =
-          (await txn.query(
-            table,
-          )).map((row) => Map<String, Object?>.from(row)).toList();
-      if (table == 'user_settings') {
-        for (final row in rows) {
-          row['sync_enabled'] = 0;
-          row['last_sync_millis'] = 0;
-        }
-      }
-      tables[table] = rows;
+      // The sensor stream is written separately, in batches, if opted in.
+      if (table == 'cardio_sensor_samples') continue;
+      final rows = await txn.query(table);
+      // Restore starts with a clean schema. Missing tables mean zero rows.
+      if (rows.isEmpty) continue;
+      tables[table] =
+          table == 'user_settings'
+              ? [
+                for (final row in rows)
+                  {...row, 'sync_enabled': 0, 'last_sync_millis': 0},
+              ]
+              : rows;
     }
     return {
       'dataEpoch': DatabaseSchemaV2.dataEpoch,
@@ -115,12 +94,13 @@ class LocalBackupService {
       try {
         final db = await AppDatabase.instance.database;
         await db.transaction((txn) async {
-          data = await _snapshot(txn, sensors: false);
+          data = await _snapshot(txn);
           final tables = data['tables'] as Map;
           final preferences =
-              (tables['user_training_profile'] as List).isNotEmpty
-                  ? tables['user_training_profile'] as List
-                  : tables['cardio_preferences'] as List;
+              (tables['user_training_profile'] ??
+                      tables['cardio_preferences'] ??
+                      const [])
+                  as List;
           final enabled =
               preferences.isNotEmpty &&
               (jsonDecode((preferences.single as Map)['profile_json'] as String)
@@ -157,7 +137,7 @@ class LocalBackupService {
           images = <String, File>{};
       if (includeImages) {
         for (final table in ['exercise_images', 'exercise_images_v2']) {
-          for (final row in (data['tables'] as Map)[table] as List) {
+          for (final row in (data['tables'][table] as List? ?? const [])) {
             final relative =
                 ((row as Map)['relativePath'] ?? row['relative_path'])
                     as String?;
@@ -179,7 +159,7 @@ class LocalBackupService {
       await manifest.writeAsString(
         jsonEncode({
           'format': 'trainy-backup',
-          'formatVersion': 3,
+          'formatVersion': _formatVersion,
           'dataEpoch': DatabaseSchemaV2.dataEpoch,
           'schemaVersion': DatabaseSchemaV2.schemaVersion,
           'schemaRevision': DatabaseSchemaV2.schemaRevision,
@@ -234,92 +214,6 @@ class LocalBackupService {
     }
   }
 
-  Future<Uint8List> exportZip({bool includeImages = true}) async {
-    final data = await exportAll();
-    final databaseBytes = utf8.encode(jsonEncode(data));
-    final imageManifest = <String, Map<String, Object>>{};
-    final imageFiles = <String, Uint8List>{};
-
-    if (includeImages) {
-      final paths = <String>{};
-      final tables = Map<String, dynamic>.from(data['tables'] as Map);
-      for (final table in const ['exercise_images', 'exercise_images_v2']) {
-        for (final raw in tables[table] as List<dynamic>? ?? const []) {
-          final row = Map<String, dynamic>.from(raw as Map);
-          final relative =
-              (row['relativePath'] ?? row['relative_path']) as String?;
-          if (relative != null) paths.add(relative);
-        }
-      }
-      for (final relative in paths) {
-        final file = await ExerciseImageService.instance.resolve(relative);
-        if (!await file.exists()) {
-          throw StateError('Referenced exercise image is missing: $relative');
-        }
-        final bytes = await file.readAsBytes();
-        if (bytes.length > _maxFileBytes) {
-          throw const DataOperationFailure('backup', 'metadata-too-large');
-        }
-        imageFiles[relative] = bytes;
-        imageManifest[relative] = {
-          'size': bytes.length,
-          'sha256': sha256.convert(bytes).toString(),
-        };
-      }
-    }
-
-    final manifest = {
-      'format': 'trainy-backup',
-      'formatVersion': formatVersion,
-      'dataEpoch': DatabaseSchemaV2.dataEpoch,
-      'schemaVersion': DatabaseSchemaV2.schemaVersion,
-      'schemaRevision': DatabaseSchemaV2.schemaRevision,
-      'catalogVersion': data['catalogVersion'],
-      'includesImages': includeImages,
-      'database': {
-        'path': 'database.json',
-        'size': databaseBytes.length,
-        'sha256': sha256.convert(databaseBytes).toString(),
-      },
-      'images': imageManifest,
-    };
-    final manifestBytes = utf8.encode(jsonEncode(manifest));
-    checkExportSize(
-      database: databaseBytes.length,
-      manifest: manifestBytes.length,
-      images: imageFiles.values.map((bytes) => bytes.length),
-    );
-    final archive =
-        Archive()
-          ..addFile(
-            ArchiveFile('manifest.json', manifestBytes.length, manifestBytes),
-          )
-          ..addFile(
-            ArchiveFile('database.json', databaseBytes.length, databaseBytes),
-          );
-    for (final entry in imageFiles.entries) {
-      archive.addFile(
-        ArchiveFile('images/${entry.key}', entry.value.length, entry.value),
-      );
-    }
-    final zip = ZipEncoder().encodeBytes(archive);
-    if (zip.length > _maxArchiveBytes) {
-      throw const DataOperationFailure('backup', 'archive-too-large');
-    }
-    return zip;
-  }
-
-  Future<void> restoreZip(Uint8List bytes, {bool replace = true}) async {
-    if (!replace) {
-      throw UnsupportedError('Epoch-2 backups can only replace local data.');
-    }
-    if (bytes.length > _maxArchiveBytes) {
-      throw const FormatException('Backup exceeds the size limit.');
-    }
-    final archive = ZipDecoder().decodeBytes(bytes, verify: true);
-    await _restoreArchive(archive);
-  }
-
   Future<void> _restoreArchive(Archive archive) async {
     await _ensureRestoreAllowed();
     if (archive.length > _maxFiles) {
@@ -361,7 +255,7 @@ class LocalBackupService {
       jsonDecode(utf8.decode(manifestBytes)) as Map,
     );
     if (manifest['format'] != 'trainy-backup' ||
-        ![formatVersion, 3].contains(manifest['formatVersion']) ||
+        !const [2, _formatVersion].contains(manifest['formatVersion']) ||
         manifest['dataEpoch'] != DatabaseSchemaV2.dataEpoch ||
         !isCompatibleSchema(
           manifest['schemaVersion'],
@@ -447,7 +341,7 @@ class LocalBackupService {
     await deleteDatabase(temporaryPath);
     final temporary = await AppDatabase.instance.openIsolated(temporaryPath);
     try {
-      if (manifest['formatVersion'] == 3) {
+      if (manifest['formatVersion'] == _formatVersion) {
         final member = archive.find('sensors.ndjson');
         if (member == null || manifest['sensors'] is! Map) {
           throw const FormatException('Missing sensor member');
@@ -600,12 +494,6 @@ class LocalBackupService {
     } on FileSystemException {
       // A locked scratch file must not hide a failure or invalidate a commit.
     }
-  }
-
-  /// Kept as a narrow compatibility surface for callers. Only v2 exports are
-  /// accepted and row merging is intentionally unsupported.
-  Future<void> restoreAll(Map<String, dynamic> data, {bool replace = true}) {
-    throw UnsupportedError('Use restoreZip for epoch-2 backups.');
   }
 
   Future<void> _ensureRestoreAllowed() async {

@@ -1,9 +1,5 @@
-import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 
-import 'package:archive/archive.dart';
-import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:trainy/models/cardio.dart';
@@ -16,36 +12,21 @@ import 'package:trainy/services/app_database.dart';
 import 'package:trainy/services/database_schema_v2.dart';
 import 'package:trainy/services/local_backup_service.dart';
 
+import 'support/backup_fixture.dart';
+
 // Commit 7621209 shipped these same prescription rows without duration_seconds.
-Uint8List _v10Archive(Map<String, dynamic> data) {
+Future<File> _v10Archive(
+  Directory directory,
+  LocalBackupService service,
+) async {
+  final data = await backupData(service);
   const revision = '2026-10-20.10';
   data['schemaVersion'] = 10;
   data['schemaRevision'] = revision;
   for (final row in data['tables']['workout_slot_prescriptions']) {
     (row as Map).remove('duration_seconds');
   }
-  final bytes = utf8.encode(jsonEncode(data));
-  final manifest = utf8.encode(
-    jsonEncode({
-      'format': 'trainy-backup',
-      'formatVersion': 2,
-      'dataEpoch': 2,
-      'schemaVersion': 10,
-      'schemaRevision': revision,
-      'images': {},
-      'includesImages': false,
-      'database': {
-        'path': 'database.json',
-        'size': bytes.length,
-        'sha256': sha256.convert(bytes).toString(),
-      },
-    }),
-  );
-  return ZipEncoder().encodeBytes(
-    Archive()
-      ..addFile(ArchiveFile('manifest.json', manifest.length, manifest))
-      ..addFile(ArchiveFile('database.json', bytes.length, bytes)),
-  );
+  return format2Fixture(directory, data);
 }
 
 void main() {
@@ -119,9 +100,9 @@ void main() {
           'step': 2,
           'program': source.toJson(),
         });
-        final archive = _v10Archive(await backup.exportAll());
+        final archive = await _v10Archive(directory, backup);
         await programs.clearDraft('plan:new');
-        await backup.restoreZip(archive);
+        await backup.restoreZipFile(archive);
         await programs.initialize();
         expect(await programs.activeId(), source.id);
         expect((await programs.draft('plan:new'))!['step'], 2);

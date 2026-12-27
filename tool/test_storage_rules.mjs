@@ -79,8 +79,11 @@ await upload(owner, latest);
 await upload(owner, latest); // Update the alias on subsequent backups.
 assert.equal(JSON.parse(await object(owner, latest, 200)).contentType, 'application/zip');
 assert.equal(await object(owner, latest, 200, 'GET', '?alt=media'), payload);
-await upload(owner, legacy, 200, 'application/json');
-await object(owner, legacy, 200);
+// The old JSON namespace is retired, even for its former owner.
+await upload(owner, legacy, 403, 'application/json');
+await object(owner, legacy, 403);
+await object(owner, legacy, 403, 'DELETE');
+await list(owner, root + '/backup', 403);
 
 await upload(owner, latest, 403, 'text/plain');
 await upload(owner, v2 + '/invalid.zip', 403);
@@ -93,14 +96,12 @@ await object(other, latest, 403, 'DELETE');
 await upload(other, latest, 403);
 await list(other, root, 403);
 
-// Cleanup must be able to walk all prefixes, including the legacy folder.
-assert.deepEqual((await list(owner, root)).prefixes.sort(), [root + '/backup/', root + '/backups/']);
+// The app walks the owner's folders before it verifies deletion.
+assert.deepEqual((await list(owner, root)).prefixes, [root + '/backups/']);
 assert.deepEqual((await list(owner, root + '/backups')).prefixes, [v2 + '/']);
-for (const [prefix, files] of [[v2, [snapshot, latest]], [root + '/backup', [legacy]]]) {
-  const { items } = await list(owner, prefix);
-  assert.deepEqual(items.map(item => item.name).sort(), files);
-  for (const name of files) await object(owner, name, 204, 'DELETE');
-}
+assert.deepEqual((await list(owner, v2)).items.map(item => item.name).sort(), [snapshot, latest]);
+await object(owner, snapshot, 204, 'DELETE');
+await object(owner, latest, 204, 'DELETE');
 const remaining = await list(owner, root);
 assert(!remaining.items?.length && !remaining.prefixes?.length && !remaining.nextPageToken);
 await object(owner, latest, 404);

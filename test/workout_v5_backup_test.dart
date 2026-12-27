@@ -1,14 +1,13 @@
-import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
-import 'package:archive/archive.dart';
-import 'package:crypto/crypto.dart';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:trainy/services/app_database.dart';
 import 'package:trainy/services/local_backup_service.dart';
 import 'package:trainy/services/database_schema_v2.dart';
 import 'package:trainy/services/training_program_schema.dart';
+
+import 'support/backup_fixture.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -34,7 +33,7 @@ void main() {
             'created_at_utc': 1,
             'updated_at_utc': 1,
           });
-          final data = await service.exportAll();
+          final data = await backupData(service);
           data['schemaVersion'] = sourceVersion;
           final revision =
               sourceVersion >= 6
@@ -48,36 +47,9 @@ void main() {
               in sourceVersion < 6 ? data['tables']['user_settings'] : []) {
             (row as Map).remove('profile_setup_state');
           }
-          Uint8List zip(Map<String, dynamic> data) {
-            final bytes = utf8.encode(jsonEncode(data));
-            final manifest = utf8.encode(
-              jsonEncode({
-                'format': 'trainy-backup',
-                'formatVersion': 2,
-                'dataEpoch': 2,
-                'schemaVersion': sourceVersion,
-                'schemaRevision': revision,
-                'images': {},
-                'includesImages': false,
-                'database': {
-                  'path': 'database.json',
-                  'size': bytes.length,
-                  'sha256': sha256.convert(bytes).toString(),
-                },
-              }),
-            );
-            return ZipEncoder().encodeBytes(
-              Archive()
-                ..addFile(
-                  ArchiveFile('manifest.json', manifest.length, manifest),
-                )
-                ..addFile(ArchiveFile('database.json', bytes.length, bytes)),
-            );
-          }
-
-          final valid = zip(data);
+          final valid = await format2Fixture(directory, data);
           await db.update('workout_templates', {'name': 'Changed'});
-          await service.restoreZip(valid);
+          await service.restoreZipFile(valid);
           db = await AppDatabase.instance.database;
           expect(
             (await db.query('workout_templates')).single['name'],
@@ -98,7 +70,7 @@ void main() {
             },
           ];
           await expectLater(
-            service.restoreZip(zip(data)),
+            service.restoreZipFile(await format2Fixture(directory, data)),
             throwsA(isA<DatabaseException>()),
           );
           expect(
@@ -107,8 +79,8 @@ void main() {
             )).single['name'],
             'Original',
           );
-          final current = await service.exportZip(includeImages: false);
-          await service.restoreZip(current);
+          final current = await service.exportZipFile(includeImages: false);
+          await service.restoreZipFile(current);
           expect(
             (await (await AppDatabase.instance.database).query(
               'workout_templates',

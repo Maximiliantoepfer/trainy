@@ -8,6 +8,8 @@ import 'package:trainy/services/app_database.dart';
 import 'package:trainy/services/local_backup_service.dart';
 import 'package:trainy/services/data_operation.dart';
 
+import 'support/backup_fixture.dart';
+
 // Keep all real file operations except for one simulated filesystem failure.
 class _BlockedDirectory extends Fake implements Directory {
   _BlockedDirectory(this.directory, {required this.blockDeletion});
@@ -97,6 +99,27 @@ void main() {
     await AppDatabase.instance.close();
     await root.delete(recursive: true);
   });
+
+  test(
+    'empty tables are omitted but populated compatibility data survives',
+    () async {
+      final db = await AppDatabase.instance.database;
+      await db.insert('training_profiles', {'id': 42, 'name': 'Gym'});
+      final data = await backupData(service);
+      final tables = data['tables'] as Map;
+      expect(tables.values, everyElement(isNotEmpty));
+      expect(tables, isNot(contains('workout_variants')));
+      expect(tables, isNot(contains('cardio_sensor_samples')));
+      expect(tables['training_profiles'].single['name'], 'Gym');
+
+      final snapshot = await service.exportZipFile(includeImages: false);
+      await db.delete('training_profiles');
+      await service.restoreZipFile(snapshot);
+      final restored = await AppDatabase.instance.database;
+      expect((await restored.query('training_profiles')).single['id'], 42);
+      expect(await restored.query('workout_variants'), isEmpty);
+    },
+  );
 
   Future<bool> hasLocalData() async {
     final db = await AppDatabase.instance.database;
