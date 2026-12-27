@@ -116,13 +116,98 @@ Future<void> startCardioWorkout(
         context,
       ).push(MaterialPageRoute(builder: (_) => const CardioSessionScreen()));
     }
-  } catch (_) {
+  } catch (error) {
     if (context.mounted) {
-      ScaffoldMessenger.of(
+      await _recordingError(
         context,
-      ).showSnackBar(SnackBar(content: Text(context.cardio('startError'))));
+        provider,
+        workout.indoor,
+        error,
+        'startError',
+      );
     }
   }
+}
+
+Future<void> _recordingError(
+  BuildContext context,
+  CardioProvider provider,
+  bool indoor,
+  Object error,
+  String fallback,
+) async {
+  if (error is PlatformException &&
+      const {
+        'location_disabled',
+        'approximate',
+        'denied',
+      }.contains(error.code)) {
+    await _permissionDialog(context, provider, indoor, error.code);
+    return;
+  }
+  ScaffoldMessenger.of(
+    context,
+  ).showSnackBar(SnackBar(content: Text(context.cardio(fallback))));
+}
+
+Future<void> _permissionDialog(
+  BuildContext context,
+  CardioProvider provider,
+  bool indoor,
+  String permission,
+) async {
+  final german = Localizations.localeOf(context).languageCode == 'de';
+  final reason =
+      indoor
+          ? context.session(
+            Theme.of(context).platform == TargetPlatform.iOS
+                ? 'indoorHealth'
+                : 'indoorPermission',
+          )
+          : switch (permission) {
+            'location_disabled' =>
+              german
+                  ? 'Aktiviere den Standortdienst, um draußen eine Route aufzuzeichnen.'
+                  : 'Enable location services to record an outdoor route.',
+            'approximate' =>
+              german
+                  ? 'Aktiviere „Genauer Standort“ in den App-Berechtigungen.'
+                  : 'Enable precise location in the app permissions.',
+            _ =>
+              german
+                  ? 'Indoor-Training ist ohne GPS möglich.'
+                  : 'Indoor workouts are available without GPS.',
+          };
+  await showDialog<void>(
+    context: context,
+    builder:
+        (ctx) => AlertDialog(
+          scrollable: true,
+          title: Text(ctx.cardio(indoor ? 'indoor' : 'locationDenied')),
+          content: Text(reason),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: Text(ctx.cardio('cancel')),
+            ),
+            FilledButton(
+              onPressed: () async {
+                Navigator.pop(ctx);
+                try {
+                  await provider.api.openSettings();
+                } catch (_) {
+                  if (context.mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(content: Text(context.cardio('error'))),
+                    );
+                  }
+                }
+              },
+              child: Text(ctx.cardio('openSettings')),
+            ),
+          ],
+        ),
+  );
 }
 
 typedef _StartChoice = ({CardioWorkout workout, bool waitForGps, bool audio});
@@ -136,60 +221,7 @@ Future<_StartChoice?> _prepareStart(
   final permission = await provider.prepare(workout, locale);
   if (!context.mounted) return null;
   if (permission != 'ready' && permission != 'ready_silent') {
-    final german = locale.startsWith('de');
-    final reason =
-        workout.indoor
-            ? context.session(
-              Theme.of(context).platform == TargetPlatform.iOS
-                  ? 'indoorHealth'
-                  : 'indoorPermission',
-            )
-            : switch (permission) {
-              'location_disabled' =>
-                german
-                    ? 'Aktiviere den Standortdienst, um draußen eine Route aufzuzeichnen.'
-                    : 'Enable location services to record an outdoor route.',
-              'approximate' =>
-                german
-                    ? 'Aktiviere „Genauer Standort“ in den App-Berechtigungen.'
-                    : 'Enable precise location in the app permissions.',
-              _ =>
-                german
-                    ? 'Indoor-Training ist ohne GPS möglich.'
-                    : 'Indoor workouts are available without GPS.',
-            };
-    await showDialog<void>(
-      context: context,
-      builder:
-          (ctx) => AlertDialog(
-            scrollable: true,
-            title: Text(
-              ctx.cardio(workout.indoor ? 'indoor' : 'locationDenied'),
-            ),
-            content: Text(reason),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(ctx),
-                child: Text(ctx.cardio('cancel')),
-              ),
-              FilledButton(
-                onPressed: () async {
-                  Navigator.pop(ctx);
-                  try {
-                    await provider.api.openSettings();
-                  } catch (_) {
-                    if (context.mounted) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(content: Text(context.cardio('error'))),
-                      );
-                    }
-                  }
-                },
-                child: Text(ctx.cardio('openSettings')),
-              ),
-            ],
-          ),
-    );
+    await _permissionDialog(context, provider, workout.indoor, permission);
     return null;
   }
   final enabled = provider.profile.planning.audio != false;
@@ -574,11 +606,16 @@ class _SessionState extends State<CardioSessionScreen> {
     });
     try {
       await action();
-    } catch (_) {
+    } catch (error) {
       if (mounted) {
-        ScaffoldMessenger.of(
+        final provider = context.read<CardioProvider>();
+        await _recordingError(
           context,
-        ).showSnackBar(SnackBar(content: Text(context.cardio('error'))));
+          provider,
+          provider.runtime?['indoor'] == true,
+          error,
+          'error',
+        );
       }
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -719,12 +756,14 @@ class _SessionState extends State<CardioSessionScreen> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             if (countingDown) ...[
-              if (paused)
+              if (paused) ...[
                 FilledButton.icon(
                   onPressed: _busy ? null : () => _run(provider.resume),
                   icon: const Icon(Icons.play_arrow),
                   label: Text(context.cardio('resume')),
                 ),
+                const SizedBox(height: 8),
+              ],
               OutlinedButton(
                 onPressed:
                     _busy
@@ -803,15 +842,21 @@ class _SessionState extends State<CardioSessionScreen> {
                             gps == 'gpsReady'
                                 ? Icons.gps_fixed_rounded
                                 : Icons.gps_not_fixed_rounded,
-                            context.cardio(gps),
+                            context.cardio(waiting ? 'gpsWaiting' : gps),
                             gps == 'gpsReady'
                                 ? AppTheme.success(context)
+                                : waiting || gps == 'gpsWaiting'
+                                ? Theme.of(context).colorScheme.primary
                                 : Theme.of(context).colorScheme.error,
                           ),
                         if (r['recovered'] == true)
                           Text(context.cardio('recovered')),
                       ],
                     ),
+                    if (waiting) ...[
+                      const SizedBox(height: 8),
+                      Text(context.session('gpsHint')),
+                    ],
                     const SizedBox(height: 12),
                     if (continuing || steps.length > 1)
                       Text(
@@ -950,10 +995,10 @@ class _SessionState extends State<CardioSessionScreen> {
                 ),
               ),
             ),
-            const SizedBox(height: 16),
-            const SizedBox(height: 16),
-            if (i + 1 < steps.length)
+            if (i + 1 < steps.length) ...[
+              const SizedBox(height: 12),
               Card(
+                margin: EdgeInsets.zero,
                 child: ListTile(
                   leading: const Icon(Icons.skip_next_rounded),
                   title: Text(context.cardio('next')),
@@ -964,6 +1009,7 @@ class _SessionState extends State<CardioSessionScreen> {
                   ),
                 ),
               ),
+            ],
           ],
         ),
       ),

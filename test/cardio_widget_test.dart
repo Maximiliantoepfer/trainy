@@ -130,6 +130,12 @@ class _SessionProvider extends CardioProvider {
   Future<String> prepare(CardioWorkout workout, String locale) async =>
       permission;
   @override
+  Future<void> resume() async {
+    if (permission != 'ready') throw PlatformException(code: permission);
+    runtime!['status'] = 'active';
+  }
+
+  @override
   Future<bool> previewSpeech(String text, String locale) async {
     samples++;
     return true;
@@ -206,6 +212,68 @@ void main() {
       expect(tester.takeException(), isNull);
       await tester.drag(find.byType(ListView), const Offset(0, -1600));
       await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+    },
+  );
+  testWidgets(
+    'revoked precise access leaves the recovered run paused and retryable',
+    (tester) async {
+      final provider =
+          _SessionProvider()
+            ..permission = 'approximate'
+            ..runtime = {
+              'sessionId': 'recovered',
+              'status': 'paused',
+              'sport': 'running',
+              'recovered': true,
+              'gps': 'gpsWaiting',
+              'activeSeconds': 42.0,
+              'steps': [CardioStep(amount: 300).toJson()],
+            };
+      await mount(
+        tester,
+        const CardioSessionScreen(),
+        provider: provider,
+        scale: 1.6,
+      );
+      await tester.tap(find.text('Fortsetzen'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Genauer Standort'), findsOneWidget);
+      expect(find.text('Einstellungen öffnen'), findsOneWidget);
+      expect(provider.runtime!['status'], 'paused');
+      expect(provider.runtime!['activeSeconds'], 42.0);
+      await tester.tap(find.text('Abbrechen'));
+      await tester.pumpAndSettle();
+      provider.permission = 'ready';
+      await tester.tap(find.text('Fortsetzen'));
+      await tester.pumpAndSettle();
+      expect(provider.runtime!['status'], 'active');
+      expect(tester.takeException(), isNull);
+    },
+  );
+  testWidgets(
+    'waiting for the first fix does not imply a run already started',
+    (tester) async {
+      final provider =
+          _SessionProvider()
+            ..runtime = {
+              'sessionId': 'waiting',
+              'status': 'active',
+              'sport': 'running',
+              'waitForGps': true,
+              'countdown': 3,
+              'gps': 'gpsLost',
+              'steps': [CardioStep(amount: 300).toJson()],
+            };
+      await mount(
+        tester,
+        const CardioSessionScreen(),
+        provider: provider,
+        scale: 1.8,
+      );
+      expect(find.text('GPS wird gesucht'), findsOneWidget);
+      expect(find.textContaining('Der Countdown beginnt'), findsOneWidget);
+      expect(find.textContaining('unterbrochen'), findsNothing);
       expect(tester.takeException(), isNull);
     },
   );

@@ -255,9 +255,14 @@ class CardioEngine(val state: JSONObject, private val speak: (String) -> Unit) {
         } else stillSince = null
         val seq = state.optInt("sequence", -1) + 1
         state.put("sequence", seq)
-        return JSONObject().put("sequence", seq).put("timestamp", wallMillis)
+        val sample = JSONObject().put("sequence", seq).put("timestamp", wallMillis)
+            .put("source", "phone_gps").put("active", active)
+        // Countdown and pause fixes support GPS readiness and auto-resume.
+        // Persist only a route break so their coordinates never reach a backup.
+        if (!active) return sample
+        return sample
             .put("latitude", lat).put("longitude", lon).put("accuracy", accuracy)
-            .put("speed", measured).put("source", "phone_gps").put("active", active)
+            .put("speed", measured)
             .put("measurementVersion", 2).put("measuredAt", now).put("receivedAt", receivedAt)
             .put("speedAccuracy", speedAccuracy ?: JSONObject.NULL).put("acceptedMeters", acceptedDistance)
             .put("paceQuality", state.optString("paceQuality"))
@@ -379,6 +384,16 @@ class CardioEngine(val state: JSONObject, private val speak: (String) -> Unit) {
     private fun complete() { state.put("status", "completed").put("endedAt", System.currentTimeMillis()); emit("completed") }
     companion object {
         private const val FRESH_SECONDS = 5.0
+        /** A persisted fix is not evidence of reception after process death. */
+        fun markRecovered(state: JSONObject) {
+            if (state.optString("status") == "completed") return
+            state.put("status", "paused").put("autoPaused", false).put("recovered", true)
+            if (state.optDouble("activeSeconds", 0.0) > 0) state.put("hadPause", true)
+            state.put("gps", "gpsWaiting").put("paceQuality", "uncertain")
+            state.remove("speed")
+            state.remove("motionSpeed")
+        }
+
         fun fresh(snapshot: JSONObject): JSONObject {
             require(snapshot.optInt("version") == 1 && snapshot.getJSONArray("steps").length() > 0)
             snapshot.put("status", "active").put("index", 0).put("activeSeconds", 0.0)

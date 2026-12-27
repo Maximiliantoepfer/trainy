@@ -75,7 +75,7 @@ class MainActivity : FlutterFragmentActivity(), CardioHostApi {
     override fun capabilities() = JSONObject().put("available", true).put("indoorBackground", true).toString()
     override fun prepare(outdoor: Boolean, locale: String, callback: (Result<String>) -> Unit) {
         if (preparing) { callback(Result.failure(IllegalStateException("permission_pending"))); return }
-        preparing = true; requestedLocale = locale
+        preparing = true; requestedLocale = locale; permissionOutdoor = outdoor
         if (outdoor && !gpsEnabled()) {
             preparing = false; callback(Result.success("location_disabled")); return
         }
@@ -85,7 +85,6 @@ class MainActivity : FlutterFragmentActivity(), CardioHostApi {
         }
         if (permissionReply != null) { callback(Result.failure(IllegalStateException("permission_pending"))); return }
         permissionReply = callback
-        permissionOutdoor = outdoor
         requestPermissions(if (outdoor) arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION) else arrayOf(needed), 4701)
     }
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
@@ -119,35 +118,50 @@ class MainActivity : FlutterFragmentActivity(), CardioHostApi {
             callback(ready)
         }
     }
+    private fun requireAccess(data: JSONObject) {
+        permissionOutdoor = !data.optBoolean("indoor")
+        val reason = CardioService.permissionFailure(this, permissionOutdoor)
+        if (reason != null) throw FlutterError(reason)
+    }
+
+    private fun launchRecorder(data: JSONObject, resume: Boolean) {
+        // The journal is authoritative. Never replay a stale snapshot after a cancel.
+        val intent = Intent(this, CardioService::class.java)
+            .putExtra("sessionId", data.getString("sessionId"))
+            .putExtra("resume", resume)
+        startForegroundService(intent)
+    }
+
     override fun start(snapshotJson: String) {
         stopPreview()
         val existing = CardioService.read(this)
         check(existing == null) { "unacknowledged_session" }
         val data = JSONObject(snapshotJson)
-        if (!data.optBoolean("indoor")) {
-            check(gpsEnabled()) { "location_disabled" }
-            check(checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED) { "precise_location_required" }
-        }
+        requireAccess(data)
         check(data.optInt("version") == 1 && data.getJSONArray("steps").length() > 0)
         // Commit before returning to Dart. A killed launch remains recoverable.
         val fresh = CardioEngine.fresh(data)
         CardioService.write(this, fresh)
         CardioService.current = fresh
-        val intent = Intent(this, CardioService::class.java).putExtra("snapshot", snapshotJson)
-        if (Build.VERSION.SDK_INT >= 26) startForegroundService(intent) else startService(intent)
+        try {
+            launchRecorder(fresh, resume = false)
+        } catch (e: RuntimeException) {
+            // A rejected launch never recorded a sample. Let Dart undo the pending start.
+            android.util.AtomicFile(CardioService.stateFile(this)).delete()
+            CardioService.current = null
+            throw e
+        }
     }
     override fun state(): String? {
         val value = CardioService.read(this) ?: return null
-        if (CardioService.instance == null && value.optString("status") != "completed") {
-            value.put("status", "paused").put("autoPaused", false).put("recovered", true)
-        }
+        if (CardioService.current == null) CardioEngine.markRecovered(value)
         return value.toString()
     }
     override fun recover(runtimeJson: String) {
         check(CardioService.read(this) == null)
         val data = JSONObject(runtimeJson)
         check(data.optInt("version") == 1 && data.getJSONArray("steps").length() > 0)
-        data.put("status", "paused").put("autoPaused", false).put("recovered", true)
+        CardioEngine.markRecovered(data)
         data.put("sequence", CardioSampleJournal.reconcile(CardioService.samplesFile(this), data.optLong("sequence", -1)))
         CardioService.write(this, data); CardioService.current = data
     }
@@ -158,18 +172,35 @@ class MainActivity : FlutterFragmentActivity(), CardioHostApi {
     }
     override fun samples(afterSequence: Long) = sampleCursor.read(CardioService.samplesFile(this), afterSequence, CardioService.read(this)?.optString("sessionId"))
     override fun pause() { CardioService.instance?.pause() }
-    override fun setAudioEnabled(enabled: Boolean) { CardioService.instance?.setAudioEnabled(enabled) }
+    override fun setAudioEnabled(enabled: Boolean) {
+        val service = CardioService.instance
+        if (service != null && service.hasRecorder) {
+            service.setAudioEnabled(enabled)
+            return
+        }
+        val data = CardioService.read(this) ?: return
+        if (data.optString("status") == "completed") return
+        if (CardioService.current == null) CardioEngine.markRecovered(data)
+        data.put("audioEnabled", enabled)
+        CardioService.write(this, data)
+        CardioService.current = data
+    }
     override fun resume() {
-        if (CardioService.instance == null && CardioService.read(this)?.optString("status") != "completed") {
-            val intent = Intent(this, CardioService::class.java)
-            if (Build.VERSION.SDK_INT >= 26) startForegroundService(intent) else startService(intent)
-            android.os.Handler(mainLooper).postDelayed({ CardioService.instance?.resume() }, 500)
-        } else CardioService.instance?.resume()
+        val data = CardioService.read(this) ?: return
+        if (data.optString("status") == "completed") return
+        val service = CardioService.instance
+        if (service != null && service.hasRecorder) {
+            service.resume()
+            return
+        }
+        requireAccess(data)
+        launchRecorder(data, resume = true)
     }
     override fun finish() {
         val service = CardioService.instance
-        if (service != null) service.finish() else {
+        if (service != null && service.hasRecorder) service.finish() else {
             val value = CardioService.read(this) ?: return
+            if (CardioService.current == null) CardioEngine.markRecovered(value)
             CardioEngine(value) {}.finish()
             CardioService.write(this, value); CardioService.current = value
         }
@@ -183,7 +214,7 @@ class MainActivity : FlutterFragmentActivity(), CardioHostApi {
     }
     private fun gpsEnabled() = (getSystemService(LOCATION_SERVICE) as LocationManager).isProviderEnabled(LocationManager.GPS_PROVIDER)
     override fun openSettings() {
-        startActivity(if (!gpsEnabled()) Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)
+        startActivity(if (permissionOutdoor && !gpsEnabled()) Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)
             else Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
     }
 }

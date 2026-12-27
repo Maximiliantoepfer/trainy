@@ -14,6 +14,7 @@ import java.io.File
 class CardioService : Service(), LocationListener {
     private val handler = Handler(Looper.getMainLooper())
     private var engine: CardioEngine? = null
+    val hasRecorder get() = engine != null
     private var speech: CardioSpeech? = null
     private var pendingSpeech: JSONObject? = null
     private var lastPersist = 0L
@@ -61,31 +62,54 @@ class CardioService : Service(), LocationListener {
         manager.createNotificationChannel(NotificationChannel("cardio", "Trainy", NotificationManager.IMPORTANCE_LOW))
         val launch = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val builder = Notification.Builder(this, "cardio")
-        val raw = intent?.getStringExtra("snapshot")
-        val initial = if (raw != null) JSONObject(raw) else read(this)
-        if (initial == null || initial.optString("status") == "completed") { stopSelf(); return START_NOT_STICKY }
+        val requestedId = intent?.getStringExtra("sessionId")
+        val initial = read(this)
+        if (initial == null || initial.optString("status") == "completed" ||
+            (requestedId != null && requestedId != initial.optString("sessionId"))) {
+            if (engine == null) stopSelf(startId)
+            return START_NOT_STICKY
+        }
+        val indoor = initial.optBoolean("indoor")
+        if (permissionFailure(this, !indoor) != null) return awaitRecovery(initial, startId)
         val notification = builder.setContentTitle("Trainy").setContentText(initial.optString("name", "Trainy"))
             .setSmallIcon(android.R.drawable.ic_media_play).setContentIntent(launch).setOngoing(true).build()
-        if (Build.VERSION.SDK_INT >= 34) startForeground(4701, notification, if (initial.optBoolean("indoor")) ServiceInfo.FOREGROUND_SERVICE_TYPE_HEALTH else ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION)
-        else if (Build.VERSION.SDK_INT >= 29 && !initial.optBoolean("indoor")) startForeground(4701, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION)
-        else startForeground(4701, notification)
+        try {
+            if (Build.VERSION.SDK_INT >= 34) startForeground(4701, notification, if (indoor) ServiceInfo.FOREGROUND_SERVICE_TYPE_HEALTH else ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION)
+            else if (Build.VERSION.SDK_INT >= 29 && !indoor) startForeground(4701, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION)
+            else startForeground(4701, notification)
+        } catch (_: SecurityException) {
+            return awaitRecovery(initial, startId)
+        } catch (_: IllegalStateException) {
+            return awaitRecovery(initial, startId)
+        }
+        val resume = intent?.getBooleanExtra("resume", false) == true
         if (engine == null) {
             handler.removeCallbacksAndMessages(null)
-            val data = if (raw != null) CardioEngine.fresh(JSONObject(raw)) else read(this)?.apply {
-                put("status", "paused"); put("autoPaused", false); put("recovered", true)
+            val data = initial
+            if (resume || requestedId == null || current == null) {
+                CardioEngine.markRecovered(data)
+                data.put("sequence", CardioSampleJournal.reconcile(samplesFile(this), data.optLong("sequence", -1)))
             }
-            if (data == null) { stopSelf(); return START_NOT_STICKY }
-            if (raw == null) data.put("sequence", CardioSampleJournal.reconcile(samplesFile(this), data.optLong("sequence", -1)))
             engine = CardioEngine(data, ::say); current = data
             prepareSpeech(data)
-            persist()
-            if (!data.optBoolean("indoor") && checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED) {
+            if (!indoor) {
                 try { locations.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000, 0f, this) }
                 catch (_: Exception) { engine?.gpsUnavailable() }
             }
             handler.post(ticker)
         }
+        if (resume) engine?.resume()
+        persist()
         return START_STICKY
+    }
+
+    // Android can withdraw while-in-use access between preflight and promotion.
+    // Keep the checkpoint available for a user-initiated retry or finish.
+    private fun awaitRecovery(data: JSONObject, startId: Int): Int {
+        CardioEngine.markRecovered(data)
+        current = data
+        stopSelf(startId)
+        return START_NOT_STICKY
     }
     private fun say(message: String) {
         if (message.isBlank()) return
@@ -107,6 +131,7 @@ class CardioService : Service(), LocationListener {
     }
 
     override fun onLocationChanged(location: Location) {
+        if (!location.hasAccuracy()) return
         if ((SystemClock.elapsedRealtimeNanos() - location.elapsedRealtimeNanos) / 1e9 > 5) return
         val sample = engine?.location(location.latitude, location.longitude, location.accuracy.toDouble(),
             if (location.hasSpeed()) location.speed.toDouble() else null,
@@ -151,7 +176,8 @@ class CardioService : Service(), LocationListener {
         } catch (_: Exception) { value.put("storageError", true); engine?.pause() }
     }
     override fun onDestroy() {
-        handler.removeCallbacks(ticker); locations.removeUpdates(this)
+        handler.removeCallbacksAndMessages(null); locations.removeUpdates(this)
+        engine?.let { CardioEngine.markRecovered(it.state) }
         persist()
         closeSpeech()
         if (wakeLock?.isHeld == true) wakeLock?.release()
@@ -162,6 +188,15 @@ class CardioService : Service(), LocationListener {
     companion object {
         var instance: CardioService? = null
         var current: JSONObject? = null
+        fun permissionFailure(context: Context, outdoor: Boolean): String? {
+            fun granted(permission: String) = context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
+            if (!outdoor) return if (Build.VERSION.SDK_INT >= 29 &&
+                !granted(Manifest.permission.ACTIVITY_RECOGNITION)) "denied" else null
+            val locations = context.getSystemService(LOCATION_SERVICE) as LocationManager
+            if (!locations.isProviderEnabled(LocationManager.GPS_PROVIDER)) return "location_disabled"
+            if (granted(Manifest.permission.ACCESS_FINE_LOCATION)) return null
+            return if (granted(Manifest.permission.ACCESS_COARSE_LOCATION)) "approximate" else "denied"
+        }
         fun stateFile(context: Context) = File(context.filesDir, "cardio-session.json")
         fun samplesFile(context: Context) = File(context.filesDir, "cardio-samples.jsonl")
         fun write(context: Context, value: JSONObject) {

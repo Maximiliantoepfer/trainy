@@ -6,6 +6,37 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 class CardioEngineTest {
+    @Test fun recoveredRecorderKeepsMeasuredWorkButDropsTheOldFixAndPendingAutoResume() {
+        val e = engine(listOf(step("run", 2000.0, "distance")))
+        e.tick(0.0)
+        for (t in 1..12) {
+            e.location(52.0 + .00004 * t, 13.0, 3.0, 4.4, t.toDouble(), t * 1000L, .1)
+            e.tick(t.toDouble())
+        }
+        val data = JSONObject(e.state.toString())
+        val meters = data.getDouble("distanceMeters")
+        assertTrue(meters > 40.0)
+        assertTrue(data.has("speed"))
+        data.put("autoPaused", true)
+        CardioEngine.markRecovered(data)
+        assertEquals("paused", data.getString("status"))
+        assertFalse(data.getBoolean("autoPaused"))
+        assertTrue(data.getBoolean("hadPause"))
+        assertEquals("gpsWaiting", data.getString("gps"))
+        assertFalse(data.has("speed"))
+        val restored = CardioEngine(data) {}
+        restored.resume()
+        restored.tick(200.0)
+        restored.location(53.0, 13.0, 3.0, 4.4, 201.0, 201000L, .1)
+        restored.tick(201.0)
+        assertEquals(meters, data.getDouble("distanceMeters"), .001)
+        assertEquals(13.0, data.getDouble("activeSeconds"), .001)
+        restored.finish()
+        val complete = data.toString()
+        CardioEngine.markRecovered(data)
+        assertEquals(complete, data.toString())
+    }
+
     @Test fun queuedSpeechExpiresOnPauseMuteAndTimeout() {
         val e = engine(listOf(step("run", 120.0)), indoor = true)
         e.tick(0.0); e.tick(60.0)
@@ -40,6 +71,14 @@ class CardioEngineTest {
         assertEquals("active", e.state.getString("status"))
     }
 
+    private fun assertRouteBreak(sample: JSONObject) {
+        assertFalse(sample.getBoolean("active"))
+        assertEquals("phone_gps", sample.getString("source"))
+        assertFalse(sample.has("latitude"))
+        assertFalse(sample.has("longitude"))
+        assertFalse(sample.has("speed"))
+    }
+
     @Test fun waitForGpsIsOptInAndNeverConsumesTheCountdownWhileWaiting() {
         val cues = mutableListOf<String>()
         val e = engine(listOf(step("run", 120.0)), cues = cues)
@@ -47,10 +86,16 @@ class CardioEngineTest {
         e.tick(0.0); e.tick(20.0)
         assertEquals(3.0, e.state.getDouble("countdown"), .001)
         assertEquals(0.0, e.state.getDouble("activeSeconds"), .001)
-        e.location(52.0, 13.0, 3.0, 0.0, 22.0, 22000)
+        val waiting = e.location(52.0, 13.0, 3.0, 0.0, 22.0, 22000)!!
+        assertRouteBreak(waiting)
         e.tick(22.0); e.tick(25.0)
         assertEquals(listOf("start run"), cues)
         assertEquals(0.0, e.state.getDouble("activeSeconds"), .001)
+        val running = e.location(52.0, 13.0, 3.0, 1.0, 26.0, 26000)!!
+        assertEquals(waiting.getInt("sequence") + 1, running.getInt("sequence"))
+        assertTrue(running.getBoolean("active"))
+        assertEquals(52.0, running.getDouble("latitude"), .001)
+        assertEquals(13.0, running.getDouble("longitude"), .001)
     }
 
     @Test fun routeSpokenRemainderMatchesDisplayAndSkipsZero() {
@@ -256,7 +301,7 @@ class CardioEngineTest {
         val e = engine(listOf(step("a", 60.0)), indoor = false, cues = cues)
         for (second in 0..35) e.tick(second.toDouble())
         e.pause()
-        assertFalse(e.location(52.0, 13.0, 5.0, 1.0, 36.0, 36000)!!.getBoolean("active"))
+        assertRouteBreak(e.location(52.0, 13.0, 5.0, 1.0, 36.0, 36000)!!)
         val resumed = CardioEngine(JSONObject(e.state.toString()), cues::add)
         resumed.resume()
         for (second in 36..80) resumed.tick(second.toDouble())
@@ -298,7 +343,7 @@ class CardioEngineTest {
         }
         assertEquals("paused", e.state.getString("status"))
         assertTrue(e.state.getBoolean("autoPaused"))
-        e.location(52.00001, 13.0, 5.0, 1.0, 11.0, 11000)
+        assertRouteBreak(e.location(52.00001, 13.0, 5.0, 1.0, 11.0, 11000)!!)
         assertEquals("active", e.state.getString("status"))
         assertEquals(0.0, e.state.getDouble("distanceMeters"), .001)
     }

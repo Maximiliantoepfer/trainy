@@ -138,6 +138,62 @@ void main() {
     },
   );
   testWidgets(
+    'a recovered checkpoint can be muted before the recorder resumes',
+    (tester) async {
+      await tester.pumpWidget(
+        const MaterialApp(home: Scaffold(body: Text('Isolated recovery test'))),
+      );
+      final api = CardioHostApi();
+      expect(await api.state(), isNull);
+      expect(await api.prepare(true, ''), 'ready');
+      const id = 'trainy-recovery-smoke';
+      try {
+        await api.recover(
+          jsonEncode({
+            'version': 1,
+            'sessionId': id,
+            'name': 'Recovery test',
+            'status': 'active',
+            'sport': 'running',
+            'indoor': false,
+            'audioEnabled': true,
+            'activeSeconds': 42.0,
+            'stepSeconds': 42.0,
+            'gps': 'gpsReady',
+            'speed': 3.0,
+            'steps': [
+              {'id': 'easy', 'amount': 300, 'goal': 'time', 'movement': 'run'},
+            ],
+            'results': [],
+          }),
+        );
+        await api.setAudioEnabled(false);
+        final paused = jsonDecode((await api.state())!) as Map;
+        expect(paused['status'], 'paused');
+        expect(paused['gps'], 'gpsWaiting');
+        expect(paused['speed'], isNull);
+        expect(paused['audioEnabled'], false);
+        await api.resume();
+        Map state = {};
+        for (var i = 0; i < 20; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 250));
+          state = jsonDecode((await api.state())!) as Map;
+          if ((state['activeSeconds'] as num) > 42) break;
+        }
+        expect(state['status'], 'active');
+        expect(state['sessionId'], id);
+        expect(state['audioEnabled'], false);
+        expect(state['activeSeconds'] as num, greaterThan(42));
+      } finally {
+        final raw = await api.state();
+        if (raw != null && (jsonDecode(raw) as Map)['sessionId'] == id) {
+          await api.finish();
+          await api.acknowledge(id);
+        }
+      }
+    },
+  );
+  testWidgets(
     'native recorder starts, pauses, resumes and commits without a Flutter timer',
     (tester) async {
       await tester.pumpWidget(
