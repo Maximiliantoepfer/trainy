@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
@@ -70,6 +71,51 @@ Future<void> _mode(WidgetTester t, String label) async {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  testWidgets(
+    'running editor moves steps without drag and guards a pending save',
+    (t) async {
+      final attempt = Completer<void>();
+      final sent = <CardioWorkout>[];
+      final original = CardioWorkout(
+        name: 'Fahrtspiel',
+        steps: [CardioStep(name: 'A'), CardioStep(name: 'B')],
+      );
+      await mount(
+        t,
+        CardioEditorScreen(
+          workout: original,
+          units: DistanceSystem.metric,
+          lockSport: true,
+          saveLabel: 'Commit',
+          onSave: (value) {
+            sent.add(value);
+            return attempt.future;
+          },
+        ),
+      );
+      final menu = find.byType(PopupMenuButton<String>).first;
+      await t.ensureVisible(menu);
+      await t.tap(menu);
+      await t.pumpAndSettle();
+      expect(find.text('Nach oben'), findsNothing);
+      await t.tap(find.text('Nach unten'));
+      await t.pumpAndSettle();
+      await t.tap(find.text('Commit'));
+      await t.tap(find.text('Commit'));
+      await t.pump();
+      expect(sent.single.steps.map((s) => s.name), ['B', 'A']);
+      expect(original.steps.map((s) => s.name), ['A', 'B']);
+      expect(find.byType(CircularProgressIndicator), findsOneWidget);
+      expect(find.text('B').hitTestable(), findsNothing);
+      expect(await t.binding.handlePopRoute(), isTrue);
+      attempt.completeError(StateError('offline'));
+      await t.pumpAndSettle();
+      expect(find.text('Commit'), findsOneWidget);
+      expect(find.text('B').hitTestable(), findsOneWidget);
+      expect(t.takeException(), isNull);
+    },
+  );
 
   test(
     'running pace requires an unambiguous clock and uses the selected units',

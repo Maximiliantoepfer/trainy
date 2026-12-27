@@ -12,6 +12,7 @@ import 'package:trainy/providers/training_profile_provider.dart';
 import 'package:trainy/providers/workout_provider.dart';
 import 'package:trainy/repositories/workout_planning_repository.dart';
 import 'package:trainy/screens/exercise_screen.dart';
+import 'package:trainy/screens/strength_template_screen.dart';
 import 'package:trainy/screens/profile_onboarding_screen.dart';
 import 'package:trainy/screens/weekly_planner_screen.dart';
 import 'package:trainy/screens/workout_detail_screen.dart';
@@ -74,6 +75,16 @@ class Exercises extends v6.Exercises {
     values.add(value);
     notifyListeners();
     return value.id;
+  }
+}
+
+class _TemplateRepo extends WorkoutPlanningRepository {
+  final attempts = <WorkoutEditorDraft>[];
+  @override
+  Future<Workout> createWorkout(WorkoutEditorDraft draft) async {
+    attempts.add(draft);
+    if (attempts.length == 1) throw StateError('lost acknowledgement');
+    return Workout(id: 1, canonicalId: draft.creationId, name: draft.name);
   }
 }
 
@@ -185,6 +196,64 @@ void main() {
     await (FontLoader('MaterialIcons')
       ..addFont(rootBundle.load('fonts/MaterialIcons-Regular.otf'))).load();
     await CatalogRepository.instance.load();
+  });
+
+  testWidgets('a template without a location is a read-only preview', (
+    t,
+  ) async {
+    await v6.mount(
+      t,
+      ChangeNotifierProvider(
+        create: (_) => TrainingProfileProvider(store: Profiles()),
+        child: const StrengthTemplateScreen(code: 'fullBody'),
+      ),
+      width: 320,
+      scale: 1.6,
+    );
+    expect(find.textContaining('Richte zuerst'), findsOneWidget);
+    expect(find.text('Trainingsort einrichten'), findsOneWidget);
+    expect(find.text('Liegestütz'), findsOneWidget);
+    expect(find.text('Benötigte Geräte fehlen'), findsNothing);
+    expect(find.byIcon(Icons.warning_amber_rounded), findsNothing);
+    expect(find.byType(Checkbox), findsNothing);
+    expect(t.widget<FilledButton>(find.byType(FilledButton)).onPressed, isNull);
+    expect(t.takeException(), isNull);
+  });
+
+  testWidgets('a template retry keeps the original identity and targets', (
+    t,
+  ) async {
+    final profiles = Profiles()..values.add(record('Home'));
+    final repo = _TemplateRepo();
+    final workouts = WorkoutProvider(repository: repo);
+    addTearDown(workouts.dispose);
+    await v6.mount(
+      t,
+      ChangeNotifierProvider(
+        create: (_) => TrainingProfileProvider(store: profiles),
+        child: const StrengthTemplateScreen(code: 'fullBody'),
+      ),
+      workouts: workouts,
+      exercises: Exercises(),
+      width: 320,
+      scale: 1.6,
+    );
+    expect(find.text('Liegestütz'), findsOneWidget);
+    expect(find.text('Benötigte Geräte fehlen'), findsWidgets);
+    await t.tap(find.text('Speichern'));
+    await t.pumpAndSettle();
+    expect(repo.attempts, hasLength(1));
+    expect(workouts.workouts, isEmpty);
+    await t.tap(find.text('Speichern'));
+    await t.pumpAndSettle();
+    expect(repo.attempts, hasLength(2));
+    final first = repo.attempts.first;
+    expect(first.creationId, isNotNull);
+    expect(repo.attempts.last.creationId, first.creationId);
+    expect(workouts.workouts.single.canonicalId, first.creationId);
+    expect(first.exerciseIds, isNotEmpty);
+    expect(first.prescriptions.keys, orderedEquals(first.exerciseIds));
+    expect(t.takeException(), isNull);
   });
 
   testWidgets(

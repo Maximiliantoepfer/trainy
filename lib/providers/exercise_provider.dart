@@ -9,6 +9,7 @@ import '../models/catalog_exercise.dart';
 class ExerciseProvider extends ChangeNotifier {
   List<Exercise> _exercises = [];
   bool _isLoading = false;
+  bool _loaded = false;
   List<DuplicateSuggestion> openDuplicates = const [];
   Object? duplicateError;
   int _duplicateRevision = 0;
@@ -54,6 +55,7 @@ class ExerciseProvider extends ChangeNotifier {
 
   List<Exercise> get exercises => _exercises;
   bool get isLoading => _isLoading;
+  bool get loaded => _loaded;
 
   Future<void> loadExercises() async {
     _isLoading = true;
@@ -73,6 +75,7 @@ class ExerciseProvider extends ChangeNotifier {
         );
         await refreshDuplicates();
       }
+      _loaded = true;
     } finally {
       _isLoading = false;
       notifyListeners();
@@ -164,17 +167,22 @@ class ExerciseProvider extends ChangeNotifier {
     }
     notifyListeners();
 
-    await refreshDuplicates();
+    // Only personal exercises are candidates for the static catalog match.
+    // Inserting catalog rows does not change any candidate or catalog label.
+    if (catalogId == null || id != null) await refreshDuplicates();
     return exerciseId;
   }
 
   /// Materializes a catalog item only when the user actually selects it for
   /// tracking. The 876 bundled items are never seeded into SQLite.
   Future<int> addCatalogExercise(LocalizedCatalogExercise item) async {
-    final existing = await ExerciseDatabase.instance.findExerciseIdByCatalogId(
+    final existing = await ExerciseDatabase.instance.activateCatalogExercise(
       item.definition.id,
     );
-    if (existing != null) return existing;
+    if (existing != null) {
+      if (!_exercises.any((e) => e.id == existing)) await loadExercises();
+      return existing;
+    }
     final tracking = item.definition.tracking;
     return addOrUpdateExercise(
       name: item.content.name,

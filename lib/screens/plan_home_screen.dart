@@ -65,8 +65,13 @@ class _PlanHomeScreenState extends State<PlanHomeScreen>
   Widget build(BuildContext context) {
     super.build(context);
     final state = context.watch<TrainingProgramProvider>();
-    final active = context.watch<ActiveWorkoutProvider>();
-    final cardio = context.watch<CardioProvider>();
+    final active = context.select<ActiveWorkoutProvider, bool>(
+      (p) => p.isActive,
+    );
+    context.select<CardioProvider, Object>(
+      (p) => (p.revision, p.active, p.runtime?['name'], p.history.isNotEmpty),
+    );
+    final cardio = context.read<CardioProvider>();
     final progress = context.watch<ProgressProvider>();
     final hasActivity = progress.hasActivity || cardio.history.isNotEmpty;
     final gutter = ((MediaQuery.sizeOf(context).width - 7 * 48) / 2).clamp(
@@ -101,10 +106,10 @@ class _PlanHomeScreenState extends State<PlanHomeScreen>
         child: ListView(
           padding: EdgeInsets.fromLTRB(gutter, 8, gutter, 32),
           children: [
-            if (active.isActive || cardio.active)
+            if (active || cardio.active)
               Column(
                 children: [
-                  if (active.isActive) ...[
+                  if (active) ...[
                     const ActiveWorkoutBanner(),
                     const SizedBox(height: 16),
                   ],
@@ -143,7 +148,7 @@ class _PlanHomeScreenState extends State<PlanHomeScreen>
               PlanWeekView(
                 revision: (
                   progress.revision,
-                  Object.hash(cardio.revision, active.isActive, cardio.active),
+                  Object.hash(cardio.revision, active, cardio.active),
                 ),
                 program: state.active,
                 date: _date,

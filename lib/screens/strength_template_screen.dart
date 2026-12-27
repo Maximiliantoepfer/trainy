@@ -8,7 +8,8 @@ import '../models/workout_planning.dart';
 import '../providers/exercise_provider.dart';
 import '../providers/workout_provider.dart';
 import '../repositories/training_profile_repository.dart';
-import '../repositories/workout_planning_repository.dart';
+import '../providers/training_profile_provider.dart';
+import '../utils/uuid_v4.dart';
 import '../services/catalog_repository.dart';
 import '../services/strength_templates.dart';
 import '../widgets/strength_prescription_editor.dart';
@@ -23,6 +24,7 @@ class StrengthTemplateScreen extends StatefulWidget {
 
 class _StrengthTemplateState extends State<StrengthTemplateScreen> {
   final _catalog = CatalogRepository.instance;
+  final _creationId = UuidV4.generate();
   List<TrainingProfileRecord> _profiles = [];
   TrainingProfileRecord? _profile;
   final _selected = <String>{};
@@ -41,7 +43,10 @@ class _StrengthTemplateState extends State<StrengthTemplateScreen> {
   Future<void> _load() async {
     try {
       if (!await _catalog.load()) throw StateError('Catalog unavailable');
-      final repo = TrainingProfileRepository();
+      if (!mounted) return;
+      final TrainingProfileStore repo =
+          context.read<TrainingProfileProvider?>() ??
+          TrainingProfileRepository();
       final profiles = await repo.profiles(),
           preferred = await repo.selectedProfileId();
       if (!mounted) return;
@@ -70,8 +75,9 @@ class _StrengthTemplateState extends State<StrengthTemplateScreen> {
     _profile = p;
     _selected.clear();
     _choices.clear();
+    if (p == null) return;
     for (final e in _exercises) {
-      final choice = e.forEquipment(p?.equipmentCodes ?? {});
+      final choice = e.forEquipment(p.equipmentCodes);
       if (choice != null) {
         _choices[e.key] = choice;
         if (!e.extra) _selected.add(e.key);
@@ -96,8 +102,9 @@ class _StrengthTemplateState extends State<StrengthTemplateScreen> {
         }
       }
       if (!mounted) return;
-      final workout = await WorkoutPlanningRepository().createWorkout(
+      final workout = await context.read<WorkoutProvider>().createFromDraft(
         WorkoutEditorDraft(
+          creationId: _creationId,
           name: context.plan(widget.code),
           primaryGoal: WorkoutPrimaryGoal.strength,
           setupName: _profile!.name,
@@ -106,8 +113,6 @@ class _StrengthTemplateState extends State<StrengthTemplateScreen> {
           prescriptions: targets,
         ),
       );
-      if (!mounted) return;
-      await context.read<WorkoutProvider>().loadWorkouts();
       if (mounted) Navigator.pop(context, workout);
     } catch (_) {
       if (mounted) setState(() => _error = 'savingError');
@@ -126,6 +131,9 @@ class _StrengthTemplateState extends State<StrengthTemplateScreen> {
             )
             ?.name ??
         choice.catalogId;
+    if (_profile == null) {
+      return Card(child: ListTile(title: Text(name)));
+    }
     final available = _choices.containsKey(e.key);
     return Card(
       child: ListTile(
@@ -204,13 +212,24 @@ class _StrengthTemplateState extends State<StrengthTemplateScreen> {
   }
 
   @override
-  Widget build(BuildContext context) => Scaffold(
+  Widget build(BuildContext context) => PopScope(
+    canPop: !_busy,
+    child: AbsorbPointer(absorbing: _busy, child: _editor(context)),
+  );
+
+  Widget _editor(BuildContext context) => Scaffold(
     appBar: AppBar(title: Text(context.plan(widget.code))),
     bottomNavigationBar: SafeArea(
       minimum: const EdgeInsets.all(20),
       child: FilledButton(
         onPressed: !_ready || _busy || _selected.isEmpty ? null : _save,
-        child: Text(context.plan('save')),
+        child:
+            _busy
+                ? const SizedBox.square(
+                  dimension: 20,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+                : Text(context.plan('save')),
       ),
     ),
     body: ListView(
@@ -255,6 +274,12 @@ class _StrengthTemplateState extends State<StrengthTemplateScreen> {
                               },
                     ),
                     const SizedBox(height: 4),
+                  ] else ...[
+                    Text(
+                      context.plan('templateNeedsPlace'),
+                      textAlign: TextAlign.center,
+                    ),
+                    const SizedBox(height: 8),
                   ],
                   TextButton.icon(
                     icon: Icon(

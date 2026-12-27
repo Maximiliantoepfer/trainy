@@ -102,6 +102,25 @@ void main() {
     },
   );
 
+  test('an unavailable exercise rolls back the entire new workout', () async {
+    await profiles.save(profile('home'));
+    final provider = WorkoutProvider(repository: planning);
+    addTearDown(provider.dispose);
+    await expectLater(
+      provider.createWorkout(
+        name: 'Test',
+        profileId: 'home',
+        exerciseIds: [1, 9999],
+        creationId: 'missing-exercise',
+      ),
+      throwsStateError,
+    );
+    expect(provider.workouts, isEmpty);
+    expect(await db.query('workout_templates'), isEmpty);
+    expect(await db.query('workout_slots_v2'), isEmpty);
+    expect(await db.query('workouts'), isEmpty);
+  });
+
   test(
     'new workouts require an active profile; stable retry ID never duplicates',
     () async {

@@ -54,6 +54,7 @@ class ProgressProvider extends ChangeNotifier {
     }
     if (_disposed || generation != _planRevision) return;
     if (active == null) {
+      _planWeek = null;
       _datedPlanEntries = null;
       if (_programs != null && _entriesRequest == 0) {
         final saved = await WorkoutEntryDatabase.instance.hasEntries();
@@ -72,8 +73,11 @@ class ProgressProvider extends ChangeNotifier {
     );
     if (_disposed || generation != _planRevision) return;
     final week = entries.where((e) => !e.date.isBefore(monday)).toList();
-    _trainingDays = week.map((e) => e.date.weekday).toSet();
-    _weeklyGoal = week.length;
+    // Keep personal targets intact when the active plan is later paused.
+    _planWeek = (
+      days: week.map((e) => e.date.weekday).toSet(),
+      goal: week.length,
+    );
     _datedPlanEntries = entries;
   }
 
@@ -129,14 +133,15 @@ class ProgressProvider extends ChangeNotifier {
   bool _isLoading = false;
   bool _isSaving = false;
   Set<int> _trainingDays = {};
+  ({Set<int> days, int goal})? _planWeek;
   List<ProgramEntry>? _datedPlanEntries;
 
   List<WorkoutEntry> get entries => _entries;
   List<PinnedChart> get pinnedCharts => List.unmodifiable(_pinnedCharts);
-  int get weeklyGoal => _weeklyGoal;
+  int get weeklyGoal => _planWeek?.goal ?? _weeklyGoal;
   bool get isLoading => _isLoading;
   bool get isSaving => _isSaving;
-  Set<int> get trainingDays => _trainingDays;
+  Set<int> get trainingDays => _planWeek?.days ?? _trainingDays;
 
   /// Returns the effective insights widget order, validated against current pinned charts.
   List<String> get effectiveInsightsOrder {
@@ -249,7 +254,7 @@ class ProgressProvider extends ChangeNotifier {
 
   /// Returns explicitly set training days, or a heuristic fallback based on weeklyGoal.
   Set<int> get effectiveTrainingDays {
-    if (_trainingDays.isNotEmpty) return _trainingDays;
+    if (_planWeek != null || _trainingDays.isNotEmpty) return trainingDays;
     return _heuristicDays(_weeklyGoal);
   }
 

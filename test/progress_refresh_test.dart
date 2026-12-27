@@ -16,6 +16,7 @@ import 'package:trainy/providers/training_program_provider.dart';
 import 'package:trainy/providers/workout_provider.dart';
 import 'package:trainy/repositories/cardio_repository.dart';
 import 'package:trainy/repositories/training_program_repository.dart';
+import 'package:trainy/screens/cardio_history_screen.dart';
 import 'package:trainy/screens/plan_home_screen.dart';
 import 'package:trainy/screens/progress_screen.dart';
 import 'package:trainy/screens/workout_entry_detail_screen.dart';
@@ -23,15 +24,20 @@ import 'package:trainy/services/app_database.dart';
 import 'package:trainy/widgets/activity_day_badge.dart';
 import 'package:trainy/widgets/filtered_exercise_progress_chart.dart';
 import 'package:trainy/widgets/pinned_chart_card.dart';
+import 'package:trainy/widgets/running_recommendation_card.dart';
 import 'package:trainy/widgets/trainings_calendar.dart';
 import 'package:trainy/widgets/week_activity_card.dart';
 
 class _Runs extends CardioRepository {
+  final reads = <String?>[];
   @override
   Future<List<Map<String, dynamic>>> route(
     String id, {
     String? recordingId,
-  }) async => [];
+  }) async {
+    reads.add(recordingId);
+    return [];
+  }
 }
 
 class _Recorder extends CardioProvider {
@@ -42,12 +48,25 @@ class _Recorder extends CardioProvider {
     notifyListeners();
   }
 
+  int historyReads = 0;
+  @override
+  List<Map<String, Object?>> get history {
+    historyReads++;
+    return super.history;
+  }
+
   void tick() => notifyListeners();
 }
 
 class _Programs extends TrainingProgramRepository {
   List<ProgramEntry> rows = [];
   int confirmed = 0;
+  @override
+  Future<List<ProgramEntry>> entries(
+    TrainingProgram p,
+    DateTime from,
+    DateTime to,
+  ) async => rows;
   @override
   Future<List<ProgramEntry>> weekEntries(
     TrainingProgram? p,
@@ -262,6 +281,8 @@ void main() {
       await tester.pumpAndSettle();
       expect(progress.cardioDurations.single.$2, 80);
       expect(find.text('Runde'), findsOneWidget);
+      final routes = (recorder.repository as _Runs).reads;
+      expect(routes, hasLength(1));
       // The watch supplies the distance, not the plan status.
       recorder.publish([
         {
@@ -284,6 +305,7 @@ void main() {
       ]);
       await tester.pumpAndSettle();
       expect(progress.cardioDurations.single.$2, 110);
+      expect(routes, ['phone', 'watch']);
       expect(find.text('Teilweise absolviert'), findsOneWidget);
       recorder.publish([
         {
@@ -300,6 +322,68 @@ void main() {
       recorder.publish([]);
       await tester.pumpAndSettle();
       expect(find.text('Noch keine Einträge'), findsOneWidget);
+    },
+  );
+
+  testWidgets('Feedback skips expired payloads and ignores GPS ticks', (
+    tester,
+  ) async {
+    final recorder = _Recorder();
+    addTearDown(recorder.dispose);
+    recorder.publish([
+      {
+        ..._run(),
+        'started_at_utc':
+            _date.subtract(const Duration(days: 30)).millisecondsSinceEpoch,
+        'snapshot_json': 'unreadable',
+      },
+    ]);
+    await tester.pumpWidget(
+      _fixture(
+        recorder,
+        _Programs(),
+        child: const Scaffold(
+          body: RunningRecommendationCard(showFeedback: true),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    final reads = recorder.historyReads;
+    recorder.tick();
+    await tester.pumpAndSettle();
+    expect(recorder.historyReads, reads);
+    recorder.publish([_run()]);
+    await tester.pumpAndSettle();
+    expect(recorder.historyReads, greaterThan(reads));
+  });
+
+  testWidgets(
+    'The dedicated run history builds visible rows only without route queries',
+    (tester) async {
+      final recorder = _Recorder();
+      addTearDown(recorder.dispose);
+      recorder.publish(
+        List.generate(
+          2000,
+          (i) => {..._run(), 'id': 'r$i', 'name_snapshot': 'Runde $i'},
+        ),
+      );
+      await tester.pumpWidget(
+        _fixture(
+          recorder,
+          _Programs(),
+          child: const CardioHistoryScreen(),
+          scale: 2,
+        ),
+      );
+      await tester.pumpAndSettle();
+      final list = tester.widget<ListView>(find.byType(ListView));
+      expect(list.childrenDelegate, isA<SliverChildBuilderDelegate>());
+      expect(find.text('Runde 0'), findsOneWidget);
+      expect(find.text('Runde 1999'), findsNothing);
+      expect((recorder.repository as _Runs).reads, isEmpty);
+      expect(tester.takeException(), isNull);
     },
   );
 
@@ -407,74 +491,104 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  test(
-    'Delete releases only the exact activity, title survives hidden template and pinned chart IDs stay unique',
-    () async {
+  group('Isolated progress storage', () {
+    setUpAll(() {
       sqfliteFfiInit();
       databaseFactory = databaseFactoryFfi;
-      final dir = await Directory.systemTemp.createTemp('trainy-progress-');
+    });
+
+    test('Pausing a plan restores the personal goal and days', () async {
+      final dir = await Directory.systemTemp.createTemp('trainy-pause-');
       await databaseFactory.setDatabasesPath(dir.path);
-      final progress = ProgressProvider();
+      final plans = _Store(_Programs()..rows = [_session()])
+        ..active = TrainingProgram(id: 'p', name: 'Test', start: _date);
+      final progress = ProgressProvider(programs: plans);
       try {
-        final db = await AppDatabase.instance.database;
-        await db.insert('workouts', {'id': 1, 'name': 'Template'});
-        await db.insert('exercises', {
-          'id': 1,
-          'name': 'Squat',
-          'trackedFields': '{}',
-          'lastValues': '{}',
-          'defaultValues': '{}',
-          'units': '{}',
-        });
-        for (final stamp in [3, 4]) {
-          await db.insert('activity_sessions', {
-            'id': 'activity-$stamp',
-            'source_local_id': '1',
-            'name_snapshot': 'Copy $stamp',
-            'started_at_utc': stamp,
-            'created_at_utc': stamp,
-            'timezone_offset_minutes': 0,
-            'activity_type': 'strength',
-            'status': 'completed',
-            'selection_snapshot': jsonEncode({
-              'partial': true,
-              'entryTimestamp': stamp,
-            }),
-          });
-        }
-        await progress.saveWorkoutEntries(
-          workoutId: 1,
-          entryTimestamp: 3,
-          durationSeconds: 60,
-          setsByExercise: {
-            1: [
-              {'weight': '37.5', 'reps': '8'},
-            ],
-          },
-        );
-        expect(progress.entries.single.partial, isTrue);
-        expect(progress.entries.single.nameSnapshot, 'Copy 3');
-        await Future.wait([
-          progress.pinChart(1, 'weight'),
-          progress.pinChart(1, 'weight'),
-        ]);
-        expect(
-          progress.effectiveInsightsOrder.where((k) => k.startsWith('pinned:')),
-          hasLength(1),
-        );
-        await progress.deleteEntry(progress.entries.single);
-        expect(progress.entries, isEmpty);
-        final active = await db.query(
-          'activity_sessions',
-          where: "status='completed'",
-        );
-        expect(active.single['id'], 'activity-4');
-        expect(await db.rawQuery('PRAGMA foreign_key_check'), isEmpty);
+        await progress.setTrainingDays({1, 3, 5});
+        await progress.refreshEntries();
+        expect(progress.weeklyGoal, 1);
+        expect(progress.trainingDays, {_date.weekday});
+        plans.active = null;
+        await plans.load();
+        expect(progress.weeklyGoal, 3);
+        expect(progress.effectiveTrainingDays, {1, 3, 5});
       } finally {
         progress.dispose();
+        plans.dispose();
         await AppDatabase.instance.close();
         await dir.delete(recursive: true);
       }
-    },
-  );
+    });
+
+    test(
+      'Delete releases only the exact activity, title survives hidden template and pinned chart IDs stay unique',
+      () async {
+        final dir = await Directory.systemTemp.createTemp('trainy-progress-');
+        await databaseFactory.setDatabasesPath(dir.path);
+        final progress = ProgressProvider();
+        try {
+          final db = await AppDatabase.instance.database;
+          await db.insert('workouts', {'id': 1, 'name': 'Template'});
+          await db.insert('exercises', {
+            'id': 1,
+            'name': 'Squat',
+            'trackedFields': '{}',
+            'lastValues': '{}',
+            'defaultValues': '{}',
+            'units': '{}',
+          });
+          for (final stamp in [3, 4]) {
+            await db.insert('activity_sessions', {
+              'id': 'activity-$stamp',
+              'source_local_id': '1',
+              'name_snapshot': 'Copy $stamp',
+              'started_at_utc': stamp,
+              'created_at_utc': stamp,
+              'timezone_offset_minutes': 0,
+              'activity_type': 'strength',
+              'status': 'completed',
+              'selection_snapshot': jsonEncode({
+                'partial': true,
+                'entryTimestamp': stamp,
+              }),
+            });
+          }
+          await progress.saveWorkoutEntries(
+            workoutId: 1,
+            entryTimestamp: 3,
+            durationSeconds: 60,
+            setsByExercise: {
+              1: [
+                {'weight': '37.5', 'reps': '8'},
+              ],
+            },
+          );
+          expect(progress.entries.single.partial, isTrue);
+          expect(progress.entries.single.nameSnapshot, 'Copy 3');
+          await Future.wait([
+            progress.pinChart(1, 'weight'),
+            progress.pinChart(1, 'weight'),
+          ]);
+          expect(
+            progress.effectiveInsightsOrder.where(
+              (k) => k.startsWith('pinned:'),
+            ),
+            hasLength(1),
+          );
+          await progress.deleteEntry(progress.entries.single);
+          expect(progress.entries, isEmpty);
+          final active = await db.query(
+            'activity_sessions',
+            where: "status='completed'",
+          );
+          expect(active.single['id'], 'activity-4');
+          expect(await db.rawQuery('PRAGMA foreign_key_check'), isEmpty);
+        } finally {
+          progress.dispose();
+          await AppDatabase.instance.close();
+          await dir.delete(recursive: true);
+        }
+      },
+    );
+  });
 }

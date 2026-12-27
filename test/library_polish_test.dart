@@ -119,6 +119,33 @@ void main() {
     },
   );
 
+  testWidgets('empty running search scrolls at 200% and resets the sport', (
+    t,
+  ) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(320, 740);
+    addTearDown(t.view.resetPhysicalSize);
+    addTearDown(t.view.resetDevicePixelRatio);
+    await t.pumpWidget(_app(scale: 2));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Übungen'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Laufen'));
+    await t.pumpAndSettle();
+    await t.enterText(find.byType(TextField), 'zzzzzzzz');
+    await t.pumpAndSettle();
+    expect(t.takeException(), isNull);
+    final reset = find.text('Zurücksetzen');
+    await t.ensureVisible(reset);
+    await t.pumpAndSettle();
+    await t.tap(reset);
+    await t.pumpAndSettle();
+    expect(
+      t.widget<ChoiceChip>(find.widgetWithText(ChoiceChip, 'Alle')).selected,
+      isTrue,
+    );
+    expect(t.takeException(), isNull);
+  });
   for (final dark in [false, true]) {
     testWidgets(
       'one heading with accessible help on a small screen at 200%, dark=$dark',

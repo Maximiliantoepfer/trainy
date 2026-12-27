@@ -93,6 +93,10 @@ class _TrainingsCalendarState extends State<TrainingsCalendar> {
 
   Widget _calendar(BuildContext context, List<ProgramEntry>? scheduled) {
     final days = _buildMonthDays(_visibleMonthFirstDay);
+    final sessionsByDay = <String, List<ProgramEntry>>{};
+    for (final entry in scheduled ?? const <ProgramEntry>[]) {
+      (sessionsByDay[dateKey(entry.date)] ??= []).add(entry);
+    }
     final activityMap = _activityByDay(widget.entries);
     for (final d in widget.additionalCompleted) {
       activityMap.update(_key(d), (n) => n + 1, ifAbsent: () => 1);
@@ -178,8 +182,7 @@ class _TrainingsCalendarState extends State<TrainingsCalendar> {
             final d = days[i];
             final isCurrentMonth = d.month == _visibleMonthFirstDay.month;
             final cnt = activityMap[_key(d)] ?? 0;
-            final unified =
-                scheduled?.where((e) => dateKey(e.date) == dateKey(d)).toList();
+            final unified = sessionsByDay[dateKey(d)];
             final planned =
                 scheduled == null ? _plannedForWeekday(d.weekday) : <Workout>[];
             final cardioPlanned =

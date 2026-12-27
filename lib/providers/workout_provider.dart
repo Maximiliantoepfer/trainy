@@ -42,18 +42,20 @@ class WorkoutProvider extends ChangeNotifier {
     String? profileId,
     List<int> exerciseIds = const [],
     String? creationId,
-  }) async {
-    final workout = await _repository.createWorkout(
-      WorkoutEditorDraft(
-        name: name,
-        description: description,
-        primaryGoal: primaryGoal,
-        setupName: setupName,
-        profileId: profileId,
-        exerciseIds: exerciseIds,
-        creationId: creationId,
-      ),
-    );
+  }) => createFromDraft(
+    WorkoutEditorDraft(
+      name: name,
+      description: description,
+      primaryGoal: primaryGoal,
+      setupName: setupName,
+      profileId: profileId,
+      exerciseIds: exerciseIds,
+      creationId: creationId,
+    ),
+  );
+
+  Future<Workout> createFromDraft(WorkoutEditorDraft draft) async {
+    final workout = await _repository.createWorkout(draft);
     _workouts = [
       ..._workouts.where((value) => value.canonicalId != workout.canonicalId),
       workout,

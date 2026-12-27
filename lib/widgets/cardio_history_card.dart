@@ -19,9 +19,9 @@ class CardioHistoryCard extends StatefulWidget {
 }
 
 class _CardioHistoryCardState extends State<CardioHistoryCard> {
-  late final _route = context.read<CardioProvider>().repository.route(
-    widget.row['id'] as String,
-  );
+  (String, String?, String?)? _source;
+  Future<List<Map<String, dynamic>>>? _route;
+
   @override
   Widget build(BuildContext context) {
     final snapshot =
@@ -30,9 +30,23 @@ class _CardioHistoryCardState extends State<CardioHistoryCard> {
     final original =
         jsonDecode(widget.row['runtime_json'] as String? ?? '{}')
             as Map<String, dynamic>;
-    final runtime =
-        CardioRecording.preferred(snapshot, original)?.runtime ?? original;
-    final units = context.read<CardioProvider>().profile.units;
+    final recording = CardioRecording.preferred(snapshot, original);
+    final runtime = recording?.runtime ?? original;
+    final units = context.select<CardioProvider, DistanceSystem>(
+      (p) => p.profile.units,
+    );
+    final source = (
+      widget.row['id'] as String,
+      recording?.id,
+      recording?.routeState,
+    );
+    if (_source != source) {
+      _source = source;
+      _route = context.read<CardioProvider>().repository.route(
+        source.$1,
+        recordingId: recording?.id,
+      );
+    }
     // The chosen watch may supply the measurements, never the plan status.
     final partial =
         snapshot['assignedPartial'] == true ||
@@ -63,6 +77,7 @@ class _CardioHistoryCardState extends State<CardioHistoryCard> {
           (Icons.speed_rounded, CardioUnits.pace(meters / seconds, units)),
       ],
       footer: FutureBuilder<List<Map<String, dynamic>>>(
+        key: ValueKey(source),
         future: _route,
         builder:
             (c, s) =>

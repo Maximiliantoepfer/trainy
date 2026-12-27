@@ -12,7 +12,16 @@ class RunningRecommendationCard extends StatelessWidget {
   final bool showFeedback;
   @override
   Widget build(BuildContext context) {
-    final p = context.watch<CardioProvider>();
+    context.select<CardioProvider, Object>(
+      (p) => (
+        p.revision,
+        p.automaticAdjustment,
+        p.recommendation,
+        p.recommendationError,
+        p.profile.units,
+      ),
+    );
+    final p = context.read<CardioProvider>();
     final applied = p.automaticAdjustment;
     if (applied != null) {
       return Column(
@@ -30,15 +39,17 @@ class RunningRecommendationCard extends StatelessWidget {
     final recommendation = p.recommendation;
     Map<String, Object?>? feedbackRun;
     if (showFeedback && recommendation == null) {
+      final now = DateTime.now();
       for (final row in p.history) {
-        final r = cardioHistoryRuntime(row);
-        final s = jsonDecode(row['snapshot_json'] as String) as Map;
         final date = DateTime.fromMillisecondsSinceEpoch(
           row['started_at_utc'] as int,
         );
+        // The repository returns sessions newest first. Skip older payloads.
+        if (now.difference(date).inDays > 28) break;
+        final r = cardioHistoryRuntime(row);
+        final s = jsonDecode(row['snapshot_json'] as String) as Map;
         final feedback = s['feedback'] as Map?;
         if (r['sport'] == 'running' &&
-            DateTime.now().difference(date).inDays <= 28 &&
             (feedback == null ||
                 feedback['recovery'] == null ||
                 (s['health'] != null && feedback['continuous'] == null))) {

@@ -309,7 +309,7 @@ class WorkoutPlanningRepository {
     final setupId = UuidV4.generate();
     final localId = DateTime.now().microsecondsSinceEpoch;
     final now = DateTime.now().toUtc().millisecondsSinceEpoch;
-    await _database.transaction((txn) async {
+    final created = await _database.transaction((txn) async {
       if (draft.profileId == null) {
         throw ArgumentError('An active profile is required.');
       }
@@ -324,7 +324,7 @@ class WorkoutPlanningRepository {
         where: 'id = ?',
         whereArgs: [canonicalId],
       );
-      if (previous.isNotEmpty) return;
+      if (previous.isNotEmpty) return false;
       await txn.insert('workout_templates', {
         'id': canonicalId,
         'legacy_local_id': localId,
@@ -391,7 +391,9 @@ class WorkoutPlanningRepository {
           draft.exerciseIds[index],
           now,
         );
-        if (canonicalExerciseId == null) continue;
+        if (canonicalExerciseId == null) {
+          throw StateError('Exercise unavailable');
+        }
         final slotId = UuidV4.generate();
         await txn.insert('workout_slots_v2', {
           'id': slotId,
@@ -423,8 +425,9 @@ class WorkoutPlanningRepository {
           'sort': index,
         }, conflictAlgorithm: ConflictAlgorithm.replace);
       }
+      return true;
     });
-    if (draft.creationId != null) {
+    if (!created) {
       return (await workouts()).firstWhere((w) => w.canonicalId == canonicalId);
     }
     return Workout(

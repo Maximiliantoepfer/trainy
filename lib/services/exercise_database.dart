@@ -59,7 +59,7 @@ class ExerciseDatabase {
     }
     final existingStandardKey = existing?['standardKey'] as String?;
     final existingName = existing?['name'] as String?;
-    final exerciseId = id ?? DateTime.now().millisecondsSinceEpoch;
+    final exerciseId = id ?? DateTime.now().microsecondsSinceEpoch;
     final e = Exercise(
       id: exerciseId,
       name: name,
@@ -196,15 +196,32 @@ class ExerciseDatabase {
     return rows.map((row) => _fromRow(row, labels, images)).toList();
   }
 
-  Future<int?> findExerciseIdByCatalogId(String catalogId) async {
-    final rows = await (await _db).query(
+  /// Re-selecting an archived catalog exercise restores its identity and notes.
+  /// A merge can only be undone explicitly, never by opening a template.
+  Future<int?> activateCatalogExercise(String catalogId) async {
+    final db = await _db;
+    final rows = await db.query(
       'exercises',
-      columns: ['id'],
+      columns: ['id', 'isArchived'],
       where: 'catalogId = ?',
       whereArgs: [catalogId],
+      orderBy: 'isArchived ASC',
       limit: 1,
     );
-    return rows.isEmpty ? null : (rows.single['id'] as num).toInt();
+    if (rows.isEmpty) return null;
+    final id = rows.single['id'] as int;
+    if (rows.single['isArchived'] == 1) {
+      final restored = await db.update(
+        'exercises',
+        {'isArchived': 0},
+        where:
+            'id = ? AND catalogId = ? AND NOT EXISTS ('
+            'SELECT 1 FROM exercise_redirects WHERE sourceExerciseId = ? AND undoneAt IS NULL)',
+        whereArgs: [id, catalogId, id],
+      );
+      if (restored != 1) throw StateError('Catalog exercise unavailable.');
+    }
+    return id;
   }
 
   Future<void> deleteExercise(int id) async {

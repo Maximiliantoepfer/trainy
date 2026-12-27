@@ -237,7 +237,8 @@ class _ExerciseScreenState extends State<ExerciseScreen>
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      context.read<ExerciseProvider>().loadExercises();
+      final exercises = context.read<ExerciseProvider>();
+      if (!exercises.loaded && !exercises.isLoading) exercises.loadExercises();
       if (context.read<TrainingProfileProvider?>() == null) _loadProfiles();
     });
   }
@@ -280,7 +281,7 @@ class _ExerciseScreenState extends State<ExerciseScreen>
         );
       }
     }
-    final list = [...provider.exercises];
+    final list = _runningOnly ? const <Exercise>[] : provider.exercises;
     final scheme = Theme.of(context).colorScheme;
     final catalog = CatalogRepository.instance;
     final normalizedQuery = CatalogRepository.normalizeSearchText(
@@ -329,7 +330,7 @@ class _ExerciseScreenState extends State<ExerciseScreen>
             ),
           );
     final catalogValues =
-        catalog.isLoaded
+        !_runningOnly && catalog.isLoaded
             ? catalog
                 .search(
                   Localizations.localeOf(context).languageCode,
@@ -353,8 +354,12 @@ class _ExerciseScreenState extends State<ExerciseScreen>
       for (final exercise in customExercises)
         LibraryExerciseItem.custom(exercise),
     ];
-    if (_runningOnly) libraryItems.clear();
-    final cardio = context.watch<CardioProvider?>();
+    final cardio = context.select(
+      (CardioProvider? p) =>
+          p == null
+              ? null
+              : (runningBlocks: p.runningBlocks, profile: p.profile),
+    );
     final showRunning =
         (_runningOnly ||
             _catalogQuery.goalCode == null ||
@@ -386,7 +391,7 @@ class _ExerciseScreenState extends State<ExerciseScreen>
                 .toList()
             : <String>[];
 
-    final isActive = context.watch<ActiveWorkoutProvider>().isActive;
+    final isActive = context.select((ActiveWorkoutProvider p) => p.isActive);
 
     return Scaffold(
       appBar:
@@ -516,7 +521,16 @@ class _ExerciseScreenState extends State<ExerciseScreen>
                             ),
                             selected: _runningOnly == onlyRuns,
                             onSelected:
-                                (_) => setState(() => _runningOnly = onlyRuns),
+                                (_) => setState(() {
+                                  _runningOnly = onlyRuns;
+                                  if (onlyRuns) {
+                                    _catalogQuery = _catalogQuery.copyWith(
+                                      clearGoal: true,
+                                      clearProfile: true,
+                                      clearEquipment: true,
+                                    );
+                                  }
+                                }),
                           ),
                     ],
                   ),
@@ -699,12 +713,19 @@ class _ExerciseScreenState extends State<ExerciseScreen>
       profiles: _profiles,
     );
     if (!mounted || result == null) return;
-    setState(() => _catalogQuery = result);
+    setState(() {
+      _catalogQuery = result;
+      if (result.profileId != null ||
+          result.goalCode != null && result.goalCode != 'cardio') {
+        _runningOnly = false;
+      }
+    });
   }
 
   void _resetLibraryFilters() {
     setState(() {
       _catalogQuery = const CatalogQuery();
+      _runningOnly = false;
       _searchCtrl.clear();
     });
   }
@@ -1181,8 +1202,9 @@ class _EmptyState extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(40),
+      child: SingleChildScrollView(
+        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -1205,6 +1227,7 @@ class _EmptyState extends StatelessWidget {
               hasQueryOrFilters
                   ? context.l10n.noMatchingExercises
                   : context.l10n.noExercises,
+              textAlign: TextAlign.center,
               style: Theme.of(context).textTheme.titleLarge,
             ),
             const SizedBox(height: 8),
@@ -1212,6 +1235,7 @@ class _EmptyState extends StatelessWidget {
               hasQueryOrFilters
                   ? context.l10n.noMatchingExercisesDescription
                   : context.l10n.noExercisesDescription,
+              textAlign: TextAlign.center,
               style: Theme.of(
                 context,
               ).textTheme.bodyMedium?.copyWith(color: scheme.onSurfaceVariant),

@@ -12,7 +12,9 @@ class CardioHistoryScreen extends StatelessWidget {
   const CardioHistoryScreen({super.key});
   @override
   Widget build(BuildContext context) {
-    final p = context.watch<CardioProvider>();
+    context.select<CardioProvider, int>((p) => p.revision);
+    final p = context.read<CardioProvider>();
+    final history = p.history;
     return Scaffold(
       appBar: AppBar(
         title: Text(context.cardio('history')),
@@ -30,45 +32,54 @@ class CardioHistoryScreen extends StatelessWidget {
       ),
       body: RefreshIndicator(
         onRefresh: p.load,
-        child: ListView(
+        child: ListView.builder(
+          physics: const AlwaysScrollableScrollPhysics(),
           padding: const EdgeInsets.all(20),
-          children: [
-            if (p.history.isEmpty) Text(context.cardio('noData')),
-            for (final r in p.history)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 12),
-                child: Card(
-                  child: ListTile(
-                    title: Text(
-                      r['name_snapshot'] as String? ?? context.cardio('cardio'),
-                    ),
-                    subtitle: Text(
-                      DateFormat.yMMMEd(
-                        Localizations.localeOf(context).toString(),
-                      ).add_Hm().format(
-                        DateTime.fromMillisecondsSinceEpoch(
-                          r['started_at_utc'] as int,
-                        ),
+          itemCount: history.isEmpty ? 1 : history.length,
+          itemBuilder: (context, index) {
+            if (history.isEmpty) {
+              return Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Text(context.cardio('noData')),
+                ),
+              );
+            }
+            final r = history[index];
+            return Padding(
+              padding: const EdgeInsets.only(bottom: 12),
+              child: Card(
+                child: ListTile(
+                  title: Text(
+                    r['name_snapshot'] as String? ?? context.cardio('cardio'),
+                  ),
+                  subtitle: Text(
+                    DateFormat.yMMMEd(
+                      Localizations.localeOf(context).toString(),
+                    ).add_Hm().format(
+                      DateTime.fromMillisecondsSinceEpoch(
+                        r['started_at_utc'] as int,
                       ),
                     ),
-                    trailing: const Icon(Icons.chevron_right),
-                    onTap:
-                        () => Navigator.push(
-                          context,
-                          MaterialPageRoute(
-                            builder:
-                                (_) => CardioSummaryScreen(
-                                  runtime: cardioHistoryRuntime(r),
-                                  snapshot:
-                                      jsonDecode(r['snapshot_json'] as String)
-                                          as Map<String, dynamic>,
-                                ),
-                          ),
-                        ),
                   ),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap:
+                      () => Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder:
+                              (_) => CardioSummaryScreen(
+                                runtime: cardioHistoryRuntime(r),
+                                snapshot:
+                                    jsonDecode(r['snapshot_json'] as String)
+                                        as Map<String, dynamic>,
+                              ),
+                        ),
+                      ),
                 ),
               ),
-          ],
+            );
+          },
         ),
       ),
     );

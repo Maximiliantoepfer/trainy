@@ -1052,7 +1052,7 @@ class _WorkoutDetailScreenState extends State<WorkoutDetailScreen> {
       ).showSnackBar(SnackBar(content: Text(context.l10n.noExercisesToStart)));
       return;
     }
-    if (!mounted) return;
+    setState(() => _busy = true);
     try {
       await _startSetup(selected);
     } catch (error, stack) {
@@ -1062,6 +1062,8 @@ class _WorkoutDetailScreenState extends State<WorkoutDetailScreen> {
           context,
         ).showSnackBar(SnackBar(content: Text(context.l10n.workoutEditFailed)));
       }
+    } finally {
+      if (mounted) setState(() => _busy = false);
     }
   }
 

@@ -6,6 +6,7 @@ import '../providers/cardio_provider.dart';
 import '../l10n/refinement_l10n.dart';
 import '../l10n/cardio_l10n.dart';
 import '../l10n/plan_l10n.dart';
+import '../l10n/l10n.dart';
 import '../l10n/running_editor_l10n.dart';
 import '../l10n/running_pace_l10n.dart';
 import '../models/cardio.dart';
@@ -216,6 +217,7 @@ class _CardioEditorState extends State<CardioEditorScreen> {
       setState(() => _error = context.cardio('invalid'));
       return;
     }
+    FocusScope.of(context).unfocus();
     setState(() => _saving = true);
     try {
       await widget.onSave?.call(w);
@@ -230,8 +232,18 @@ class _CardioEditorState extends State<CardioEditorScreen> {
     }
   }
 
+  void _move(int from, int to) {
+    if (_saving || from == to) return;
+    setState(() => _steps.insert(to, _steps.removeAt(from)));
+  }
+
   @override
-  Widget build(BuildContext context) => Scaffold(
+  Widget build(BuildContext context) => PopScope(
+    canPop: !_saving,
+    child: AbsorbPointer(absorbing: _saving, child: _editor(context)),
+  );
+
+  Widget _editor(BuildContext context) => Scaffold(
     appBar: AppBar(title: Text(context.cardio('edit'))),
     bottomNavigationBar: SafeArea(
       minimum: const EdgeInsets.all(16),
@@ -246,7 +258,13 @@ class _CardioEditorState extends State<CardioEditorScreen> {
             ),
           FilledButton(
             onPressed: _saving ? null : _save,
-            child: Text(widget.saveLabel ?? context.cardio('save')),
+            child:
+                _saving
+                    ? const SizedBox.square(
+                      dimension: 20,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                    : Text(widget.saveLabel ?? context.cardio('save')),
           ),
         ],
       ),
@@ -311,11 +329,7 @@ class _CardioEditorState extends State<CardioEditorScreen> {
           shrinkWrap: true,
           physics: const NeverScrollableScrollPhysics(),
           itemCount: _steps.length,
-          onReorder:
-              (from, to) => setState(() {
-                if (to > from) to--;
-                _steps.insert(to, _steps.removeAt(from));
-              }),
+          onReorder: (from, to) => _move(from, to > from ? to - 1 : to),
           itemBuilder: (context, i) {
             final s = _steps[i];
             return Card(
@@ -329,6 +343,10 @@ class _CardioEditorState extends State<CardioEditorScreen> {
                 subtitle: Text(cardioStepDescription(s, widget.units, context)),
                 trailing: PopupMenuButton<String>(
                   onSelected: (v) {
+                    if (v == 'up' || v == 'down') {
+                      _move(i, i + (v == 'up' ? -1 : 1));
+                      return;
+                    }
                     if (v == 'saveBlock') {
                       _saveBlock(s);
                       return;
@@ -350,6 +368,16 @@ class _CardioEditorState extends State<CardioEditorScreen> {
                           PopupMenuItem(
                             value: 'saveBlock',
                             child: Text(context.runEdit('saveBlock')),
+                          ),
+                        if (i > 0)
+                          PopupMenuItem(
+                            value: 'up',
+                            child: Text(context.l10n.moveUp),
+                          ),
+                        if (i + 1 < _steps.length)
+                          PopupMenuItem(
+                            value: 'down',
+                            child: Text(context.l10n.moveDown),
                           ),
                         for (final k in ['copy', 'delete'])
                           PopupMenuItem(
@@ -614,7 +642,7 @@ class _CardioStepState extends State<CardioStepScreen> {
     text: widget.step.maxHeartRate?.toString() ?? '',
   );
   String? _error, _cue;
-  bool _sending = false;
+  bool _sending = false, _savingBlock = false;
   CardioProvider? _speaker;
   bool get _running => widget.sport == CardioSport.running;
   bool get _cycling => widget.sport == CardioSport.cycling;
@@ -736,13 +764,14 @@ class _CardioStepState extends State<CardioStepScreen> {
     final step = _readStep();
     if (step == null) return;
     if (widget.onSaveBlock != null) {
-      setState(() => _sending = true);
+      FocusScope.of(context).unfocus();
+      setState(() => _sending = _savingBlock = true);
       try {
         await widget.onSaveBlock!(step);
       } catch (_) {
         if (mounted) {
           setState(() {
-            _sending = false;
+            _sending = _savingBlock = false;
             _error = context.plan('savingError');
           });
         }
@@ -836,7 +865,12 @@ class _CardioStepState extends State<CardioStepScreen> {
     ),
   );
   @override
-  Widget build(BuildContext context) => Scaffold(
+  Widget build(BuildContext context) => PopScope(
+    canPop: !_savingBlock,
+    child: AbsorbPointer(absorbing: _savingBlock, child: _editor(context)),
+  );
+
+  Widget _editor(BuildContext context) => Scaffold(
     appBar: AppBar(
       title: Text(
         widget.paceOnly ? context.runEdit('pace') : context.cardio('edit'),

@@ -3,9 +3,83 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:trainy/services/app_database.dart';
 import 'package:trainy/services/exercise_database.dart';
+import 'package:trainy/providers/exercise_provider.dart';
+import 'package:trainy/services/catalog_repository.dart';
+
+class _Provider extends ExerciseProvider {
+  int scans = 0;
+
+  @override
+  Future<void> refreshDuplicates() async {
+    scans++;
+  }
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  test(
+    'catalog inserts preserve distinct exercises without rescanning aliases',
+    () async {
+      sqfliteFfiInit();
+      databaseFactory = databaseFactoryFfi;
+      final directory = await Directory.systemTemp.createTemp(
+        'trainy-template-',
+      );
+      await databaseFactory.setDatabasesPath(directory.path);
+      final provider = _Provider();
+      try {
+        final catalog = CatalogRepository.instance;
+        expect(await catalog.load(), isTrue);
+        final ids = <int>{};
+        for (final item in catalog.definitions.take(8)) {
+          ids.add(
+            await provider.addCatalogExercise(
+              catalog.localized(item.id, 'de')!,
+            ),
+          );
+        }
+        expect(ids, hasLength(8));
+        expect(provider.scans, 0);
+        expect(await ExerciseDatabase.instance.getAllExercises(), hasLength(8));
+        await provider.addOrUpdateExercise(
+          name: 'Eigene Übung',
+          trackSets: true,
+          trackReps: true,
+          trackWeight: false,
+          trackDuration: false,
+        );
+        expect(provider.scans, 1);
+
+        final item = catalog.localized(catalog.definitions.first.id, 'de')!;
+        await provider.deleteExercise(ids.first);
+        expect(provider.exercises.any((e) => e.id == ids.first), isFalse);
+        expect(await provider.addCatalogExercise(item), ids.first);
+        expect(
+          provider.exercises.where((e) => e.id == ids.first),
+          hasLength(1),
+        );
+
+        final merged = ids.elementAt(1);
+        await ExerciseDatabase.instance.mergeExercises(merged, ids.first);
+        await expectLater(
+          provider.addCatalogExercise(
+            catalog.localized(catalog.definitions.elementAt(1).id, 'de')!,
+          ),
+          throwsStateError,
+        );
+        expect(
+          (await ExerciseDatabase.instance.getAllExercises()).any(
+            (e) => e.id == merged,
+          ),
+          isFalse,
+        );
+      } finally {
+        provider.dispose();
+        await AppDatabase.instance.close();
+        await directory.delete(recursive: true);
+      }
+    },
+  );
   test(
     'duplicate checks publish high-confidence suggestions once, retain decisions and remove stale rows',
     () async {

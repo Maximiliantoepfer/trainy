@@ -247,9 +247,11 @@ void main() {
     final counts = <int>[];
     var created = 0;
     for (final n in [1, 20, 100]) {
+      data.reads = 0;
       while (created < n) {
         await repository.createWorkout(
           WorkoutEditorDraft(
+            creationId: 'draft-$created',
             name: 'Workout ${++created}',
             primaryGoal: WorkoutPrimaryGoal.strength,
             setupName: 'Home',
@@ -259,7 +261,7 @@ void main() {
           ),
         );
       }
-      data.reads = 0;
+      expect(data.reads, 0, reason: 'A new draft must not reload the library');
       final duration = Stopwatch()..start();
       final list = await repository.workouts();
       duration.stop();

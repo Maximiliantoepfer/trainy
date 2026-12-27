@@ -60,7 +60,6 @@ class _TrainingLibraryScreenState extends State<TrainingLibraryScreen> {
       context,
       MaterialPageRoute(builder: (_) => WorkoutDetailScreen(workout: w)),
     );
-    if (mounted) await context.read<WorkoutProvider>().loadWorkouts();
   }
 
   Future<void> _create() async {
@@ -91,23 +90,24 @@ class _TrainingLibraryScreenState extends State<TrainingLibraryScreen> {
               ),
         ),
       );
-      if (!mounted) return;
-      await context.read<WorkoutProvider>().loadWorkouts();
       if (w != null && mounted) await _strength(w);
     } else {
       await Navigator.push(
         context,
         MaterialPageRoute(builder: (_) => CardioTemplatePicker(sport: sport)),
       );
-      if (mounted) await context.read<CardioProvider>().load();
     }
   }
 
   Widget _workouts() {
-    final cardio = context.watch<CardioProvider>();
+    final cardio = context.read<CardioProvider>();
+    final savedRuns = context.select<CardioProvider, List<CardioWorkout>>(
+      (provider) => provider.workouts,
+    );
     final query = workoutQuery(_search.text);
     final searching = query.isNotEmpty;
-    final exercises = context.watch<ExerciseProvider?>()?.exercises;
+    final exercises =
+        searching ? context.watch<ExerciseProvider?>()?.exercises : null;
     final names = {
       if (searching && exercises != null)
         for (final e in exercises) e.id: displayExerciseName(context, e),
@@ -150,7 +150,7 @@ class _TrainingLibraryScreenState extends State<TrainingLibraryScreen> {
       }
     }
     final running =
-        cardio.workouts
+        savedRuns
             .where(
               (w) =>
                   !widget.pickWorkout &&

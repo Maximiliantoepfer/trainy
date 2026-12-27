@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:trainy/providers/active_workout_provider.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 import 'package:trainy/l10n/generated/app_localizations.dart';
@@ -38,6 +40,14 @@ class Exercises extends ExerciseProvider {
 
 class Planning extends WorkoutPlanningRepository {
   Workout workout = Workout(id: 7, name: 'Ganzkörper', canonicalId: 'workout');
+  final pendingLaunch = Completer<WorkoutLaunchPlan>();
+  int launches = 0;
+  @override
+  Future<WorkoutLaunchPlan> launchPlanForSetup(String setupId) {
+    launches++;
+    return pendingLaunch.future;
+  }
+
   bool fail = false;
   bool failNextRead = false;
   int groupWrites = 0;
@@ -149,6 +159,7 @@ Future<void> mount(
     MultiProvider(
       providers: [
         ChangeNotifierProvider<WorkoutProvider>.value(value: workouts),
+        ChangeNotifierProvider(create: (_) => ActiveWorkoutProvider()),
         ChangeNotifierProvider<ExerciseProvider>(create: (_) => Exercises()),
       ],
       child: MaterialApp(
@@ -184,6 +195,23 @@ Future<void> mount(
 }
 
 void main() {
+  testWidgets('double tapping start only prepares one strength session', (
+    tester,
+  ) async {
+    final repo = Planning();
+    await mount(tester, repo);
+    final start = find.byIcon(Icons.play_arrow);
+    await tester.tap(start);
+    await tester.tap(start);
+    expect(repo.launches, 1);
+    repo.pendingLaunch.completeError(StateError('setup changed'));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    await tester.tap(start);
+    await tester.pumpAndSettle();
+    expect(repo.launches, 2);
+  });
+
   testWidgets(
     'tap toggles selections, last deselection closes toolbar, X and back cancel',
     (tester) async {
