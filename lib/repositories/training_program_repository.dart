@@ -2661,10 +2661,23 @@ class TrainingProgramRepository {
   ) => db.transaction((txn) async {
     final result =
         p == null ? <ProgramEntry>[] : await _entries(txn, p, from, to);
+    // A linked workout may have been recorded before or after its appointment.
+    // Narrowing the visible range must never turn it into a free workout.
     final rows = await txn.query(
       'activity_sessions',
-      where: "status='completed' AND started_at_utc>=? AND started_at_utc<?",
-      whereArgs: [from.millisecondsSinceEpoch, to.millisecondsSinceEpoch],
+      where: """
+        status='completed' AND started_at_utc>=? AND started_at_utc<?
+        AND id NOT IN (SELECT session_id FROM cardio_occurrences
+          WHERE plan_id=? AND session_id IS NOT NULL)
+        AND id NOT IN (SELECT session_id FROM strength_session_links
+          WHERE plan_id=? AND session_id IS NOT NULL)
+        """,
+      whereArgs: [
+        from.millisecondsSinceEpoch,
+        to.millisecondsSinceEpoch,
+        p?.id,
+        p?.id,
+      ],
     );
     final linked = result.map((e) => e.sessionId).toSet();
     final extras = rows.where((r) => !linked.contains(r['id']));

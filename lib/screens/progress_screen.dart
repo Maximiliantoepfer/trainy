@@ -10,6 +10,7 @@ import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 
 import '../providers/progress_provider.dart';
+import '../repositories/session_work.dart';
 import '../providers/workout_provider.dart';
 import '../models/workout_entry.dart';
 import '../models/workout.dart';
@@ -220,6 +221,7 @@ class _ProgressScreenState extends State<ProgressScreen>
 
   Widget _buildInsightsTab(List<WorkoutEntry> entries) {
     final provider = context.read<ProgressProvider>();
+    final occurrences = context.select((CardioProvider? p) => p?.occurrences);
     final allExercises = context.watch<ExerciseProvider>().exercises;
     final workouts = context.watch<WorkoutProvider>().workouts;
     final order = context.select<ProgressProvider, List<String>>(
@@ -266,10 +268,8 @@ class _ProgressScreenState extends State<ProgressScreen>
                 child: TrainingsCalendar(
                   entries: entries,
                   revision: provider.revision,
-                  additionalCompleted:
-                      provider.cardioDurations.map((e) => e.$1).toList(),
-                  cardioOccurrences:
-                      context.watch<CardioProvider?>()?.occurrences ?? [],
+                  cardioSessions: provider.cardioSessions,
+                  cardioOccurrences: occurrences ?? const [],
                   plannedWorkouts: workouts,
                   onDayTap:
                       (summary) => _showCalendarDay(summary, workouts, entries),
@@ -376,6 +376,7 @@ class _ProgressScreenState extends State<ProgressScreen>
             String name,
             DateTime time,
             ProgramEntry? plan,
+            bool partial,
             WidgetBuilder detail,
             bool run,
           })
@@ -384,6 +385,7 @@ class _ProgressScreenState extends State<ProgressScreen>
       final match = completed.where((e) => e.sessionId == r['id']).firstOrNull;
       unmatched.remove(match);
       activity.add((
+        partial: match?.partial ?? SessionWork.recordedRun(r).partial,
         name: r['name_snapshot'] as String? ?? context.cardio('cardio'),
         time: DateTime.fromMillisecondsSinceEpoch(r['started_at_utc'] as int),
         plan: match,
@@ -416,6 +418,7 @@ class _ProgressScreenState extends State<ProgressScreen>
             workouts.where((w) => w.id == e.workoutId).firstOrNull?.name ??
             context.l10n.workout,
         time: e.date,
+        partial: match?.partial ?? e.partial,
         plan: match,
         run: false,
         detail: (_) => WorkoutEntryDetailScreen(entry: e),
@@ -434,6 +437,7 @@ class _ProgressScreenState extends State<ProgressScreen>
       activity.add((
         name: e.name,
         time: e.date,
+        partial: e.partial,
         plan: e,
         run: false,
         detail: (_) => StrengthSessionSummaryScreen(sessionId: e.sessionId!),
@@ -544,7 +548,7 @@ class _ProgressScreenState extends State<ProgressScreen>
                                     DateFormat.Hm(locale).format(row.time),
                                   if (row.plan?.isFree == true)
                                     context.completion('free'),
-                                  if (row.plan?.partial == true)
+                                  if (row.partial)
                                     context.completion('partial'),
                                   if (row.plan?.partial == true &&
                                       row.plan?.progress != null)

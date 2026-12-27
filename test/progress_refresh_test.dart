@@ -387,6 +387,30 @@ void main() {
     },
   );
 
+  testWidgets('a run started on a different day keeps its partial status', (
+    tester,
+  ) async {
+    final recorder = _Recorder()..publish([_run()]);
+    addTearDown(recorder.dispose);
+    await tester.pumpWidget(_fixture(recorder, _Programs()));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Insights'));
+    await tester.pumpAndSettle();
+    final badge = find.byWidgetPredicate(
+      (w) => w is ActivityDayBadge && w.state.partial,
+    );
+    expect(badge, findsOneWidget);
+    final state = tester.widget<ActivityDayBadge>(badge).state;
+    expect(state.done, isFalse);
+    expect(state.kind, 'running');
+    expect(state.planned, 0);
+    await tester.ensureVisible(badge);
+    await tester.tap(badge);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Teilweise absolviert'), findsOneWidget);
+    expect(find.text('Als absolviert markieren'), findsNothing);
+  });
+
   testWidgets(
     'Free run without plan is visible in week and month and not counted as scheduled',
     (tester) async {

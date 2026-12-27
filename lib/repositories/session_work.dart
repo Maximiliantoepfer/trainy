@@ -33,6 +33,37 @@ class SessionWork {
     );
   }
 
+  factory SessionWork.recordedRun(Map<String, Object?> row) => SessionWork.run(
+    decode(row['snapshot_json']),
+    decode(row['runtime_json']),
+  );
+
+  factory SessionWork.run(
+    Map<String, dynamic> snapshot,
+    Map<String, dynamic> runtime,
+  ) {
+    final saved = snapshot['workout'];
+    final assigned = snapshot['assignedTarget'];
+    final fraction =
+        saved is Map<String, dynamic>
+            ? TrainingCompletion.running(
+              CardioWorkout.fromJson(saved),
+              runtime,
+              target:
+                  assigned is Map<String, dynamic>
+                      ? CardioWorkout.fromJson(assigned)
+                      : null,
+            )
+            : null;
+    return SessionWork(
+      fraction: fraction,
+      partial:
+          snapshot['assignedPartial'] == true ||
+          TrainingCompletion.interrupted(runtime) ||
+          (fraction != null && fraction < 0.999999),
+    );
+  }
+
   static Future<Map<String, SessionWork>> runs(
     DatabaseExecutor db,
     Iterable<String> sessions,
@@ -50,26 +81,9 @@ class SessionWork {
       for (final row in rows) {
         final runtime = decode(row['runtime_json']);
         if (runtime['status'] != 'completed') continue;
-        final snapshot = decode(row['snapshot_json']);
-        final saved = snapshot['workout'];
-        final assigned = snapshot['assignedTarget'];
-        final fraction =
-            saved is Map<String, dynamic>
-                ? TrainingCompletion.running(
-                  CardioWorkout.fromJson(saved),
-                  runtime,
-                  target:
-                      assigned is Map<String, dynamic>
-                          ? CardioWorkout.fromJson(assigned)
-                          : null,
-                )
-                : null;
-        work[row['session_id'] as String] = SessionWork(
-          fraction: fraction,
-          partial:
-              snapshot['assignedPartial'] == true ||
-              TrainingCompletion.interrupted(runtime) ||
-              (fraction != null && fraction < 0.999999),
+        work[row['session_id'] as String] = SessionWork.run(
+          decode(row['snapshot_json']),
+          runtime,
         );
       }
     }

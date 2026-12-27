@@ -244,6 +244,25 @@ void main() {
     },
   );
   test(
+    'an early run never becomes a second free workout in a shorter date range',
+    () async {
+      final end = DateTime(start.year, start.month, start.day + 2);
+      await repo.addCardioOccurrence(plan, tomorrow, five);
+      final appointment = (await repo.entries(plan, tomorrow, end)).single;
+      final id = await run(occurrence: appointment.id);
+      final today = await repo.weekEntries(plan, start, tomorrow);
+      expect(today.where((entry) => entry.sessionId == id), isEmpty);
+      final week = await repo.weekEntries(plan, start, end);
+      final linked = week.where((entry) => entry.sessionId == id).single;
+      expect(linked.date, tomorrow);
+      expect(linked.isFree, isFalse);
+      expect(linked.partial, isTrue);
+      expect(linked.progress, .6);
+      expect((await runs.history()).single['id'], id);
+    },
+  );
+
+  test(
     'two same-day running options, dismissal, consent, double tap, replay and confirmation',
     () async {
       await repo.addCardioOccurrence(plan, start, five);

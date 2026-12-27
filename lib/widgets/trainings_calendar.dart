@@ -11,13 +11,14 @@ import '../models/cardio.dart';
 import 'package:provider/provider.dart';
 import '../providers/training_program_provider.dart';
 import '../models/training_program.dart';
+import '../repositories/session_work.dart';
 
 /// Date stays visible; the shared badge distinguishes partial and complete days.
 class TrainingsCalendar extends StatefulWidget {
   final List<WorkoutEntry> entries;
   final List<Workout> plannedWorkouts;
   final ValueChanged<CalendarDaySummary>? onDayTap;
-  final List<DateTime> additionalCompleted;
+  final List<Map<String, Object?>> cardioSessions;
   final List<ScheduledCardioWorkout> cardioOccurrences;
   final int? revision;
 
@@ -26,7 +27,7 @@ class TrainingsCalendar extends StatefulWidget {
     required this.entries,
     this.plannedWorkouts = const [],
     this.onDayTap,
-    this.additionalCompleted = const [],
+    this.cardioSessions = const [],
     this.cardioOccurrences = const [],
     this.revision,
   });
@@ -60,7 +61,7 @@ class _TrainingsCalendarState extends State<TrainingsCalendar> {
           Object.hashAll(
             widget.entries.map((e) => Object.hash(e.id, e.sessionId, e.date)),
           ),
-          Object.hashAll(widget.additionalCompleted),
+          Object.hashAll(widget.cardioSessions),
           Object.hashAll(
             widget.cardioOccurrences.map(
               (o) => Object.hash(o.id, o.status, o.sessionId),
@@ -98,8 +99,29 @@ class _TrainingsCalendarState extends State<TrainingsCalendar> {
       (sessionsByDay[dateKey(entry.date)] ??= []).add(entry);
     }
     final activityMap = _activityByDay(widget.entries);
-    for (final d in widget.additionalCompleted) {
-      activityMap.update(_key(d), (n) => n + 1, ifAbsent: () => 1);
+    // A scheduled workout can be recorded on a different day. The plan
+    // remains on its original date, but the history badge must reflect the
+    // actual recording, even when that date has no corresponding plan row.
+    final partialDays = <String>{
+      for (final entry in widget.entries)
+        if (entry.partial) _key(entry.date),
+    };
+    final runDays = <String>{};
+    final end = DateUtils.addDaysToDate(days.last, 1);
+    for (final row in widget.cardioSessions) {
+      final d = DateTime.fromMillisecondsSinceEpoch(
+        row['started_at_utc'] as int,
+      );
+      if (d.isBefore(days.first) || !d.isBefore(end)) continue;
+      final key = _key(d);
+      runDays.add(key);
+      activityMap.update(key, (n) => n + 1, ifAbsent: () => 1);
+      if (sessionsByDay.containsKey(dateKey(d)) || partialDays.contains(key)) {
+        continue;
+      }
+      if (SessionWork.recordedRun(row).partial) {
+        partialDays.add(key);
+      }
     }
 
     final bigLabel = TextStyle(
@@ -181,7 +203,9 @@ class _TrainingsCalendarState extends State<TrainingsCalendar> {
           itemBuilder: (ctx, i) {
             final d = days[i];
             final isCurrentMonth = d.month == _visibleMonthFirstDay.month;
-            final cnt = activityMap[_key(d)] ?? 0;
+            final id = _key(d);
+            final cnt = activityMap[id] ?? 0;
+            final partial = partialDays.contains(id);
             final unified = sessionsByDay[dateKey(d)];
             final planned =
                 scheduled == null ? _plannedForWeekday(d.weekday) : <Workout>[];
@@ -213,8 +237,16 @@ class _TrainingsCalendarState extends State<TrainingsCalendar> {
                 unified == null || unified.isEmpty
                     ? ActivityDayState(
                       planned: planned.length + cardioPlanned.length,
-                      completed: cnt,
-                      kind: goalCode,
+                      completed: partial ? 0 : cnt,
+                      partial: partial,
+                      unknown: partial,
+                      kind:
+                          goalCode ??
+                          (runDays.contains(id)
+                              ? 'running'
+                              : cnt > 0
+                              ? 'strength'
+                              : null),
                     )
                     : ActivityDayState.fromEntries(unified);
             final summary = CalendarDaySummary(
